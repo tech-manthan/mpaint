@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 2. MIT OR Apache-2.0.
+ * MPaint C API, version 3. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -31,7 +31,16 @@ typedef struct MpStats {
   uint32_t layer_tiles;
   uint32_t undo_steps;
   uint32_t redo_steps;
+  uint64_t layers_revision; /* goes up when layers change */
 } MpStats;
+
+typedef struct MpLayer {
+  uint64_t id;
+  float opacity;
+  uint32_t blend; /* blend mode number, 0 = normal */
+  uint32_t tiles;
+  bool visible;
+} MpLayer;
 
 /* Floats per sample: x, y, pressure, tilt_x, tilt_y, time_ms, kind
  * (0 pen, 1 finger, 2 mouse, 3 eraser). x and y are canvas pixels. */
@@ -55,16 +64,28 @@ void mpaint_canvas_set_brush(const MpCanvas *canvas, float radius, float hardnes
                              float smoothing);
 void mpaint_canvas_set_color(const MpCanvas *canvas, uint32_t argb);
 
-void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint32_t layer);
+void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint64_t layer);
 void mpaint_canvas_push_samples(const MpCanvas *canvas, const float *values, size_t count);
 void mpaint_canvas_end_stroke(const MpCanvas *canvas);
 void mpaint_canvas_cancel_stroke(const MpCanvas *canvas);
 /* Eraser stroke with the current brush's shape; end it with end_stroke. */
-void mpaint_canvas_begin_erase(const MpCanvas *canvas, uint32_t layer);
+void mpaint_canvas_begin_erase(const MpCanvas *canvas, uint64_t layer);
 void mpaint_canvas_undo(const MpCanvas *canvas);
 void mpaint_canvas_redo(const MpCanvas *canvas);
 void mpaint_canvas_set_history_limit(const MpCanvas *canvas, uint32_t steps);
-void mpaint_canvas_clear_layer(const MpCanvas *canvas, uint32_t layer);
+void mpaint_canvas_clear_layer(const MpCanvas *canvas, uint64_t layer);
+
+/* Layers, bottom first. Changes are queued; the list updates once the render
+ * thread has done them (layers_revision in MpStats goes up). */
+uint32_t mpaint_canvas_layer_count(const MpCanvas *canvas);
+bool mpaint_canvas_layer_at(const MpCanvas *canvas, uint32_t index, MpLayer *out);
+uint64_t mpaint_canvas_add_layer(const MpCanvas *canvas, uint32_t index);
+void mpaint_canvas_remove_layer(const MpCanvas *canvas, uint64_t layer);
+void mpaint_canvas_move_layer(const MpCanvas *canvas, uint64_t layer, uint32_t index);
+void mpaint_canvas_set_layer_props(const MpCanvas *canvas, uint64_t layer, float opacity, bool visible, uint32_t blend,
+                                   bool record);
+void mpaint_canvas_record_layer_props(const MpCanvas *canvas, uint64_t layer, float opacity, bool visible,
+                                      uint32_t blend);
 
 /* vx = a*x + c*y + tx, vy = b*x + d*y + ty, in target pixels. */
 void mpaint_canvas_set_view(const MpCanvas *canvas, float a, float b, float c, float d, float tx, float ty);

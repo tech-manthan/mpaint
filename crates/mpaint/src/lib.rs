@@ -9,7 +9,8 @@
 //! let engine = Engine::new(EngineConfig::default())?;
 //! let canvas = engine.new_canvas(CanvasSpec::new(2048, 2048).background(Color::WHITE))?;
 //! canvas.set_brush(Brush::preset(BrushPreset::Ink));
-//! canvas.begin_stroke(0);
+//! let layer = canvas.layers()[0].id;
+//! canvas.begin_stroke(layer);
 //! canvas.push_samples(vec![PenSample::new(10.0, 10.0, 0.5), PenSample::new(200.0, 80.0, 1.0)]);
 //! canvas.end_stroke();
 //! let rgba = canvas.snapshot()?;
@@ -27,7 +28,7 @@ pub use mpaint_core::{
     BlendMode, Brush, BrushPreset, Color, Dab, PenSample, Point, PointerKind, PressureCurve, Rect,
     ViewTransform,
 };
-pub use mpaint_gpu::{GpuOptions, wgpu};
+pub use mpaint_gpu::{GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};
 
 use std::sync::Arc;
 

@@ -3,8 +3,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 use mpaint::{
-    Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, PenSample, PressureCurve,
-    ViewTransform,
+    BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, LayerProps,
+    PenSample, PressureCurve, ViewTransform,
 };
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -58,6 +58,18 @@ pub struct MpStats {
     pub layer_tiles: u32,
     pub undo_steps: u32,
     pub redo_steps: u32,
+    pub layers_revision: u64,
+}
+
+/// One layer, filled by `mpaint_canvas_layer_at`.
+#[repr(C)]
+#[derive(Default)]
+pub struct MpLayer {
+    pub id: u64,
+    pub opacity: f32,
+    pub blend: u32,
+    pub tiles: u32,
+    pub visible: bool,
 }
 
 pub(crate) unsafe fn canvas_ref<'a>(c: *const MpCanvas) -> Option<&'a MpCanvas> {
@@ -92,7 +104,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    2
+    3
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -240,10 +252,10 @@ pub unsafe extern "C" fn mpaint_canvas_set_color(canvas: *const MpCanvas, argb: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mpaint_canvas_begin_stroke(canvas: *const MpCanvas, layer: u32) {
+pub unsafe extern "C" fn mpaint_canvas_begin_stroke(canvas: *const MpCanvas, layer: u64) {
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
-            c.canvas.begin_stroke(layer as usize);
+            c.canvas.begin_stroke(layer);
         }
     })
 }
@@ -281,10 +293,10 @@ pub unsafe extern "C" fn mpaint_canvas_end_stroke(canvas: *const MpCanvas) {
 
 /// Starts an eraser stroke with the current brush's shape.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, layer: u32) {
+pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, layer: u64) {
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
-            c.canvas.begin_erase(layer as usize);
+            c.canvas.begin_erase(layer);
         }
     })
 }
@@ -326,10 +338,123 @@ pub unsafe extern "C" fn mpaint_canvas_cancel_stroke(canvas: *const MpCanvas) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mpaint_canvas_clear_layer(canvas: *const MpCanvas, layer: u32) {
+pub unsafe extern "C" fn mpaint_canvas_clear_layer(canvas: *const MpCanvas, layer: u64) {
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
-            c.canvas.clear_layer(layer as usize);
+            c.canvas.clear_layer(layer);
+        }
+    })
+}
+
+/// Number of layers (as of the last finished command).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_layer_count(canvas: *const MpCanvas) -> u32 {
+    guard(0, || {
+        unsafe { canvas_ref(canvas) }.map_or(0, |c| c.canvas.layers().len() as u32)
+    })
+}
+
+/// Fills `out` with layer `index`, bottom first.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_layer_at(
+    canvas: *const MpCanvas,
+    index: u32,
+    out: *mut MpLayer,
+) -> bool {
+    guard(false, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let layers = c.canvas.layers();
+        let Some(l) = layers.get(index as usize) else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: the caller gives a writable MpLayer.
+        unsafe {
+            *out = MpLayer {
+                id: l.id,
+                opacity: l.props.opacity,
+                blend: l.props.blend.as_u32(),
+                tiles: l.tiles,
+                visible: l.props.visible,
+            };
+        }
+        true
+    })
+}
+
+/// Adds an empty layer at `index` (0 is the bottom) and returns its id.
+/// Undoable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_add_layer(canvas: *const MpCanvas, index: u32) -> u64 {
+    guard(0, || {
+        unsafe { canvas_ref(canvas) }.map_or(0, |c| c.canvas.add_layer(index as usize))
+    })
+}
+
+/// Removes a layer. Undoable. The last layer stays.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_remove_layer(canvas: *const MpCanvas, layer: u64) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.remove_layer(layer);
+        }
+    })
+}
+
+/// Moves a layer to `index` (0 is the bottom). Undoable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_move_layer(canvas: *const MpCanvas, layer: u64, index: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.move_layer(layer, index as usize);
+        }
+    })
+}
+
+fn props(opacity: f32, visible: bool, blend: u32) -> LayerProps {
+    LayerProps {
+        opacity,
+        visible,
+        blend: BlendMode::from_u32(blend).unwrap_or_default(),
+    }
+}
+
+/// Sets opacity, visibility and blend mode. With `record` it is an undo
+/// step; during a slider drag pass false, then call
+/// `mpaint_canvas_record_layer_props` with the old values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_layer_props(
+    canvas: *const MpCanvas,
+    layer: u64,
+    opacity: f32,
+    visible: bool,
+    blend: u32,
+    record: bool,
+) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas
+                .set_layer_props(layer, props(opacity, visible, blend), record);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_record_layer_props(
+    canvas: *const MpCanvas,
+    layer: u64,
+    opacity: f32,
+    visible: bool,
+    blend: u32,
+) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas
+                .record_layer_props(layer, props(opacity, visible, blend));
         }
     })
 }
@@ -407,6 +532,7 @@ pub unsafe extern "C" fn mpaint_canvas_stats(canvas: *const MpCanvas, out: *mut 
                 layer_tiles: s.layer_tiles,
                 undo_steps: s.undo_steps,
                 redo_steps: s.redo_steps,
+                layers_revision: s.layers_revision,
             };
         }
         true
@@ -496,7 +622,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 26] = [
+    let list: [*const c_void; 33] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -523,6 +649,13 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_undo as *const c_void,
         mpaint_canvas_redo as *const c_void,
         mpaint_canvas_set_history_limit as *const c_void,
+        mpaint_canvas_layer_count as *const c_void,
+        mpaint_canvas_layer_at as *const c_void,
+        mpaint_canvas_add_layer as *const c_void,
+        mpaint_canvas_remove_layer as *const c_void,
+        mpaint_canvas_move_layer as *const c_void,
+        mpaint_canvas_set_layer_props as *const c_void,
+        mpaint_canvas_record_layer_props as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -561,7 +694,11 @@ mod tests {
             assert!(mpaint_canvas_set_brush_preset(canvas, 1));
             assert!(!mpaint_canvas_set_brush_preset(canvas, 99));
             mpaint_canvas_set_color(canvas, 0xFF00_0000);
-            mpaint_canvas_begin_stroke(canvas, 0);
+            assert_eq!(mpaint_canvas_layer_count(canvas), 1);
+            let mut layer = MpLayer::default();
+            assert!(mpaint_canvas_layer_at(canvas, 0, &mut layer));
+            assert!(layer.visible && layer.opacity == 1.0);
+            mpaint_canvas_begin_stroke(canvas, layer.id);
             let mut v = Vec::new();
             for i in 0..30 {
                 v.extend_from_slice(&[
@@ -588,6 +725,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 26);
+        assert_eq!(mpaint_symbols(), 33);
     }
 }

@@ -27,7 +27,7 @@ mod context;
 mod pipelines;
 mod pool;
 
-pub use canvas::{GpuCanvas, GpuStats, RenderTarget};
+pub use canvas::{GpuCanvas, GpuStats, LayerId, LayerInfo, LayerProps, RenderTarget};
 pub use context::{GpuContext, GpuOptions};
 pub use wgpu;
 

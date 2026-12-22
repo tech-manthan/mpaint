@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use mpaint_core::{Color, Dab, Rect, TILE_SIZE, TileCoord, ViewTransform};
+use mpaint_core::{BlendMode, Color, Dab, Rect, TILE_SIZE, TileCoord, ViewTransform};
 
 use crate::GpuError;
 use crate::context::GpuContext;
@@ -63,17 +63,72 @@ impl GrowBuffer {
     }
 }
 
-/// One undo step: for each tile it changed, the other version of that tile
-/// (`None` where the tile was empty).
-struct HistoryEntry {
-    layer: usize,
-    tiles: Vec<(TileCoord, Option<Slot>)>,
+/// A layer's stable id. Ids never change when layers move, and are never
+/// reused within a canvas.
+pub type LayerId = u64;
+
+/// How a layer is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerProps {
+    pub opacity: f32,
+    pub visible: bool,
+    pub blend: BlendMode,
+}
+
+impl Default for LayerProps {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            visible: true,
+            blend: BlendMode::Normal,
+        }
+    }
+}
+
+impl LayerProps {
+    fn sanitized(mut self) -> Self {
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+}
+
+/// A layer as listed for apps, bottom first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerInfo {
+    pub id: LayerId,
+    pub props: LayerProps,
+    pub tiles: u32,
+}
+
+/// One undo step. Applying an entry makes the change and turns the entry
+/// into its own inverse, so undo and redo are the same operation.
+enum HistoryEntry {
+    /// For each tile changed, the other version of it (`None` = empty).
+    Tiles {
+        layer: LayerId,
+        tiles: Vec<(TileCoord, Option<Slot>)>,
+    },
+    /// A layer added or removed: `stored` holds it while it is out of the
+    /// canvas.
+    Presence {
+        index: usize,
+        id: LayerId,
+        stored: Option<GpuLayer>,
+    },
+    /// A layer moved; `to` becomes where it came from.
+    Move { id: LayerId, to: usize },
+    /// Properties changed; `props` holds the other version.
+    Props { id: LayerId, props: LayerProps },
 }
 
 struct GpuLayer {
+    id: LayerId,
     tiles: HashMap<TileCoord, Slot>,
-    opacity: f32,
-    visible: bool,
+    props: LayerProps,
 }
 
 /// Where the display pass draws.
@@ -184,7 +239,8 @@ pub struct GpuCanvas {
     stroke_pool: TilePool,
     layers: Vec<GpuLayer>,
     stroke: HashMap<TileCoord, Slot>,
-    stroke_layer: Option<usize>,
+    stroke_layer: Option<LayerId>,
+    next_layer_id: LayerId,
     stroke_opacity: f32,
     /// The stroke in progress removes paint straight from the layer.
     erasing: bool,
@@ -249,6 +305,7 @@ impl GpuCanvas {
             layers: Vec::new(),
             stroke: HashMap::new(),
             stroke_layer: None,
+            next_layer_id: 1,
             stroke_opacity: 1.0,
             erasing: false,
             erase_before: HashMap::new(),
@@ -313,35 +370,143 @@ impl GpuCanvas {
         self.layers.len()
     }
 
-    /// Adds an empty layer on top and returns its index.
-    pub fn add_layer(&mut self) -> usize {
+    /// Layers bottom first.
+    pub fn layers(&self) -> Vec<LayerInfo> {
+        self.layers
+            .iter()
+            .map(|l| LayerInfo {
+                id: l.id,
+                props: l.props,
+                tiles: l.tiles.len() as u32,
+            })
+            .collect()
+    }
+
+    pub fn index_of(&self, id: LayerId) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id)
+    }
+
+    fn layer(&self, id: LayerId) -> Option<&GpuLayer> {
+        self.layers.iter().find(|l| l.id == id)
+    }
+
+    fn layer_mut(&mut self, id: LayerId) -> Option<&mut GpuLayer> {
+        self.layers.iter_mut().find(|l| l.id == id)
+    }
+
+    /// Adds an empty layer on top, not recorded in history, and returns its id.
+    pub fn add_layer(&mut self) -> LayerId {
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
         self.layers.push(GpuLayer {
+            id,
             tiles: HashMap::new(),
-            opacity: 1.0,
-            visible: true,
+            props: LayerProps::default(),
         });
-        self.layers.len() - 1
+        id
     }
 
-    pub fn set_layer_opacity(&mut self, layer: usize, opacity: f32) {
-        if let Some(l) = self.layers.get_mut(layer) {
-            l.opacity = if opacity.is_finite() {
-                opacity.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
+    /// Adds an empty layer with a caller-chosen id at `index` (clamped).
+    /// Undoable. Fails if the id is taken or zero.
+    pub fn insert_layer(&mut self, id: LayerId, index: usize) -> bool {
+        if id == 0 || self.layer(id).is_some() || self.undo_redo_holds(id) {
+            return false;
+        }
+        let index = index.min(self.layers.len());
+        self.layers.insert(
+            index,
+            GpuLayer {
+                id,
+                tiles: HashMap::new(),
+                props: LayerProps::default(),
+            },
+        );
+        self.next_layer_id = self.next_layer_id.max(id + 1);
+        self.push_history(HistoryEntry::Presence {
+            index,
+            id,
+            stored: None,
+        });
+        true
+    }
+
+    /// Removes a layer. Undoable. The last layer can't be removed.
+    pub fn remove_layer(&mut self, id: LayerId) -> bool {
+        if self.layers.len() <= 1 {
+            return false;
+        }
+        let Some(index) = self.index_of(id) else {
+            return false;
+        };
+        if self.stroke_layer == Some(id) {
+            self.cancel_stroke();
+        }
+        let mut entry = HistoryEntry::Presence {
+            index,
+            id,
+            stored: None,
+        };
+        self.apply(&mut entry);
+        self.push_history(entry);
+        true
+    }
+
+    /// Moves a layer to `index` (clamped). Undoable.
+    pub fn move_layer(&mut self, id: LayerId, index: usize) -> bool {
+        let Some(from) = self.index_of(id) else {
+            return false;
+        };
+        let to = index.min(self.layers.len() - 1);
+        if from == to {
+            return false;
+        }
+        let mut entry = HistoryEntry::Move { id, to };
+        self.apply(&mut entry);
+        self.push_history(entry);
+        true
+    }
+
+    /// Changes opacity, visibility or blend mode. With `record`, the change
+    /// is one undo step; leave it off while a slider is being dragged.
+    pub fn set_layer_props(&mut self, id: LayerId, props: LayerProps, record: bool) -> bool {
+        let props = props.sanitized();
+        let Some(l) = self.layer_mut(id) else {
+            return false;
+        };
+        if l.props == props {
+            return false;
+        }
+        if record {
+            let mut entry = HistoryEntry::Props { id, props };
+            self.apply(&mut entry);
+            self.push_history(entry);
+        } else {
+            l.props = props;
+        }
+        true
+    }
+
+    /// Records a props change made earlier without `record` (for example
+    /// at the end of a slider drag): `before` is what to go back to.
+    pub fn record_layer_props(&mut self, id: LayerId, before: LayerProps) {
+        if self.layer(id).is_some_and(|l| l.props != before) {
+            self.push_history(HistoryEntry::Props {
+                id,
+                props: before.sanitized(),
+            });
         }
     }
 
-    pub fn set_layer_visible(&mut self, layer: usize, visible: bool) {
-        if let Some(l) = self.layers.get_mut(layer) {
-            l.visible = visible;
-        }
+    fn undo_redo_holds(&self, id: LayerId) -> bool {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .any(|e| matches!(e, HistoryEntry::Presence { id: i, stored: Some(_), .. } if *i == id))
     }
 
     /// Empties a layer. Undoable: the tiles move into history.
-    pub fn clear_layer(&mut self, layer: usize) {
-        let Some(l) = self.layers.get_mut(layer) else {
+    pub fn clear_layer(&mut self, layer: LayerId) {
+        let Some(l) = self.layer_mut(layer) else {
             return;
         };
         if l.tiles.is_empty() {
@@ -350,7 +515,7 @@ impl GpuCanvas {
         let mut tiles: Vec<(TileCoord, Option<Slot>)> =
             l.tiles.drain().map(|(tc, slot)| (tc, Some(slot))).collect();
         tiles.sort_by_key(|(tc, _)| *tc);
-        self.push_history(HistoryEntry { layer, tiles });
+        self.push_history(HistoryEntry::Tiles { layer, tiles });
     }
 
     pub fn stats(&self) -> GpuStats {
@@ -370,9 +535,9 @@ impl GpuCanvas {
     }
 
     /// Starts a stroke on `layer`. A stroke already in progress is cancelled.
-    pub fn begin_stroke(&mut self, layer: usize, opacity: f32) {
+    pub fn begin_stroke(&mut self, layer: LayerId, opacity: f32) {
         self.cancel_stroke();
-        if layer < self.layers.len() {
+        if self.layer(layer).is_some() {
             self.stroke_layer = Some(layer);
             self.erasing = false;
             self.stroke_opacity = if opacity.is_finite() {
@@ -385,9 +550,9 @@ impl GpuCanvas {
 
     /// Starts an eraser stroke on `layer`: dabs remove paint straight from
     /// the layer as they land.
-    pub fn begin_erase(&mut self, layer: usize) {
+    pub fn begin_erase(&mut self, layer: LayerId) {
         self.cancel_stroke();
-        if layer < self.layers.len() {
+        if self.layer(layer).is_some() {
             self.stroke_layer = Some(layer);
             self.erasing = true;
             self.stroke_opacity = 1.0;
@@ -408,8 +573,8 @@ impl GpuCanvas {
             && !self.erase_before.is_empty()
         {
             let tiles: Vec<_> = self.erase_before.drain().collect();
-            let mut entry = HistoryEntry { layer, tiles };
-            self.swap(&mut entry);
+            let mut entry = HistoryEntry::Tiles { layer, tiles };
+            self.apply(&mut entry);
             self.release_entry(entry);
         }
         self.erase_before.clear();
@@ -439,15 +604,15 @@ impl GpuCanvas {
         let mut dab_bytes: Vec<u8> = Vec::new();
         let mut uniforms: Vec<u8> = Vec::new();
         let mut jobs: Vec<(Slot, u32, std::ops::Range<u32>)> = Vec::new();
-        let layer_index = self.stroke_layer.unwrap_or(0);
+        let layer_id = self.stroke_layer.unwrap_or(0);
         for (tc, list) in &per_tile {
             let slot = if self.erasing {
                 // Keep the tile as it was before this stroke, once.
                 if !self.erase_before.contains_key(tc) {
-                    let before = self.snapshot_tile(device, &mut enc, layer_index, *tc);
+                    let before = self.snapshot_tile(device, &mut enc, layer_id, *tc);
                     self.erase_before.insert(*tc, before);
                 }
-                match self.layers.get(layer_index).and_then(|l| l.tiles.get(tc)) {
+                match self.layer(layer_id).and_then(|l| l.tiles.get(tc)) {
                     Some(s) => *s,
                     // Nothing painted here, nothing to erase.
                     None => continue,
@@ -578,7 +743,7 @@ impl GpuCanvas {
 
     /// Merges the stroke into its layer and returns the tiles it changed.
     pub fn end_stroke(&mut self, ctx: &GpuContext) -> Vec<TileCoord> {
-        let Some(layer_index) = self.stroke_layer.take() else {
+        let Some(layer_id) = self.stroke_layer.take() else {
             return Vec::new();
         };
         if self.erasing {
@@ -587,8 +752,8 @@ impl GpuCanvas {
             tiles.sort_by_key(|(tc, _)| *tc);
             let touched = tiles.iter().map(|(tc, _)| *tc).collect();
             if !tiles.is_empty() {
-                self.push_history(HistoryEntry {
-                    layer: layer_index,
+                self.push_history(HistoryEntry::Tiles {
+                    layer: layer_id,
                     tiles,
                 });
             }
@@ -605,9 +770,9 @@ impl GpuCanvas {
         let mut touched = Vec::new();
         let mut before_tiles: Vec<(TileCoord, Option<Slot>)> = Vec::new();
         for (tc, src) in &stroke {
-            let before = self.snapshot_tile(device, &mut enc, layer_index, *tc);
+            let before = self.snapshot_tile(device, &mut enc, layer_id, *tc);
             before_tiles.push((*tc, before));
-            let Some(layer) = self.layers.get_mut(layer_index) else {
+            let Some(layer) = self.layers.iter_mut().find(|l| l.id == layer_id) else {
                 break;
             };
             let dst = match layer.tiles.get(tc) {
@@ -686,8 +851,8 @@ impl GpuCanvas {
             self.stroke_pool.release(slot);
         }
         if !before_tiles.is_empty() {
-            self.push_history(HistoryEntry {
-                layer: layer_index,
+            self.push_history(HistoryEntry::Tiles {
+                layer: layer_id,
                 tiles: before_tiles,
             });
         }
@@ -700,10 +865,10 @@ impl GpuCanvas {
         &mut self,
         device: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
-        layer: usize,
+        layer: LayerId,
         tc: TileCoord,
     ) -> Option<Slot> {
-        let src = *self.layers.get(layer)?.tiles.get(&tc)?;
+        let src = *self.layer(layer)?.tiles.get(&tc)?;
         let dst = self.layer_pool.alloc(device, enc)?;
         let (Some(sp), Some(dp)) = (
             self.layer_pool.page(src.page),
@@ -742,26 +907,70 @@ impl GpuCanvas {
         Some(dst)
     }
 
-    /// Swaps the layer's tiles with the entry's: undo and redo are the same
-    /// operation, and nothing is copied.
-    fn swap(&mut self, entry: &mut HistoryEntry) {
-        let Some(layer) = self.layers.get_mut(entry.layer) else {
-            return;
-        };
-        for (tc, other) in &mut entry.tiles {
-            let current = layer.tiles.remove(tc);
-            if let Some(o) = other.take() {
-                layer.tiles.insert(*tc, o);
+    /// Applies an entry and turns it into its inverse.
+    fn apply(&mut self, entry: &mut HistoryEntry) {
+        match entry {
+            HistoryEntry::Tiles { layer, tiles } => {
+                let Some(l) = self.layers.iter_mut().find(|l| l.id == *layer) else {
+                    return;
+                };
+                for (tc, other) in tiles.iter_mut() {
+                    let current = l.tiles.remove(tc);
+                    if let Some(o) = other.take() {
+                        l.tiles.insert(*tc, o);
+                    }
+                    *other = current;
+                }
             }
-            *other = current;
+            HistoryEntry::Presence { index, id, stored } => match stored.take() {
+                Some(layer) => {
+                    let at = (*index).min(self.layers.len());
+                    self.layers.insert(at, layer);
+                    *index = at;
+                }
+                None => {
+                    if let Some(i) = self.layers.iter().position(|l| l.id == *id) {
+                        *index = i;
+                        *stored = Some(self.layers.remove(i));
+                    }
+                }
+            },
+            HistoryEntry::Move { id, to } => {
+                if let Some(from) = self.layers.iter().position(|l| l.id == *id) {
+                    let layer = self.layers.remove(from);
+                    let at = (*to).min(self.layers.len());
+                    self.layers.insert(at, layer);
+                    *to = from;
+                }
+            }
+            HistoryEntry::Props { id, props } => {
+                if let Some(l) = self.layers.iter_mut().find(|l| l.id == *id) {
+                    std::mem::swap(&mut l.props, props);
+                }
+            }
         }
     }
 
     fn release_entry(&mut self, entry: HistoryEntry) {
-        for (_, slot) in entry.tiles {
-            if let Some(s) = slot {
-                self.layer_pool.release(s);
+        match entry {
+            HistoryEntry::Tiles { tiles, .. } => {
+                for (_, slot) in tiles {
+                    if let Some(s) = slot {
+                        self.layer_pool.release(s);
+                    }
+                }
             }
+            HistoryEntry::Presence {
+                stored: Some(layer),
+                ..
+            } => {
+                for (_, s) in layer.tiles {
+                    self.layer_pool.release(s);
+                }
+            }
+            HistoryEntry::Presence { stored: None, .. }
+            | HistoryEntry::Move { .. }
+            | HistoryEntry::Props { .. } => {}
         }
     }
 
@@ -769,7 +978,15 @@ impl GpuCanvas {
         self.undo
             .iter()
             .chain(self.redo.iter())
-            .map(|e| e.tiles.iter().filter(|(_, s)| s.is_some()).count())
+            .map(|e| match e {
+                HistoryEntry::Tiles { tiles, .. } => {
+                    tiles.iter().filter(|(_, s)| s.is_some()).count()
+                }
+                HistoryEntry::Presence {
+                    stored: Some(l), ..
+                } => l.tiles.len(),
+                _ => 0,
+            })
             .sum()
     }
 
@@ -802,7 +1019,7 @@ impl GpuCanvas {
         let Some(mut e) = self.undo.pop() else {
             return false;
         };
-        self.swap(&mut e);
+        self.apply(&mut e);
         self.redo.push(e);
         true
     }
@@ -812,7 +1029,7 @@ impl GpuCanvas {
         let Some(mut e) = self.redo.pop() else {
             return false;
         };
-        self.swap(&mut e);
+        self.apply(&mut e);
         self.undo.push(e);
         true
     }
@@ -877,27 +1094,28 @@ impl GpuCanvas {
             }
             .clipped(w, h)
         };
-        for (li, layer) in self.layers.iter().enumerate() {
-            if !layer.visible {
+        for layer in &self.layers {
+            if !layer.props.visible {
                 continue;
             }
             let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
             for (tc, slot) in &layer.tiles {
-                by_page
-                    .entry(slot.page)
-                    .or_default()
-                    .push(tile_draw(tc, slot, layer.opacity));
+                by_page.entry(slot.page).or_default().push(tile_draw(
+                    tc,
+                    slot,
+                    layer.props.opacity,
+                ));
             }
             for (page, items) in by_page {
                 push_batch(&mut draws, false, page, items);
             }
-            if self.stroke_layer == Some(li) {
+            if self.stroke_layer == Some(layer.id) {
                 let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
                 for (tc, slot) in &self.stroke {
                     by_page.entry(slot.page).or_default().push(tile_draw(
                         tc,
                         slot,
-                        self.stroke_opacity * layer.opacity,
+                        self.stroke_opacity * layer.props.opacity,
                     ));
                 }
                 for (page, items) in by_page {

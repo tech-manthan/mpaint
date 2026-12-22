@@ -1,0 +1,65 @@
+/// Layer blend modes. Numbers match the engine and the file format and
+/// never change.
+enum MPaintBlendMode {
+  normal,
+  multiply,
+  screen,
+  overlay,
+  darken,
+  lighten,
+  colorDodge,
+  colorBurn,
+  hardLight,
+  softLight,
+  difference,
+  exclusion,
+  hue,
+  saturation,
+  color,
+  luminosity,
+  add,
+  subtract,
+  divide,
+  linearBurn,
+  linearDodge,
+  linearLight,
+  vividLight,
+  pinLight,
+  hardMix,
+  darkerColor,
+  lighterColor;
+
+  static MPaintBlendMode fromId(int id) => id >= 0 && id < values.length ? values[id] : normal;
+}
+
+/// One layer as the engine reports it.
+class MPaintLayer {
+  const MPaintLayer({
+    required this.id,
+    required this.opacity,
+    required this.visible,
+    required this.blend,
+    required this.tiles,
+  });
+
+  /// Stable id; never changes when layers move.
+  final int id;
+  final double opacity;
+  final bool visible;
+  final MPaintBlendMode blend;
+
+  /// Painted 256 by 256 tiles; 0 for an empty layer.
+  final int tiles;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MPaintLayer &&
+      other.id == id &&
+      other.opacity == opacity &&
+      other.visible == visible &&
+      other.blend == blend &&
+      other.tiles == tiles;
+
+  @override
+  int get hashCode => Object.hash(id, opacity, visible, blend, tiles);
+}

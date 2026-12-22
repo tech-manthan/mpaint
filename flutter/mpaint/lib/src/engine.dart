@@ -5,6 +5,7 @@ import 'dart:ui' show Color;
 import 'package:ffi/ffi.dart';
 
 import 'brush.dart';
+import 'layers.dart';
 import 'native.dart';
 import 'samples.dart';
 import 'view_transform.dart';
@@ -68,8 +69,12 @@ class MPaintStats {
     required this.layerTiles,
     required this.undoSteps,
     required this.redoSteps,
+    required this.layersRevision,
   });
   final int frames, dabs, gpuBytes, layerTiles, undoSteps, redoSteps;
+
+  /// Goes up whenever the layer list changes; re-read [MPaintCanvas.layers].
+  final int layersRevision;
 
   bool get canUndo => undoSteps > 0;
   bool get canRedo => redoSteps > 0;
@@ -124,15 +129,82 @@ class MPaintCanvas {
     _n.setColor(handle, c.toARGB32());
   }
 
-  /// Starts a stroke. With [erase], the brush's shape removes paint.
-  void beginStroke({int layer = 0, bool erase = false}) {
+  /// Layers bottom first, as of the last change the engine finished.
+  List<MPaintLayer> get layers {
+    _check();
+    final out = calloc<MpLayer>();
+    try {
+      final n = _n.layerCount(handle);
+      return [
+        for (var i = 0; i < n; i++)
+          if (_n.layerAt(handle, i, out))
+            MPaintLayer(
+              id: out.ref.id,
+              opacity: out.ref.opacity,
+              visible: out.ref.visible,
+              blend: MPaintBlendMode.fromId(out.ref.blend),
+              tiles: out.ref.tiles,
+            ),
+      ];
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// Adds an empty layer at [index] (0 is the bottom; past the end means on
+  /// top) and returns its id. Undoable.
+  int addLayer({int index = 1 << 30}) {
+    _check();
+    return _n.addLayer(handle, index.clamp(0, 1 << 30));
+  }
+
+  /// Removes a layer. Undoable. The last layer stays.
+  void removeLayer(int id) {
+    _check();
+    _n.removeLayer(handle, id);
+  }
+
+  /// Moves a layer to [index] (0 is the bottom). Undoable.
+  void moveLayer(int id, int index) {
+    _check();
+    _n.moveLayer(handle, id, index.clamp(0, 1 << 30));
+  }
+
+  /// Sets opacity, visibility and blend mode. With [record] the change is an
+  /// undo step. While a slider moves pass `record: false`, then call
+  /// [recordLayerProps] with the values from before the drag.
+  void setLayerProps(
+    int id, {
+    required double opacity,
+    required bool visible,
+    MPaintBlendMode blend = MPaintBlendMode.normal,
+    bool record = true,
+  }) {
+    _check();
+    _n.setLayerProps(handle, id, opacity, visible, blend.index, record);
+  }
+
+  void recordLayerProps(int id, MPaintLayer before) {
+    _check();
+    _n.recordLayerProps(handle, id, before.opacity, before.visible, before.blend.index);
+  }
+
+  /// Starts a stroke on layer [layer] (an id; null means the bottom layer).
+  /// With [erase], the brush's shape removes paint.
+  void beginStroke({int? layer, bool erase = false}) {
     _check();
     _stroking = true;
+    final id = layer ?? _firstLayerId();
     if (erase) {
-      _n.beginErase(handle, layer);
+      _n.beginErase(handle, id);
     } else {
-      _n.beginStroke(handle, layer);
+      _n.beginStroke(handle, id);
     }
+  }
+
+  int _firstLayerId() {
+    final l = layers;
+    return l.isEmpty ? 0 : l.first.id;
   }
 
   /// Undoes the last stroke or clear. A stroke in progress is cancelled.
@@ -180,10 +252,10 @@ class MPaintCanvas {
     _n.cancelStroke(handle);
   }
 
-  /// Empties a layer. Undoable.
-  void clearLayer([int layer = 0]) {
+  /// Empties a layer (an id; null means the bottom layer). Undoable.
+  void clearLayer([int? layer]) {
     _check();
-    _n.clearLayer(handle, layer);
+    _n.clearLayer(handle, layer ?? _firstLayerId());
   }
 
   /// Canvas-to-view transform in physical view pixels.
@@ -218,6 +290,7 @@ class MPaintCanvas {
         layerTiles: r.layerTiles,
         undoSteps: r.undoSteps,
         redoSteps: r.redoSteps,
+        layersRevision: r.layersRevision,
       );
     } finally {
       calloc.free(s);

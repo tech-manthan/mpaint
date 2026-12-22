@@ -7,5 +7,6 @@ library;
 export 'src/brush.dart';
 export 'src/canvas_view.dart';
 export 'src/engine.dart';
+export 'src/layers.dart';
 export 'src/samples.dart';
 export 'src/view_transform.dart';

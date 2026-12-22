@@ -1,12 +1,13 @@
 //! A canvas and its render thread.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::{Brush, Color, PenSample, StrokeBuilder, StrokeOptions, ViewTransform};
-use mpaint_gpu::{GpuCanvas, GpuContext, RenderTarget};
+use mpaint_gpu::{GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, RenderTarget};
 
 use crate::Error;
 
@@ -65,19 +66,26 @@ pub struct CanvasStats {
     pub gpu_bytes: u64,
     pub undo_steps: u32,
     pub redo_steps: u32,
+    /// Goes up whenever the layer list or a layer's properties change.
+    pub layers_revision: u64,
 }
 
 enum Command {
     SetBrush(Box<Brush>),
     SetColor(Color),
-    BeginStroke(usize, bool),
+    BeginStroke(LayerId, bool),
+    AddLayer(LayerId, usize),
+    RemoveLayer(LayerId),
+    MoveLayer(LayerId, usize),
+    SetLayerProps(LayerId, LayerProps, bool),
+    RecordLayerProps(LayerId, LayerProps),
     Undo,
     Redo,
     SetHistoryLimit(usize),
     Samples(Vec<PenSample>, Instant),
     EndStroke,
     CancelStroke,
-    ClearLayer(usize),
+    ClearLayer(LayerId),
     AttachTarget(Target),
     DetachTarget(Sender<()>),
     SetView(ViewTransform),
@@ -90,6 +98,7 @@ enum Command {
 
 struct Shared {
     stats: Mutex<CanvasStats>,
+    layers: Mutex<Vec<LayerInfo>>,
     on_frame: Mutex<Option<Arc<FrameCallback>>>,
 }
 
@@ -99,6 +108,7 @@ pub struct Canvas {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     size: (u32, u32),
+    next_layer: AtomicU64,
 }
 
 impl Canvas {
@@ -108,8 +118,10 @@ impl Canvas {
         let (tx, rx) = crossbeam_channel::unbounded();
         let shared = Arc::new(Shared {
             stats: Mutex::new(CanvasStats::default()),
+            layers: Mutex::new(gpu.layers()),
             on_frame: Mutex::new(None),
         });
+        let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
             ctx,
             gpu,
@@ -134,6 +146,7 @@ impl Canvas {
             shared,
             thread: Some(thread),
             size: (spec.width, spec.height),
+            next_layer,
         })
     }
 
@@ -154,13 +167,52 @@ impl Canvas {
         self.send(Command::SetColor(color.sanitized()));
     }
 
+    /// Layers bottom first, as of the last command the render thread
+    /// finished. Changes show `CanvasStats::layers_revision` going up.
+    pub fn layers(&self) -> Vec<LayerInfo> {
+        self.shared
+            .layers
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_default()
+    }
+
+    /// Adds an empty layer at `index` (bottom is 0; clamped) and returns its
+    /// id at once. Undoable.
+    pub fn add_layer(&self, index: usize) -> LayerId {
+        let id = self.next_layer.fetch_add(1, Ordering::Relaxed);
+        self.send(Command::AddLayer(id, index));
+        id
+    }
+
+    /// Removes a layer. Undoable. The last layer stays.
+    pub fn remove_layer(&self, id: LayerId) {
+        self.send(Command::RemoveLayer(id));
+    }
+
+    /// Moves a layer to `index` (bottom is 0). Undoable.
+    pub fn move_layer(&self, id: LayerId, index: usize) {
+        self.send(Command::MoveLayer(id, index));
+    }
+
+    /// Changes opacity, visibility or blend mode. With `record` the change is
+    /// an undo step; while a slider moves, send `record = false` and call
+    /// [`Canvas::record_layer_props`] with the old values when it stops.
+    pub fn set_layer_props(&self, id: LayerId, props: LayerProps, record: bool) {
+        self.send(Command::SetLayerProps(id, props, record));
+    }
+
+    pub fn record_layer_props(&self, id: LayerId, before: LayerProps) {
+        self.send(Command::RecordLayerProps(id, before));
+    }
+
     /// Starts a stroke on a layer. Any stroke in progress is cancelled.
-    pub fn begin_stroke(&self, layer: usize) {
+    pub fn begin_stroke(&self, layer: LayerId) {
         self.send(Command::BeginStroke(layer, false));
     }
 
     /// Starts an eraser stroke on a layer, using the current brush's shape.
-    pub fn begin_erase(&self, layer: usize) {
+    pub fn begin_erase(&self, layer: LayerId) {
         self.send(Command::BeginStroke(layer, true));
     }
 
@@ -194,7 +246,7 @@ impl Canvas {
         self.send(Command::CancelStroke);
     }
 
-    pub fn clear_layer(&self, layer: usize) {
+    pub fn clear_layer(&self, layer: LayerId) {
         self.send(Command::ClearLayer(layer));
     }
 
@@ -297,6 +349,14 @@ impl Worker {
     }
 
     fn publish_counters(&self) {
+        let layers = self.gpu.layers();
+        let mut changed = false;
+        if let Ok(mut l) = self.shared.layers.lock()
+            && *l != layers
+        {
+            *l = layers;
+            changed = true;
+        }
         let gs = self.gpu.stats();
         if let Ok(mut s) = self.shared.stats.lock() {
             s.dabs = gs.dabs_stamped;
@@ -304,6 +364,9 @@ impl Worker {
             s.gpu_bytes = gs.gpu_bytes;
             s.undo_steps = gs.undo_steps;
             s.redo_steps = gs.redo_steps;
+            if changed {
+                s.layers_revision += 1;
+            }
         }
     }
 
@@ -339,6 +402,18 @@ impl Worker {
                 self.dirty |= self.gpu.redo();
             }
             Command::SetHistoryLimit(n) => self.gpu.set_history_limit(n),
+            Command::AddLayer(id, index) => self.dirty |= self.gpu.insert_layer(id, index),
+            Command::RemoveLayer(id) => {
+                if self.gpu.remove_layer(id) {
+                    self.stroke = self.stroke.take().filter(|_| self.gpu.is_stroking());
+                    self.dirty = true;
+                }
+            }
+            Command::MoveLayer(id, index) => self.dirty |= self.gpu.move_layer(id, index),
+            Command::SetLayerProps(id, props, record) => {
+                self.dirty |= self.gpu.set_layer_props(id, props, record)
+            }
+            Command::RecordLayerProps(id, before) => self.gpu.record_layer_props(id, before),
             Command::Samples(samples, at) => {
                 if let Some(b) = self.stroke.as_mut() {
                     let dabs = b.push(&samples);

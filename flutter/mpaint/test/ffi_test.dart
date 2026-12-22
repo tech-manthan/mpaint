@@ -37,6 +37,23 @@ void main() {
     canvas.undo();
     expect(canvas.snapshot()[(50 * 200 + 100) * 4], lessThan(40));
     expect(canvas.stats.redoSteps, 1);
+
+    final base = canvas.layers.single.id;
+    final top = canvas.addLayer();
+    canvas.setLayerProps(top, opacity: 0.5, visible: true, blend: MPaintBlendMode.multiply);
+    canvas.snapshot(); // waits for the queue
+    expect(canvas.layers.map((l) => l.id), [base, top]);
+    expect(canvas.layers.last.blend, MPaintBlendMode.multiply);
+    expect(canvas.layers.last.opacity, 0.5);
+    canvas.moveLayer(top, 0);
+    canvas.snapshot();
+    expect(canvas.layers.map((l) => l.id), [top, base]);
+    canvas.removeLayer(top);
+    canvas.snapshot();
+    expect(canvas.layers.length, 1);
+    canvas.undo();
+    canvas.snapshot();
+    expect(canvas.layers.length, 2);
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);

@@ -25,6 +25,21 @@ final class MpStats extends Struct {
   external int undoSteps;
   @Uint32()
   external int redoSteps;
+  @Uint64()
+  external int layersRevision;
+}
+
+final class MpLayer extends Struct {
+  @Uint64()
+  external int id;
+  @Float()
+  external double opacity;
+  @Uint32()
+  external int blend;
+  @Uint32()
+  external int tiles;
+  @Bool()
+  external bool visible;
 }
 
 DynamicLibrary _open() {
@@ -74,7 +89,7 @@ class Native {
       setColor = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_color',
       ),
-      beginStroke = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+      beginStroke = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_stroke',
       ),
       pushSamples = lib
@@ -82,7 +97,7 @@ class Native {
             Void Function(Pointer<Void>, Pointer<Float>, Size),
             void Function(Pointer<Void>, Pointer<Float>, int)
           >('mpaint_canvas_push_samples', isLeaf: true),
-      beginErase = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+      beginErase = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_erase',
       ),
       undo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_undo'),
@@ -90,13 +105,41 @@ class Native {
       setHistoryLimit = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_history_limit',
       ),
+      layerCount = lib.lookupFunction<Uint32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+        'mpaint_canvas_layer_count',
+      ),
+      layerAt = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Uint32, Pointer<MpLayer>),
+            bool Function(Pointer<Void>, int, Pointer<MpLayer>)
+          >('mpaint_canvas_layer_at'),
+      addLayer = lib.lookupFunction<Uint64 Function(Pointer<Void>, Uint32), int Function(Pointer<Void>, int)>(
+        'mpaint_canvas_add_layer',
+      ),
+      removeLayer = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_remove_layer',
+      ),
+      moveLayer = lib
+          .lookupFunction<Void Function(Pointer<Void>, Uint64, Uint32), void Function(Pointer<Void>, int, int)>(
+            'mpaint_canvas_move_layer',
+          ),
+      setLayerProps = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Float, Bool, Uint32, Bool),
+            void Function(Pointer<Void>, int, double, bool, int, bool)
+          >('mpaint_canvas_set_layer_props'),
+      recordLayerProps = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Float, Bool, Uint32),
+            void Function(Pointer<Void>, int, double, bool, int)
+          >('mpaint_canvas_record_layer_props'),
       endStroke = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
         'mpaint_canvas_end_stroke',
       ),
       cancelStroke = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
         'mpaint_canvas_cancel_stroke',
       ),
-      clearLayer = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+      clearLayer = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_clear_layer',
       ),
       setView = lib
@@ -140,6 +183,13 @@ class Native {
   final void Function(Pointer<Void>) undo;
   final void Function(Pointer<Void>) redo;
   final void Function(Pointer<Void>, int) setHistoryLimit;
+  final int Function(Pointer<Void>) layerCount;
+  final bool Function(Pointer<Void>, int, Pointer<MpLayer>) layerAt;
+  final int Function(Pointer<Void>, int) addLayer;
+  final void Function(Pointer<Void>, int) removeLayer;
+  final void Function(Pointer<Void>, int, int) moveLayer;
+  final void Function(Pointer<Void>, int, double, bool, int, bool) setLayerProps;
+  final void Function(Pointer<Void>, int, double, bool, int) recordLayerProps;
   final void Function(Pointer<Void>) endStroke;
   final void Function(Pointer<Void>) cancelStroke;
   final void Function(Pointer<Void>, int) clearLayer;

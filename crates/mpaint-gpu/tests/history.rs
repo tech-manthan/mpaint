@@ -50,7 +50,7 @@ fn dabs(preset: BrushPreset, y: f32, color: Color) -> Vec<Dab> {
 }
 
 fn paint(ctx: &GpuContext, c: &mut GpuCanvas, d: &[Dab]) {
-    c.begin_stroke(0, 1.0);
+    c.begin_stroke(1, 1.0);
     c.stamp(ctx, d);
     c.end_stroke(ctx);
 }
@@ -112,7 +112,7 @@ fn eraser_matches_cpu_and_undoes() {
             color: [0.0, 0.0, 0.0, 0.7],
         })
         .collect();
-    g.begin_erase(0);
+    g.begin_erase(1);
     for chunk in erase_dabs.chunks(7) {
         g.stamp(&ctx, chunk);
     }
@@ -145,7 +145,7 @@ fn cancelled_erase_puts_paint_back() {
     paint(&ctx, &mut g, &dabs(BrushPreset::Ink, 150.0, Color::BLACK));
     let painted = g.read_pixels(&ctx).unwrap();
     let steps = g.stats().undo_steps;
-    g.begin_erase(0);
+    g.begin_erase(1);
     g.stamp(
         &ctx,
         &[Dab {
@@ -169,7 +169,7 @@ fn clear_is_undoable() {
     let blank = g.read_pixels(&ctx).unwrap();
     paint(&ctx, &mut g, &dabs(BrushPreset::Ink, 150.0, Color::BLACK));
     let painted = g.read_pixels(&ctx).unwrap();
-    g.clear_layer(0);
+    g.clear_layer(1);
     assert_eq!(g.read_pixels(&ctx).unwrap(), blank);
     assert!(g.undo());
     assert_eq!(g.read_pixels(&ctx).unwrap(), painted);
@@ -192,4 +192,86 @@ fn history_limit_frees_tiles() {
     // Layer tiles plus at most two steps of history.
     assert!(st.layer_tiles <= 8 + st.history_tiles, "{st:?}");
     assert!(g.undo() && g.undo() && !g.undo());
+}
+
+#[test]
+fn layer_add_move_remove_and_props_undo() {
+    use mpaint_core::BlendMode;
+    use mpaint_gpu::LayerProps;
+    let Some(ctx) = context() else { return };
+    let mut g = GpuCanvas::new(&ctx, 400, 300, Color::WHITE).unwrap();
+    let base = g.layers()[0].id;
+    paint(&ctx, &mut g, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
+    let one_layer = g.read_pixels(&ctx).unwrap();
+
+    assert!(g.insert_layer(10, 1));
+    assert!(!g.insert_layer(10, 1), "ids are unique");
+    g.begin_stroke(10, 1.0);
+    g.stamp(
+        &ctx,
+        &dabs(
+            BrushPreset::Airbrush,
+            120.0,
+            Color::rgba(0.9, 0.1, 0.1, 1.0),
+        ),
+    );
+    g.end_stroke(&ctx);
+    let red_on_top = g.read_pixels(&ctx).unwrap();
+    assert_eq!(
+        g.layers().iter().map(|l| l.id).collect::<Vec<_>>(),
+        vec![base, 10]
+    );
+
+    // Move the red layer under the black one: the picture changes.
+    assert!(g.move_layer(10, 0));
+    assert_eq!(g.layers()[0].id, 10);
+    let red_below = g.read_pixels(&ctx).unwrap();
+    assert_ne!(red_below, red_on_top);
+
+    // Hide it: only black is left.
+    assert!(g.set_layer_props(
+        10,
+        LayerProps {
+            visible: false,
+            ..LayerProps::default()
+        },
+        true
+    ));
+    assert_eq!(g.read_pixels(&ctx).unwrap(), one_layer);
+
+    // Remove, then undo everything step by step.
+    assert!(g.remove_layer(10));
+    assert_eq!(g.layer_count(), 1);
+    assert!(!g.remove_layer(base), "the last layer stays");
+    assert!(g.undo()); // remove
+    assert_eq!(g.layer_count(), 2);
+    assert!(g.undo()); // hide
+    assert_eq!(g.read_pixels(&ctx).unwrap(), red_below);
+    assert!(g.undo()); // move
+    assert_eq!(g.read_pixels(&ctx).unwrap(), red_on_top);
+    assert!(g.undo()); // red stroke
+    assert!(g.undo()); // add layer
+    assert_eq!(g.layer_count(), 1);
+    assert_eq!(g.read_pixels(&ctx).unwrap(), one_layer);
+    // And all the way forward again.
+    for _ in 0..5 {
+        assert!(g.redo());
+    }
+    assert_eq!(g.layer_count(), 1);
+    assert_eq!(g.read_pixels(&ctx).unwrap(), one_layer);
+    let _ = BlendMode::Multiply;
+}
+
+#[test]
+fn removed_layer_tiles_count_as_history() {
+    let Some(ctx) = context() else { return };
+    let mut g = GpuCanvas::new(&ctx, 512, 512, Color::WHITE).unwrap();
+    assert!(g.insert_layer(5, 1));
+    g.begin_stroke(5, 1.0);
+    g.stamp(&ctx, &dabs(BrushPreset::Airbrush, 200.0, Color::BLACK));
+    g.end_stroke(&ctx);
+    let before = g.stats().history_tiles;
+    let tiles = g.layers()[1].tiles;
+    assert!(g.remove_layer(5));
+    assert_eq!(g.stats().history_tiles, before + tiles);
 }

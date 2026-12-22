@@ -103,7 +103,7 @@ fn paint_both(
                 ..Default::default()
             },
         );
-        gpu.begin_stroke(0, opacity);
+        gpu.begin_stroke(1, opacity);
         let mut cpu = StrokeBuffer::new();
         // Feed in small batches, as the input thread does.
         for chunk in samples.chunks(5) {
@@ -230,7 +230,7 @@ fn clear_layer_keeps_tiles_for_undo_only() {
         Brush::preset(BrushPreset::Airbrush),
         StrokeOptions::default(),
     );
-    gpu.begin_stroke(0, 1.0);
+    gpu.begin_stroke(1, 1.0);
     let dabs = b.push(
         &(0..50)
             .map(|i| PenSample::new(i as f32 * 20.0, 500.0, 1.0))
@@ -241,7 +241,7 @@ fn clear_layer_keeps_tiles_for_undo_only() {
     assert!(gpu.stats().layer_tiles as usize >= touched.len());
     assert_eq!(gpu.stats().stroke_tiles, 0);
     let before_clear = gpu.stats();
-    gpu.clear_layer(0);
+    gpu.clear_layer(1);
     let after = gpu.stats();
     // Cleared tiles live on only as undo history.
     assert_eq!(after.layer_tiles, before_clear.layer_tiles);

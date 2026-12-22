@@ -22,7 +22,7 @@ class MPaintCanvasView extends StatefulWidget {
   const MPaintCanvasView({
     super.key,
     required this.canvas,
-    this.layer = 0,
+    this.layer,
     this.penOnly = false,
     this.eraser = false,
     this.tapGestures = true,
@@ -32,7 +32,9 @@ class MPaintCanvasView extends StatefulWidget {
   });
 
   final MPaintCanvas canvas;
-  final int layer;
+
+  /// The layer strokes go to (an id); null means the bottom layer.
+  final int? layer;
   final bool penOnly;
   final bool eraser;
   final bool tapGestures;
