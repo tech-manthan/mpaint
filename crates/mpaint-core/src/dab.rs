@@ -17,6 +17,11 @@ pub struct Dab {
     pub hardness: f32,
     /// Premultiplied colour; alpha already includes flow and pressure.
     pub color: [f32; 4],
+    /// Rotation of the tip in radians.
+    pub angle: f32,
+    /// Height of the tip over its width: 1 is round, 0.1 a flat chisel.
+    pub roundness: f32,
+    pub _pad: [f32; 2],
 }
 
 impl Dab {
@@ -32,6 +37,31 @@ impl Dab {
 /// over less than one pixel, so hard brushes stay anti-aliased. The GPU
 /// shaders use the same formula (see `mpaint-gpu`'s `stamp.wgsl`).
 pub fn coverage(dist: f32, radius: f32, hardness: f32) -> f32 {
+    coverage_impl(dist, radius, hardness)
+}
+
+/// Distance from the dab centre in "round" units for an elliptical tip:
+/// the offset is rotated into the tip's frame and its short axis stretched,
+/// so `coverage` can treat it as a round tip.
+pub fn tip_distance(dx: f32, dy: f32, angle: f32, roundness: f32) -> f32 {
+    let (s, c) = angle.sin_cos();
+    let u = dx * c + dy * s;
+    let v = -dx * s + dy * c;
+    u.hypot(v / roundness.clamp(0.05, 1.0))
+}
+
+impl Dab {
+    /// Coverage of the pixel centre at canvas position (`px`, `py`).
+    pub fn coverage_at(&self, px: f32, py: f32) -> f32 {
+        coverage(
+            tip_distance(px - self.x, py - self.y, self.angle, self.roundness),
+            self.radius,
+            self.hardness,
+        )
+    }
+}
+
+fn coverage_impl(dist: f32, radius: f32, hardness: f32) -> f32 {
     let edge = (radius * (1.0 - hardness)).max(1.0);
     let t = ((radius - dist) / edge).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -61,7 +91,22 @@ impl DabGenerator {
         &self.brush
     }
 
-    fn dab(&self, p: Point, pressure: f32) -> Dab {
+    /// Tip angle and roundness for a pen tilt.
+    fn shape(&self, tilt_x: f32, tilt_y: f32) -> (f32, f32) {
+        let b = &self.brush;
+        let amount = (tilt_x.hypot(tilt_y) / std::f32::consts::FRAC_PI_2).clamp(0.0, 1.0);
+        if b.tilt_shape <= 0.0 || amount <= 0.0 {
+            return (b.angle, b.roundness);
+        }
+        let azimuth = tilt_y.atan2(tilt_x);
+        (
+            azimuth + std::f32::consts::FRAC_PI_2,
+            b.roundness * (1.0 - b.tilt_shape * amount),
+        )
+    }
+
+    fn dab(&self, p: Point, pressure: f32, tilt: (f32, f32)) -> Dab {
+        let (angle, roundness) = self.shape(tilt.0, tilt.1);
         let radius = self.brush.radius_at(pressure);
         let alpha = (self.color.a * self.brush.flow_at(pressure)).clamp(0.0, 1.0);
         let c = Color {
@@ -75,13 +120,16 @@ impl DabGenerator {
             radius,
             hardness: self.brush.hardness,
             color: c,
+            angle,
+            roundness,
+            _pad: [0.0; 2],
         }
     }
 
     /// Adds one sample and appends any dabs it completes to `out`.
     pub fn add(&mut self, s: PenSample, out: &mut Vec<Dab>) {
         let Some(prev) = self.last else {
-            out.push(self.dab(s.point(), s.pressure));
+            out.push(self.dab(s.point(), s.pressure, (s.tilt_x, s.tilt_y)));
             self.next_at = self.brush.step_for_radius(self.brush.radius_at(s.pressure));
             self.last = Some(s);
             return;
@@ -101,7 +149,11 @@ impl DabGenerator {
         while at <= seg && guard < 100_000 {
             let t = at / seg;
             let pressure = prev.pressure + (s.pressure - prev.pressure) * t;
-            let dab = self.dab(prev.point().lerp(s.point(), t), pressure);
+            let tilt = (
+                prev.tilt_x + (s.tilt_x - prev.tilt_x) * t,
+                prev.tilt_y + (s.tilt_y - prev.tilt_y) * t,
+            );
+            let dab = self.dab(prev.point().lerp(s.point(), t), pressure, tilt);
             at += self.brush.step_for_radius(dab.radius);
             out.push(dab);
             guard += 1;
@@ -180,6 +232,53 @@ mod tests {
         };
         assert!(last.radius > first.radius);
         assert!(last.color[3] > first.color[3]);
+    }
+
+    #[test]
+    fn tilt_flattens_the_tip_when_the_brush_asks() {
+        let mut g = DabGenerator::new(
+            Brush {
+                tilt_shape: 1.0,
+                ..brush()
+            },
+            Color::BLACK,
+        );
+        let mut out = Vec::new();
+        let mut s = PenSample::new(0.0, 0.0, 1.0);
+        s.tilt_x = 0.8;
+        g.add(s, &mut out);
+        assert!(out[0].roundness < 0.6);
+        let mut flat = DabGenerator::new(
+            Brush {
+                tilt_shape: 0.0,
+                ..brush()
+            },
+            Color::BLACK,
+        );
+        let mut out2 = Vec::new();
+        flat.add(s, &mut out2);
+        assert_eq!(out2[0].roundness, 1.0);
+    }
+
+    #[test]
+    fn elliptical_tip_covers_long_axis_only() {
+        let d = Dab {
+            x: 0.0,
+            y: 0.0,
+            radius: 10.0,
+            hardness: 1.0,
+            color: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.0,
+            roundness: 0.3,
+            _pad: [0.0; 2],
+        };
+        assert!(d.coverage_at(8.0, 0.0) > 0.9, "inside along the width");
+        assert_eq!(d.coverage_at(0.0, 8.0), 0.0, "outside across the height");
+        let turned = Dab {
+            angle: std::f32::consts::FRAC_PI_2,
+            ..d
+        };
+        assert!(turned.coverage_at(0.0, 8.0) > 0.9);
     }
 
     #[test]

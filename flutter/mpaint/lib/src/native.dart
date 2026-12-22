@@ -83,8 +83,38 @@ class Native {
       ),
       setBrush = lib
           .lookupFunction<
-            Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float),
-            void Function(Pointer<Void>, double, double, double, double, double, double, double, double, double, double)
+            Void Function(
+              Pointer<Void>,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+              Float,
+            ),
+            void Function(
+              Pointer<Void>,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+              double,
+            )
           >('mpaint_canvas_set_brush'),
       setColor = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_color',
@@ -174,7 +204,22 @@ class Native {
   final Pointer<Void> Function(Pointer<Void>, int, int, int) canvasNew;
   final void Function(Pointer<Void>) canvasFree;
   final bool Function(Pointer<Void>, int) setBrushPreset;
-  final void Function(Pointer<Void>, double, double, double, double, double, double, double, double, double, double)
+  final void Function(
+    Pointer<Void>,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+    double,
+  )
   setBrush;
   final void Function(Pointer<Void>, int) setColor;
   final void Function(Pointer<Void>, int) beginStroke;

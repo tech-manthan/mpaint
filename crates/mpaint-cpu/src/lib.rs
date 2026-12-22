@@ -88,8 +88,7 @@ fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab) {
         let cy = (oy + ly) as f32 + 0.5;
         for lx in x0..x1 {
             let cx = (ox + lx) as f32 + 0.5;
-            let d = (cx - dab.x).hypot(cy - dab.y);
-            let c = coverage(d, dab.radius, dab.hardness);
+            let c = dab.coverage_at(cx, cy);
             if c <= 0.0 {
                 continue;
             }
@@ -259,6 +258,9 @@ mod tests {
             radius: r,
             hardness: 1.0,
             color: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
         }
     }
 

@@ -110,6 +110,9 @@ fn eraser_matches_cpu_and_undoes() {
             radius: 18.0,
             hardness: 0.6,
             color: [0.0, 0.0, 0.0, 0.7],
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
         })
         .collect();
     g.begin_erase(1);
@@ -154,6 +157,9 @@ fn cancelled_erase_puts_paint_back() {
             radius: 60.0,
             hardness: 1.0,
             color: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
         }],
     );
     assert_ne!(g.read_pixels(&ctx).unwrap(), painted);

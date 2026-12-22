@@ -150,6 +150,23 @@ fn strokes() -> Vec<(BrushPreset, Color, Vec<PenSample>)> {
             Color::rgba(0.8, 0.1, 0.2, 1.0),
             wave(300, 50.0, 330.0, 40.0),
         ),
+        // A tilted pencil: flat, rotated elliptical dabs.
+        (
+            BrushPreset::Pencil,
+            Color::rgba(0.2, 0.5, 0.2, 1.0),
+            (0..120)
+                .map(|i| {
+                    let mut p = PenSample::new(
+                        60.0 + i as f32 * 4.0,
+                        60.0 + (i as f32 * 0.1).sin() * 20.0,
+                        1.0,
+                    );
+                    p.tilt_x = 0.9 * (i as f32 * 0.05).cos();
+                    p.tilt_y = 0.9 * (i as f32 * 0.05).sin();
+                    p
+                })
+                .collect(),
+        ),
         // Crosses tile borders at x=256 and y=256 diagonally.
         (
             BrushPreset::Ink,
@@ -275,6 +292,9 @@ fn every_blend_mode_matches_cpu() {
             radius: 30.0,
             hardness: 0.2,
             color: [0.1, 0.3, 0.8, 1.0],
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
         })
         .collect();
     let top: Vec<Dab> = (0..20)
@@ -287,6 +307,9 @@ fn every_blend_mode_matches_cpu() {
                 radius: 14.0,
                 hardness: 0.9,
                 color: [0.9 * a, t * 0.8 * a, 0.1 * a, a],
+                angle: 0.0,
+                roundness: 1.0,
+                _pad: [0.0; 2],
             }
         })
         .collect();

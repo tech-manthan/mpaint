@@ -104,7 +104,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    3
+    4
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -222,6 +222,9 @@ pub unsafe extern "C" fn mpaint_canvas_set_brush(
     flow_min: f32,
     flow_gamma: f32,
     smoothing: f32,
+    angle: f32,
+    roundness: f32,
+    tilt_shape: f32,
 ) {
     guard((), || {
         let Some(c) = (unsafe { canvas_ref(canvas) }) else {
@@ -237,6 +240,9 @@ pub unsafe extern "C" fn mpaint_canvas_set_brush(
             size_pressure: PressureCurve::new(size_min, size_gamma),
             flow_pressure: PressureCurve::new(flow_min, flow_gamma),
             smoothing,
+            angle,
+            roundness,
+            tilt_shape,
         });
     })
 }

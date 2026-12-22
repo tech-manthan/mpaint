@@ -124,7 +124,7 @@ impl Pipelines {
             bind_group_layouts: &[Some(&stamp_bgl)],
             immediate_size: 0,
         });
-        let dab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let dab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let stamp_pipeline = |label: &str, format: wgpu::TextureFormat, blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),

@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 3. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 4. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -61,7 +61,7 @@ void mpaint_canvas_free(MpCanvas *canvas);
 bool mpaint_canvas_set_brush_preset(const MpCanvas *canvas, uint32_t preset);
 void mpaint_canvas_set_brush(const MpCanvas *canvas, float radius, float hardness, float flow, float opacity,
                              float spacing, float size_min, float size_gamma, float flow_min, float flow_gamma,
-                             float smoothing);
+                             float smoothing, float angle, float roundness, float tilt_shape);
 void mpaint_canvas_set_color(const MpCanvas *canvas, uint32_t argb);
 
 void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint64_t layer);

@@ -121,6 +121,9 @@ class MPaintCanvas {
       b.flowMin,
       b.flowGamma,
       b.smoothing,
+      b.angle,
+      b.roundness,
+      b.tiltShape,
     );
   }
 

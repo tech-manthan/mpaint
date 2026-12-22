@@ -22,6 +22,9 @@ class BrushSettings {
     this.flowMin = 1,
     this.flowGamma = 1,
     this.smoothing = 0.2,
+    this.angle = 0,
+    this.roundness = 1,
+    this.tiltShape = 0,
   });
 
   /// Dab radius in canvas pixels at full pressure.
@@ -50,6 +53,15 @@ class BrushSettings {
   /// Stroke smoothing, 0 to 1.
   final double smoothing;
 
+  /// Tip rotation in radians.
+  final double angle;
+
+  /// Tip height over width: 1 is round, small values a flat chisel.
+  final double roundness;
+
+  /// How much pen tilt flattens the tip, 0 to 1 (shading with a pencil's side).
+  final double tiltShape;
+
   /// The same values as the engine's presets, as a starting point to edit.
   factory BrushSettings.preset(BrushPreset preset) => switch (preset) {
     BrushPreset.pencil => const BrushSettings(
@@ -61,6 +73,7 @@ class BrushSettings {
       flowMin: 0.25,
       flowGamma: 1.3,
       smoothing: 0.15,
+      tiltShape: 0.6,
     ),
     BrushPreset.ink => const BrushSettings(
       radius: 6,
@@ -94,5 +107,8 @@ class BrushSettings {
     flowMin: flowMin,
     flowGamma: flowGamma,
     smoothing: smoothing ?? this.smoothing,
+    angle: angle,
+    roundness: roundness,
+    tiltShape: tiltShape,
   );
 }

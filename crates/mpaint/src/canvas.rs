@@ -491,6 +491,9 @@ impl Worker {
             }
             Command::Redraw => self.dirty = true,
             Command::Snapshot(reply) => {
+                // Everything queued before the snapshot is visible in layers()
+                // and stats() once it returns.
+                self.publish_counters();
                 let _ = reply.send(self.gpu.read_pixels(&self.ctx).map_err(Error::from));
             }
             Command::Shutdown => return false,

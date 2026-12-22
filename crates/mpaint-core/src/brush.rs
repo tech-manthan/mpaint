@@ -61,6 +61,13 @@ pub struct Brush {
     pub flow_pressure: PressureCurve,
     /// Stroke smoothing, 0 (none) to 1 (heavy).
     pub smoothing: f32,
+    /// Tip rotation in radians.
+    pub angle: f32,
+    /// Tip height over width: 1 is round, small values a flat chisel.
+    pub roundness: f32,
+    /// How much pen tilt flattens the tip along the tilt, 0 (none) to 1, as
+    /// when shading with the side of a pencil.
+    pub tilt_shape: f32,
 }
 
 /// The brushes that ship with the library as examples.
@@ -96,6 +103,9 @@ impl Brush {
                 size_pressure: PressureCurve::new(0.35, 1.0),
                 flow_pressure: PressureCurve::new(0.25, 1.3),
                 smoothing: 0.15,
+                angle: 0.0,
+                roundness: 1.0,
+                tilt_shape: 0.6,
             },
             BrushPreset::Ink => Brush {
                 name: "Ink".into(),
@@ -107,6 +117,9 @@ impl Brush {
                 size_pressure: PressureCurve::new(0.1, 1.2),
                 flow_pressure: PressureCurve::NONE,
                 smoothing: 0.35,
+                angle: 0.0,
+                roundness: 1.0,
+                tilt_shape: 0.0,
             },
             BrushPreset::Airbrush => Brush {
                 name: "Airbrush".into(),
@@ -118,6 +131,9 @@ impl Brush {
                 size_pressure: PressureCurve::new(0.8, 1.0),
                 flow_pressure: PressureCurve::new(0.0, 1.5),
                 smoothing: 0.25,
+                angle: 0.0,
+                roundness: 1.0,
+                tilt_shape: 0.0,
             },
         }
     }
@@ -138,6 +154,13 @@ impl Brush {
         self.opacity = fix(self.opacity, 0.0, 1.0, 1.0);
         self.spacing = fix(self.spacing, 0.01, 4.0, 0.1);
         self.smoothing = fix(self.smoothing, 0.0, 1.0, 0.0);
+        self.angle = if self.angle.is_finite() {
+            self.angle % std::f32::consts::TAU
+        } else {
+            0.0
+        };
+        self.roundness = fix(self.roundness, 0.05, 1.0, 1.0);
+        self.tilt_shape = fix(self.tilt_shape, 0.0, 1.0, 0.0);
         self
     }
 

@@ -21,6 +21,8 @@ struct DabIn {
     @location(0) geom: vec4<f32>,
     // premultiplied colour
     @location(1) color: vec4<f32>,
+    // angle, roundness, unused, unused
+    @location(2) shape: vec4<f32>,
 };
 
 struct StampOut {
@@ -28,6 +30,7 @@ struct StampOut {
     @location(0) center: vec2<f32>,
     @location(1) radius_hardness: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) shape: vec2<f32>,
 };
 
 fn corner(vi: u32) -> vec2<f32> {
@@ -44,7 +47,17 @@ fn vs_stamp(@builtin(vertex_index) vi: u32, dab: DabIn) -> StampOut {
     out.center = dab.geom.xy;
     out.radius_hardness = dab.geom.zw;
     out.color = dab.color;
+    out.shape = dab.shape.xy;
     return out;
+}
+
+// Same as mpaint_core::dab::tip_distance.
+fn tip_distance(d: vec2<f32>, angle: f32, roundness: f32) -> f32 {
+    let s = sin(angle);
+    let c = cos(angle);
+    let u = d.x * c + d.y * s;
+    let v = -d.x * s + d.y * c;
+    return length(vec2<f32>(u, v / clamp(roundness, 0.05, 1.0)));
 }
 
 // Same formula as mpaint_core::dab::coverage.
@@ -57,7 +70,7 @@ fn coverage(dist: f32, radius: f32, hardness: f32) -> f32 {
 @fragment
 fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
     let canvas = tile.origin + in.pos.xy;
-    let d = distance(canvas, in.center);
+    let d = tip_distance(canvas - in.center, in.shape.x, in.shape.y);
     let c = coverage(d, in.radius_hardness.x, in.radius_hardness.y);
     return in.color * c;
 }
