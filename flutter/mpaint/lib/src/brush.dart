@@ -50,6 +50,39 @@ class BrushSettings {
   /// Stroke smoothing, 0 to 1.
   final double smoothing;
 
+  /// The same values as the engine's presets, as a starting point to edit.
+  factory BrushSettings.preset(BrushPreset preset) => switch (preset) {
+    BrushPreset.pencil => const BrushSettings(
+      radius: 3,
+      hardness: 0.8,
+      flow: 0.8,
+      spacing: 0.12,
+      sizeMin: 0.35,
+      flowMin: 0.25,
+      flowGamma: 1.3,
+      smoothing: 0.15,
+    ),
+    BrushPreset.ink => const BrushSettings(
+      radius: 6,
+      hardness: 1,
+      flow: 1,
+      spacing: 0.08,
+      sizeMin: 0.1,
+      sizeGamma: 1.2,
+      smoothing: 0.35,
+    ),
+    BrushPreset.airbrush => const BrushSettings(
+      radius: 40,
+      hardness: 0,
+      flow: 0.06,
+      spacing: 0.06,
+      sizeMin: 0.8,
+      flowMin: 0,
+      flowGamma: 1.5,
+      smoothing: 0.25,
+    ),
+  };
+
   BrushSettings copyWith({double? radius, double? opacity, double? hardness, double? smoothing}) => BrushSettings(
     radius: radius ?? this.radius,
     hardness: hardness ?? this.hardness,
