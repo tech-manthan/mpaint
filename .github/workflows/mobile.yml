@@ -58,8 +58,6 @@ jobs:
       - run: cargo install cargo-ndk --locked
       - name: Build the engine for Android
         run: tool/build_android.sh release
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

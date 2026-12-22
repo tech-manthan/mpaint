@@ -91,19 +91,17 @@ impl PenSample {
     /// are dropped rather than reported, because they come straight from
     /// platform input and must never stop a stroke.
     pub fn from_flat(values: &[f32]) -> Vec<PenSample> {
-        values
-            .chunks_exact(SAMPLE_STRIDE)
-            .filter_map(|c| match c {
-                [x, y, p, tx, ty, t, k] => Some(PenSample {
-                    x: *x,
-                    y: *y,
-                    pressure: *p,
-                    tilt_x: *tx,
-                    tilt_y: *ty,
-                    time_ms: f64::from(*t),
-                    kind: PointerKind::from_f32(*k),
-                }),
-                _ => None,
+        let (chunks, _rest) = values.as_chunks::<SAMPLE_STRIDE>();
+        chunks
+            .iter()
+            .map(|[x, y, p, tx, ty, t, k]| PenSample {
+                x: *x,
+                y: *y,
+                pressure: *p,
+                tilt_x: *tx,
+                tilt_y: *ty,
+                time_ms: f64::from(*t),
+                kind: PointerKind::from_f32(*k),
             })
             .filter(PenSample::is_valid)
             .map(PenSample::with_default_pressure)
