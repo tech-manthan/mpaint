@@ -1,0 +1,174 @@
+//! The GPU renderer must paint the same pixels as the CPU reference.
+//!
+//! CI runs these on a software Vulkan driver (lavapipe). When no adapter is
+//! found at all the tests print a note and pass, so `cargo test` still works
+//! on machines without one; set MPAINT_REQUIRE_GPU=1 to make that a failure.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+
+use mpaint_core::{Brush, BrushPreset, Color, PenSample, StrokeBuilder, StrokeOptions, ViewTransform};
+use mpaint_cpu::{Layer, StrokeBuffer, composite};
+use mpaint_gpu::{GpuCanvas, GpuContext, GpuOptions};
+
+fn context() -> Option<GpuContext> {
+    match GpuContext::new(&GpuOptions::default()) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            assert!(std::env::var_os("MPAINT_REQUIRE_GPU").is_none(), "no GPU: {e}");
+            eprintln!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+fn wave(n: usize, x0: f32, y0: f32, amp: f32) -> Vec<PenSample> {
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            PenSample::new(x0 + t * 500.0, y0 + (t * 12.0).sin() * amp, (t * 3.14).sin().abs() * 0.9 + 0.1)
+                .at_time(i as f64 * 4.0)
+        })
+        .collect()
+}
+
+struct Diff {
+    max: u8,
+    mean: f64,
+    over_2: usize,
+}
+
+fn diff(a: &[u8], b: &[u8]) -> Diff {
+    assert_eq!(a.len(), b.len());
+    let mut max = 0u8;
+    let mut sum = 0u64;
+    let mut over = 0usize;
+    for (x, y) in a.iter().zip(b) {
+        let d = x.abs_diff(*y);
+        max = max.max(d);
+        sum += u64::from(d);
+        if d > 2 {
+            over += 1;
+        }
+    }
+    Diff { max, mean: sum as f64 / a.len() as f64, over_2: over }
+}
+
+fn save(name: &str, w: u32, h: u32, px: &[u8]) {
+    if let Some(dir) = std::env::var_os("MPAINT_TEST_OUT") {
+        let p = std::path::Path::new(&dir).join(name);
+        image::save_buffer(&p, px, w, h, image::ExtendedColorType::Rgba8).unwrap();
+    }
+}
+
+/// Paints strokes on both renderers; `merge` chooses whether the last stroke
+/// is merged or still live when the picture is taken.
+fn paint_both(ctx: &GpuContext, strokes: &[(BrushPreset, Color, Vec<PenSample>)], merge_last: bool) -> (Vec<u8>, Vec<u8>, u32, u32) {
+    let (w, h) = (600u32, 420u32);
+    let bg = Color::rgba(0.98, 0.97, 0.94, 1.0);
+    let mut gpu = GpuCanvas::new(ctx, w, h, bg).unwrap();
+    let mut layer = Layer::new();
+    let mut live: Option<StrokeBuffer> = None;
+    for (i, (preset, color, samples)) in strokes.iter().enumerate() {
+        let brush = Brush { smoothing: 0.0, ..Brush::preset(*preset) };
+        let opacity = brush.opacity;
+        let mut b = StrokeBuilder::new(brush, StrokeOptions { color: *color, ..Default::default() });
+        gpu.begin_stroke(0, opacity);
+        let mut cpu = StrokeBuffer::new();
+        // Feed in small batches, as the input thread does.
+        for chunk in samples.chunks(5) {
+            let dabs = b.push(chunk);
+            gpu.stamp(ctx, &dabs);
+            cpu.stamp(&dabs);
+        }
+        let dabs = b.finish();
+        gpu.stamp(ctx, &dabs);
+        cpu.stamp(&dabs);
+        let last = i + 1 == strokes.len();
+        if last && !merge_last {
+            live = Some(cpu);
+        } else {
+            gpu.end_stroke(ctx);
+            layer.merge_stroke(&cpu, opacity);
+        }
+    }
+    let gpu_px = gpu.read_pixels(ctx).unwrap();
+    let cpu_px = composite(w, h, bg, &[&layer], live.as_ref().map(|s| (0usize, s, 1.0f32)));
+    (gpu_px, cpu_px, w, h)
+}
+
+fn strokes() -> Vec<(BrushPreset, Color, Vec<PenSample>)> {
+    vec![
+        (BrushPreset::Airbrush, Color::rgba(0.2, 0.4, 0.9, 1.0), wave(220, 40.0, 140.0, 60.0)),
+        (BrushPreset::Pencil, Color::BLACK, wave(400, 30.0, 250.0, 90.0)),
+        (BrushPreset::Ink, Color::rgba(0.8, 0.1, 0.2, 1.0), wave(300, 50.0, 330.0, 40.0)),
+        // Crosses tile borders at x=256 and y=256 diagonally.
+        (BrushPreset::Ink, Color::BLACK, (0..100).map(|i| PenSample::new(200.0 + i as f32, 200.0 + i as f32, 1.0)).collect()),
+    ]
+}
+
+#[test]
+fn merged_strokes_match_cpu() {
+    let Some(ctx) = context() else { return };
+    let (g, c, w, h) = paint_both(&ctx, &strokes(), true);
+    save("merged_gpu.png", w, h, &g);
+    save("merged_cpu.png", w, h, &c);
+    let d = diff(&g, &c);
+    eprintln!("merged: max {} mean {:.4} over2 {} on {}", d.max, d.mean, d.over_2, ctx.adapter_name());
+    assert!(d.max <= 4, "max channel difference {}", d.max);
+    assert!(d.mean < 0.05, "mean difference {}", d.mean);
+    assert!(d.over_2 * 1000 < g.len(), "{} channels differ by more than 2", d.over_2);
+}
+
+#[test]
+fn live_stroke_matches_cpu() {
+    let Some(ctx) = context() else { return };
+    let (g, c, w, h) = paint_both(&ctx, &strokes(), false);
+    save("live_gpu.png", w, h, &g);
+    let d = diff(&g, &c);
+    eprintln!("live: max {} mean {:.4} over2 {}", d.max, d.mean, d.over_2);
+    assert!(d.max <= 4, "max channel difference {}", d.max);
+    assert!(d.mean < 0.05, "mean difference {}", d.mean);
+}
+
+#[test]
+fn view_transform_draws_inside_target() {
+    let Some(ctx) = context() else { return };
+    let mut gpu = GpuCanvas::new(&ctx, 300, 200, Color::WHITE).unwrap();
+    gpu.set_desk_color(Color::BLACK);
+    let tex = ctx.device.create_texture(&mpaint_gpu::wgpu::TextureDescriptor {
+        label: None,
+        size: mpaint_gpu::wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: mpaint_gpu::wgpu::TextureDimension::D2,
+        format: mpaint_gpu::wgpu::TextureFormat::Bgra8Unorm,
+        usage: mpaint_gpu::wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut target = mpaint_gpu::RenderTarget::texture(tex);
+    let t = ViewTransform::fit(300.0, 200.0, 64.0, 64.0, 4.0);
+    assert!(gpu.present(&ctx, &mut target, &t));
+}
+
+#[test]
+fn clear_layer_frees_tiles() {
+    let Some(ctx) = context() else { return };
+    let mut gpu = GpuCanvas::new(&ctx, 1024, 1024, Color::WHITE).unwrap();
+    let mut b = StrokeBuilder::new(Brush::preset(BrushPreset::Airbrush), StrokeOptions::default());
+    gpu.begin_stroke(0, 1.0);
+    let dabs = b.push(&(0..50).map(|i| PenSample::new(i as f32 * 20.0, 500.0, 1.0)).collect::<Vec<_>>());
+    assert!(gpu.stamp(&ctx, &dabs) >= 4);
+    let touched = gpu.end_stroke(&ctx);
+    assert!(gpu.stats().layer_tiles as usize >= touched.len());
+    assert_eq!(gpu.stats().stroke_tiles, 0);
+    gpu.clear_layer(0);
+    assert_eq!(gpu.stats().layer_tiles, 0);
+}
+
+#[test]
+fn rejects_bad_canvas_size() {
+    let Some(ctx) = context() else { return };
+    assert!(GpuCanvas::new(&ctx, 0, 10, Color::WHITE).is_err());
+    assert!(GpuCanvas::new(&ctx, 100_000, 10, Color::WHITE).is_err());
+}

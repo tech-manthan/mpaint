@@ -1,0 +1,176 @@
+//! Dabs: the single brush stamps a stroke is made of, and the shared coverage
+//! maths every renderer uses.
+
+use crate::brush::Brush;
+use crate::color::Color;
+use crate::geom::{Point, Rect};
+use crate::input::PenSample;
+
+/// One stamp of the brush. The layout is shared with the GPU as an instance
+/// buffer, so it is `repr(C)` and 32 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub struct Dab {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub hardness: f32,
+    /// Premultiplied colour; alpha already includes flow and pressure.
+    pub color: [f32; 4],
+}
+
+impl Dab {
+    pub fn bounds(&self) -> Rect {
+        Rect::around(Point::new(self.x, self.y), self.radius + 1.0)
+    }
+}
+
+/// How much of a pixel a dab covers, 0..=1, for a pixel centre at `dist`
+/// pixels from the dab centre.
+///
+/// The edge falls from 1 to 0 over `radius * (1 - hardness)` pixels, and never
+/// over less than one pixel, so hard brushes stay anti-aliased. The GPU
+/// shaders use the same formula (see `mpaint-gpu`'s `stamp.wgsl`).
+pub fn coverage(dist: f32, radius: f32, hardness: f32) -> f32 {
+    let edge = (radius * (1.0 - hardness)).max(1.0);
+    let t = ((radius - dist) / edge).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Turns pen samples into evenly spaced dabs.
+#[derive(Clone, Debug)]
+pub struct DabGenerator {
+    brush: Brush,
+    color: Color,
+    last: Option<PenSample>,
+    /// Distance along the next segment where the next dab goes.
+    next_at: f32,
+}
+
+impl DabGenerator {
+    pub fn new(brush: Brush, color: Color) -> Self {
+        Self { brush: brush.sanitized(), color: color.sanitized(), last: None, next_at: 0.0 }
+    }
+
+    pub fn brush(&self) -> &Brush {
+        &self.brush
+    }
+
+    fn dab(&self, p: Point, pressure: f32) -> Dab {
+        let radius = self.brush.radius_at(pressure);
+        let alpha = (self.color.a * self.brush.flow_at(pressure)).clamp(0.0, 1.0);
+        let c = Color { a: alpha, ..self.color }.premultiplied();
+        Dab { x: p.x, y: p.y, radius, hardness: self.brush.hardness, color: c }
+    }
+
+    /// Adds one sample and appends any dabs it completes to `out`.
+    pub fn add(&mut self, s: PenSample, out: &mut Vec<Dab>) {
+        let Some(prev) = self.last else {
+            out.push(self.dab(s.point(), s.pressure));
+            self.next_at = self.brush.step_for_radius(self.brush.radius_at(s.pressure));
+            self.last = Some(s);
+            return;
+        };
+        let seg = prev.point().distance(s.point());
+        if seg <= f32::EPSILON {
+            // Same place: keep the newer pressure for the next segment.
+            self.last = Some(PenSample { pressure: s.pressure, ..prev });
+            return;
+        }
+        let mut at = self.next_at;
+        // Bounded so a wild sample can never stall the stroke thread.
+        let mut guard = 0u32;
+        while at <= seg && guard < 100_000 {
+            let t = at / seg;
+            let pressure = prev.pressure + (s.pressure - prev.pressure) * t;
+            let dab = self.dab(prev.point().lerp(s.point(), t), pressure);
+            at += self.brush.step_for_radius(dab.radius);
+            out.push(dab);
+            guard += 1;
+        }
+        self.next_at = (at - seg).max(0.0);
+        self.last = Some(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brush() -> Brush {
+        Brush { radius: 5.0, spacing: 0.2, ..Brush::default() }
+    }
+
+    #[test]
+    fn coverage_shape() {
+        assert_eq!(coverage(0.0, 10.0, 1.0), 1.0);
+        assert_eq!(coverage(10.5, 10.0, 1.0), 0.0);
+        let soft_mid = coverage(5.0, 10.0, 0.0);
+        assert!(soft_mid > 0.3 && soft_mid < 0.7);
+        // Monotonic falling.
+        let mut last = 1.0;
+        for i in 0..=40 {
+            let c = coverage(i as f32 * 0.25, 10.0, 0.5);
+            assert!(c <= last + 1e-6);
+            last = c;
+        }
+    }
+
+    #[test]
+    fn first_sample_makes_a_dab() {
+        let mut g = DabGenerator::new(brush(), Color::BLACK);
+        let mut out = Vec::new();
+        g.add(PenSample::new(10.0, 10.0, 1.0), &mut out);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn spacing_is_even_across_samples() {
+        let mut g = DabGenerator::new(Brush { size_pressure: crate::PressureCurve::NONE, ..brush() }, Color::BLACK);
+        let mut out = Vec::new();
+        // Many short segments must give the same spacing as one long one.
+        for i in 0..=100 {
+            g.add(PenSample::new(i as f32 * 0.37, 0.0, 1.0), &mut out);
+        }
+        let step = 5.0 * 2.0 * 0.2;
+        for w in out.windows(2) {
+            if let [a, b] = w {
+                assert!(((b.x - a.x) - step).abs() < 1e-3, "gap {}", b.x - a.x);
+            }
+        }
+        assert_eq!(out.len(), (37.0f32 / step).floor() as usize + 1);
+    }
+
+    #[test]
+    fn pressure_changes_size_and_alpha() {
+        let mut g = DabGenerator::new(brush(), Color::BLACK);
+        let mut out = Vec::new();
+        g.add(PenSample::new(0.0, 0.0, 0.0), &mut out);
+        g.add(PenSample::new(50.0, 0.0, 1.0), &mut out);
+        let (Some(first), Some(last)) = (out.first(), out.last()) else { panic!("no dabs") };
+        assert!(last.radius > first.radius);
+        assert!(last.color[3] > first.color[3]);
+    }
+
+    #[test]
+    fn repeated_point_adds_nothing() {
+        let mut g = DabGenerator::new(brush(), Color::BLACK);
+        let mut out = Vec::new();
+        for _ in 0..10 {
+            g.add(PenSample::new(3.0, 3.0, 1.0), &mut out);
+        }
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn dab_colour_is_premultiplied() {
+        let mut g = DabGenerator::new(
+            Brush { flow: 0.5, flow_pressure: crate::PressureCurve::NONE, ..brush() },
+            Color::rgba(1.0, 0.5, 0.0, 1.0),
+        );
+        let mut out = Vec::new();
+        g.add(PenSample::new(0.0, 0.0, 1.0), &mut out);
+        let c = out[0].color;
+        assert!((c[0] - 0.5).abs() < 1e-6 && (c[1] - 0.25).abs() < 1e-6 && (c[3] - 0.5).abs() < 1e-6);
+    }
+}

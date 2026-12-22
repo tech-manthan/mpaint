@@ -1,0 +1,18 @@
+[package]
+name = "mpaint-core"
+description = "MPaint core: pen samples, smoothing, brush model, dab generation, tiles and blend modes. No GPU, no platform code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+keywords = ["painting", "brush", "drawing", "graphics"]
+categories = ["graphics", "multimedia::images"]
+
+[dependencies]
+bytemuck.workspace = true
+
+[lints]
+workspace = true

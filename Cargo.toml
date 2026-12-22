@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tech-manthan/mpaint"
+authors = ["Manthan Sharma"]
+publish = false
+
+[workspace.dependencies]
+mpaint-core = { path = "crates/mpaint-core", version = "0.0.1" }
+mpaint-cpu = { path = "crates/mpaint-cpu", version = "0.0.1" }
+mpaint-gpu = { path = "crates/mpaint-gpu", version = "0.0.1" }
+mpaint = { path = "crates/mpaint", version = "0.0.1" }
+wgpu = { version = "31", default-features = false }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+log = "0.4"
+thiserror = "2"
+crossbeam-channel = "0.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "deny"
+indexing_slicing = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

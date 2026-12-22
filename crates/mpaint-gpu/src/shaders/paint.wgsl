@@ -1,0 +1,139 @@
+// MPaint GPU shaders.
+//
+// Rules taken from ProCraft's driver experience (MIT OR Apache-2.0):
+// every function has a single exit at its end (Samsung Xclipse drivers break
+// on early returns), and no shader reads the texture it is drawing into
+// (Android GPUs have no portable way to do that).
+
+const TILE: f32 = 256.0;
+
+// ---------------------------------------------------------------- stamp ----
+
+struct TileUniform {
+    origin: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> tile: TileUniform;
+
+struct DabIn {
+    // x, y, radius, hardness
+    @location(0) geom: vec4<f32>,
+    // premultiplied colour
+    @location(1) color: vec4<f32>,
+};
+
+struct StampOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) center: vec2<f32>,
+    @location(1) radius_hardness: vec2<f32>,
+    @location(2) color: vec4<f32>,
+};
+
+fn corner(vi: u32) -> vec2<f32> {
+    return vec2<f32>(f32(vi & 1u), f32((vi >> 1u) & 1u));
+}
+
+@vertex
+fn vs_stamp(@builtin(vertex_index) vi: u32, dab: DabIn) -> StampOut {
+    var out: StampOut;
+    let ext = dab.geom.z + 1.0;
+    let canvas = dab.geom.xy + (corner(vi) * 2.0 - 1.0) * ext;
+    let local = (canvas - tile.origin) / TILE;
+    out.pos = vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 0.0, 1.0);
+    out.center = dab.geom.xy;
+    out.radius_hardness = dab.geom.zw;
+    out.color = dab.color;
+    return out;
+}
+
+// Same formula as mpaint_core::dab::coverage.
+fn coverage(dist: f32, radius: f32, hardness: f32) -> f32 {
+    let edge = max(radius * (1.0 - hardness), 1.0);
+    let t = clamp((radius - dist) / edge, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+@fragment
+fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
+    let canvas = tile.origin + in.pos.xy;
+    let d = distance(canvas, in.center);
+    let c = coverage(d, in.radius_hardness.x, in.radius_hardness.y);
+    return in.color * c;
+}
+
+// ---------------------------------------------------------------- merge ----
+
+struct MergeUniform {
+    layer: vec4<u32>,
+    opacity: vec4<f32>,
+};
+
+@group(0) @binding(0) var stroke_tiles: texture_2d_array<f32>;
+@group(0) @binding(1) var<uniform> merge: MergeUniform;
+
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_merge(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let texel = textureLoad(stroke_tiles, vec2<i32>(pos.xy), i32(merge.layer.x), 0);
+    return texel * merge.opacity.x;
+}
+
+// -------------------------------------------------------------- display ----
+
+struct ViewUniform {
+    // a, b, c, d of the canvas-to-view map
+    m: vec4<f32>,
+    // tx, ty, view width, view height
+    t_size: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> view: ViewUniform;
+@group(1) @binding(0) var page: texture_2d_array<f32>;
+@group(1) @binding(1) var page_sampler: sampler;
+
+struct TileDrawIn {
+    // canvas rect x0, y0, x1, y1
+    @location(0) rect: vec4<f32>,
+    // array layer, opacity, solid (1) or texture (0), unused
+    @location(1) params: vec4<f32>,
+    // UV extent of the tile part drawn (less than 1 on the canvas edge)
+    @location(2) uv: vec4<f32>,
+    // colour for solid draws, premultiplied
+    @location(3) color: vec4<f32>,
+};
+
+struct DisplayOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) params: vec4<f32>,
+    @location(2) color: vec4<f32>,
+};
+
+@vertex
+fn vs_display(@builtin(vertex_index) vi: u32, t: TileDrawIn) -> DisplayOut {
+    var out: DisplayOut;
+    let k = corner(vi);
+    let p = mix(t.rect.xy, t.rect.zw, k);
+    let v = vec2<f32>(
+        view.m.x * p.x + view.m.z * p.y + view.t_size.x,
+        view.m.y * p.x + view.m.w * p.y + view.t_size.y,
+    );
+    let ndc = v / view.t_size.zw * 2.0 - 1.0;
+    out.pos = vec4<f32>(ndc.x, -ndc.y, 0.0, 1.0);
+    out.uv = k * t.uv.xy;
+    out.params = t.params;
+    out.color = t.color;
+    return out;
+}
+
+@fragment
+fn fs_display(in: DisplayOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(page, page_sampler, in.uv, i32(in.params.x));
+    return select(texel * in.params.y, in.color, in.params.z > 0.5);
+}

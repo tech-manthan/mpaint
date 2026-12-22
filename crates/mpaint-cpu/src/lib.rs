@@ -1,0 +1,254 @@
+//! # mpaint-cpu
+//!
+//! The CPU renderer: tiled layers in memory, dab stamping and compositing in
+//! plain Rust. It paints the same pixels as `mpaint-gpu` and is the reference
+//! the GPU results are tested against. It also serves devices with no usable
+//! GPU, tests and servers.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing))]
+
+use std::collections::HashMap;
+
+use mpaint_core::dab::coverage;
+use mpaint_core::{Color, Dab, Rect, TILE_SIZE, TileCoord};
+
+const TILE_PIXELS: usize = (TILE_SIZE * TILE_SIZE) as usize;
+
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The stroke in progress: premultiplied float pixels, tiled.
+#[derive(Default, Clone)]
+pub struct StrokeBuffer {
+    tiles: HashMap<TileCoord, Vec<[f32; 4]>>,
+}
+
+impl StrokeBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.tiles.clear();
+    }
+
+    pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Vec<[f32; 4]>)> {
+        self.tiles.iter()
+    }
+
+    /// Stamps dabs in order with premultiplied "over".
+    pub fn stamp(&mut self, dabs: &[Dab]) {
+        for dab in dabs {
+            let b = dab.bounds();
+            for tc in TileCoord::covering(&b) {
+                let tile = self.tiles.entry(tc).or_insert_with(|| vec![[0.0; 4]; TILE_PIXELS]);
+                stamp_into(tile, tc, dab);
+            }
+        }
+    }
+
+    /// Pixel at canvas position, transparent where nothing was painted.
+    pub fn pixel(&self, x: i64, y: i64) -> [f32; 4] {
+        let s = i64::from(TILE_SIZE);
+        let tc = TileCoord::new(x.div_euclid(s) as i32, y.div_euclid(s) as i32);
+        let i = (y.rem_euclid(s) * s + x.rem_euclid(s)) as usize;
+        self.tiles.get(&tc).and_then(|t| t.get(i)).copied().unwrap_or([0.0; 4])
+    }
+}
+
+fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab) {
+    let (ox, oy) = tc.origin();
+    let r = dab.bounds().intersect(&tc.rect());
+    if r.is_empty() {
+        return;
+    }
+    let s = TILE_SIZE as i64;
+    let x0 = (r.min.x.floor() as i64 - ox).clamp(0, s);
+    let x1 = (r.max.x.ceil() as i64 - ox).clamp(0, s);
+    let y0 = (r.min.y.floor() as i64 - oy).clamp(0, s);
+    let y1 = (r.max.y.ceil() as i64 - oy).clamp(0, s);
+    for ly in y0..y1 {
+        let cy = (oy + ly) as f32 + 0.5;
+        for lx in x0..x1 {
+            let cx = (ox + lx) as f32 + 0.5;
+            let d = (cx - dab.x).hypot(cy - dab.y);
+            let c = coverage(d, dab.radius, dab.hardness);
+            if c <= 0.0 {
+                continue;
+            }
+            if let Some(px) = tile.get_mut((ly * s + lx) as usize) {
+                let sa = dab.color[3] * c;
+                let k = 1.0 - sa;
+                for (ch, dst) in px.iter_mut().enumerate() {
+                    let src = dab.color.get(ch).copied().unwrap_or(0.0) * c;
+                    *dst = src + *dst * k;
+                }
+            }
+        }
+    }
+}
+
+/// A raster layer: premultiplied RGBA8 tiles that exist only where painted.
+#[derive(Default, Clone)]
+pub struct Layer {
+    tiles: HashMap<TileCoord, Vec<[u8; 4]>>,
+    pub opacity: f32,
+    pub visible: bool,
+}
+
+impl Layer {
+    pub fn new() -> Self {
+        Self { tiles: HashMap::new(), opacity: 1.0, visible: true }
+    }
+
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    pub fn pixel(&self, x: i64, y: i64) -> [u8; 4] {
+        let s = i64::from(TILE_SIZE);
+        let tc = TileCoord::new(x.div_euclid(s) as i32, y.div_euclid(s) as i32);
+        let i = (y.rem_euclid(s) * s + x.rem_euclid(s)) as usize;
+        self.tiles.get(&tc).and_then(|t| t.get(i)).copied().unwrap_or([0; 4])
+    }
+
+    pub fn clear(&mut self) {
+        self.tiles.clear();
+    }
+
+    /// Merges a finished stroke into the layer with premultiplied "over" at
+    /// `opacity`, the same maths as the GPU's fixed-function blend.
+    pub fn merge_stroke(&mut self, stroke: &StrokeBuffer, opacity: f32) {
+        let op = opacity.clamp(0.0, 1.0);
+        for (tc, st) in stroke.tiles() {
+            let tile = self.tiles.entry(*tc).or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
+            for (dst, src) in tile.iter_mut().zip(st.iter()) {
+                let sa = src[3] * op;
+                if sa <= 0.0 {
+                    continue;
+                }
+                let k = 1.0 - sa;
+                for ch in 0..4 {
+                    let s = src.get(ch).copied().unwrap_or(0.0) * op;
+                    if let Some(d) = dst.get_mut(ch) {
+                        *d = to_u8(s + f32::from(*d) / 255.0 * k);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Composites layers bottom to top over an opaque background into a
+/// `width * height` RGBA8 image. `live` is a stroke in progress shown on the
+/// layer at that index, as the display pass does.
+pub fn composite(
+    width: u32,
+    height: u32,
+    background: Color,
+    layers: &[&Layer],
+    live: Option<(usize, &StrokeBuffer, f32)>,
+) -> Vec<u8> {
+    let bg = background.sanitized().premultiplied();
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..i64::from(height) {
+        for x in 0..i64::from(width) {
+            let mut acc = bg;
+            for (li, layer) in layers.iter().enumerate() {
+                if !layer.visible {
+                    continue;
+                }
+                let lp = layer.pixel(x, y).map(|v| f32::from(v) / 255.0);
+                over(&mut acc, lp, layer.opacity);
+                if let Some((idx, stroke, op)) = live
+                    && idx == li
+                {
+                    over(&mut acc, stroke.pixel(x, y), op * layer.opacity);
+                }
+            }
+            out.extend(acc.map(to_u8));
+        }
+    }
+    out
+}
+
+fn over(acc: &mut [f32; 4], src: [f32; 4], opacity: f32) {
+    let k = 1.0 - src[3] * opacity;
+    for (a, s) in acc.iter_mut().zip(src) {
+        *a = s * opacity + *a * k;
+    }
+}
+
+/// Area covered by a set of dabs.
+pub fn dabs_bounds(dabs: &[Dab]) -> Rect {
+    dabs.iter().fold(Rect::EMPTY, |r, d| r.union(&d.bounds()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpaint_core::{Brush, PenSample, StrokeBuilder, StrokeOptions};
+
+    fn dab(x: f32, y: f32, r: f32) -> Dab {
+        Dab { x, y, radius: r, hardness: 1.0, color: [0.0, 0.0, 0.0, 1.0] }
+    }
+
+    #[test]
+    fn hard_dab_fills_centre_and_not_outside() {
+        let mut s = StrokeBuffer::new();
+        s.stamp(&[dab(100.0, 100.0, 10.0)]);
+        assert!((s.pixel(100, 100)[3] - 1.0).abs() < 1e-6);
+        assert_eq!(s.pixel(120, 100)[3], 0.0);
+    }
+
+    #[test]
+    fn dab_across_tile_corner_is_seamless() {
+        let mut s = StrokeBuffer::new();
+        s.stamp(&[dab(256.0, 256.0, 20.0)]);
+        assert_eq!(s.tiles().count(), 4);
+        // Symmetric around the corner.
+        let a = s.pixel(250, 250)[3];
+        let b = s.pixel(261, 261)[3];
+        assert!((a - b).abs() < 1e-6);
+    }
+
+    #[test]
+    fn over_accumulates_to_limit() {
+        let mut s = StrokeBuffer::new();
+        let d = Dab { color: [0.0, 0.0, 0.0, 0.1], ..dab(10.0, 10.0, 5.0) };
+        s.stamp(&vec![d; 100]);
+        let a = s.pixel(10, 10)[3];
+        assert!(a > 0.99 && a <= 1.0);
+    }
+
+    #[test]
+    fn merge_and_composite() {
+        let mut stroke = StrokeBuffer::new();
+        stroke.stamp(&[Dab { color: [1.0, 0.0, 0.0, 1.0], ..dab(5.0, 5.0, 3.0) }]);
+        let mut layer = Layer::new();
+        layer.merge_stroke(&stroke, 0.5);
+        assert_eq!(layer.pixel(5, 5), [128, 0, 0, 128]);
+        let img = composite(10, 10, Color::WHITE, &[&layer], None);
+        let i = (5 * 10 + 5) * 4;
+        assert_eq!(&img[i..i + 4], &[255, 127, 127, 255]);
+    }
+
+    #[test]
+    fn live_stroke_matches_merged_result() {
+        let brush = Brush::default();
+        let mut b = StrokeBuilder::new(brush, StrokeOptions::default());
+        let samples: Vec<_> = (0..30).map(|i| PenSample::new(10.0 + i as f32 * 3.0, 40.0, 0.8)).collect();
+        let mut dabs = b.push(&samples);
+        dabs.extend(b.finish());
+        let mut stroke = StrokeBuffer::new();
+        stroke.stamp(&dabs);
+        let mut layer = Layer::new();
+        let live = composite(128, 64, Color::WHITE, &[&layer], Some((0, &stroke, 1.0)));
+        layer.merge_stroke(&stroke, 1.0);
+        let merged = composite(128, 64, Color::WHITE, &[&layer], None);
+        let max_diff = live.iter().zip(&merged).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(max_diff <= 1, "live and merged differ by {max_diff}");
+    }
+}

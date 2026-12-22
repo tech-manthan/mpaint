@@ -1,0 +1,25 @@
+[package]
+name = "mpaint-gpu"
+description = "GPU renderer for MPaint (wgpu): tile pool, dab stamping, stroke buffer, compositing and the display pass"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+mpaint-core.workspace = true
+wgpu = { workspace = true, features = ["std", "wgsl", "vulkan", "metal", "gles", "dx12"] }
+bytemuck.workspace = true
+pollster.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mpaint-cpu.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true
