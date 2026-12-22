@@ -167,6 +167,39 @@ impl Layer {
     }
 }
 
+impl Layer {
+    /// Removes paint under each dab, one dab at a time, as the GPU eraser
+    /// does: `dst * (1 - coverage * alpha)`, rounded to 8 bits after each dab.
+    pub fn erase(&mut self, dabs: &[Dab]) {
+        let s = i64::from(TILE_SIZE);
+        for dab in dabs {
+            for tc in TileCoord::covering(&dab.bounds()) {
+                let Some(tile) = self.tiles.get_mut(&tc) else {
+                    continue;
+                };
+                let (ox, oy) = tc.origin();
+                let r = dab.bounds().intersect(&tc.rect());
+                let x0 = (r.min.x.floor() as i64 - ox).clamp(0, s);
+                let x1 = (r.max.x.ceil() as i64 - ox).clamp(0, s);
+                let y0 = (r.min.y.floor() as i64 - oy).clamp(0, s);
+                let y1 = (r.max.y.ceil() as i64 - oy).clamp(0, s);
+                for ly in y0..y1 {
+                    for lx in x0..x1 {
+                        let d =
+                            ((ox + lx) as f32 + 0.5 - dab.x).hypot((oy + ly) as f32 + 0.5 - dab.y);
+                        let k = 1.0 - coverage(d, dab.radius, dab.hardness) * dab.color[3];
+                        if let Some(px) = tile.get_mut((ly * s + lx) as usize) {
+                            for v in px.iter_mut() {
+                                *v = to_u8(f32::from(*v) / 255.0 * k);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Composites layers bottom to top over an opaque background into a
 /// `width * height` RGBA8 image. `live` is a stroke in progress shown on the
 /// layer at that index, as the display pass does.

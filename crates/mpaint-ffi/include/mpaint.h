@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 1. MIT OR Apache-2.0.
+ * MPaint C API, version 2. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -29,6 +29,8 @@ typedef struct MpStats {
   float input_to_frame_max_ms;
   float frame_ms;
   uint32_t layer_tiles;
+  uint32_t undo_steps;
+  uint32_t redo_steps;
 } MpStats;
 
 /* Floats per sample: x, y, pressure, tilt_x, tilt_y, time_ms, kind
@@ -57,6 +59,11 @@ void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint32_t layer);
 void mpaint_canvas_push_samples(const MpCanvas *canvas, const float *values, size_t count);
 void mpaint_canvas_end_stroke(const MpCanvas *canvas);
 void mpaint_canvas_cancel_stroke(const MpCanvas *canvas);
+/* Eraser stroke with the current brush's shape; end it with end_stroke. */
+void mpaint_canvas_begin_erase(const MpCanvas *canvas, uint32_t layer);
+void mpaint_canvas_undo(const MpCanvas *canvas);
+void mpaint_canvas_redo(const MpCanvas *canvas);
+void mpaint_canvas_set_history_limit(const MpCanvas *canvas, uint32_t steps);
 void mpaint_canvas_clear_layer(const MpCanvas *canvas, uint32_t layer);
 
 /* vx = a*x + c*y + tx, vy = b*x + d*y + ty, in target pixels. */

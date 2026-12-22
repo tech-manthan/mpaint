@@ -21,6 +21,10 @@ final class MpStats extends Struct {
   external double frameMs;
   @Uint32()
   external int layerTiles;
+  @Uint32()
+  external int undoSteps;
+  @Uint32()
+  external int redoSteps;
 }
 
 DynamicLibrary _open() {
@@ -78,6 +82,14 @@ class Native {
             Void Function(Pointer<Void>, Pointer<Float>, Size),
             void Function(Pointer<Void>, Pointer<Float>, int)
           >('mpaint_canvas_push_samples', isLeaf: true),
+      beginErase = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_begin_erase',
+      ),
+      undo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_undo'),
+      redo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_redo'),
+      setHistoryLimit = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_set_history_limit',
+      ),
       endStroke = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
         'mpaint_canvas_end_stroke',
       ),
@@ -124,6 +136,10 @@ class Native {
   final void Function(Pointer<Void>, int) setColor;
   final void Function(Pointer<Void>, int) beginStroke;
   final void Function(Pointer<Void>, Pointer<Float>, int) pushSamples;
+  final void Function(Pointer<Void>, int) beginErase;
+  final void Function(Pointer<Void>) undo;
+  final void Function(Pointer<Void>) redo;
+  final void Function(Pointer<Void>, int) setHistoryLimit;
   final void Function(Pointer<Void>) endStroke;
   final void Function(Pointer<Void>) cancelStroke;
   final void Function(Pointer<Void>, int) clearLayer;

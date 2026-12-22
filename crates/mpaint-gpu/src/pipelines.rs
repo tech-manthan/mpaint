@@ -5,6 +5,20 @@ use std::collections::HashMap;
 pub(crate) const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(crate) const STROKE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+/// Removes alpha where the source covers: `dst * (1 - src.a)`.
+const ERASE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 /// Premultiplied "over".
 const OVER: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -52,6 +66,8 @@ pub(crate) struct TileDraw {
 pub(crate) struct Pipelines {
     module: wgpu::ShaderModule,
     pub stamp: wgpu::RenderPipeline,
+    /// Stamps dabs straight into layer tiles, removing paint.
+    pub erase: wgpu::RenderPipeline,
     pub stamp_bgl: wgpu::BindGroupLayout,
     pub merge: wgpu::RenderPipeline,
     pub merge_bgl: wgpu::BindGroupLayout,
@@ -109,38 +125,42 @@ impl Pipelines {
             immediate_size: 0,
         });
         let dab_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
-        let stamp = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mpaint stamp"),
-            layout: Some(&stamp_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_stamp"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<mpaint_core::Dab>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &dab_attrs,
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_stamp"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: STROKE_FORMAT,
-                    blend: Some(OVER),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let stamp_pipeline = |label: &str, format: wgpu::TextureFormat, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&stamp_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_stamp"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<mpaint_core::Dab>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &dab_attrs,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_stamp"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let stamp = stamp_pipeline("mpaint stamp", STROKE_FORMAT, OVER);
+        let erase = stamp_pipeline("mpaint erase", LAYER_FORMAT, ERASE);
 
         let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint merge"),
@@ -213,6 +233,7 @@ impl Pipelines {
         Self {
             module,
             stamp,
+            erase,
             stamp_bgl,
             merge,
             merge_bgl,

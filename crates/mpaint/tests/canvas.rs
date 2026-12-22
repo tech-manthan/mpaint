@@ -124,3 +124,30 @@ fn bad_canvas_size_is_an_error() {
     let Some(engine) = engine() else { return };
     assert!(engine.new_canvas(CanvasSpec::new(0, 0)).is_err());
 }
+
+#[test]
+fn undo_redo_and_erase_through_the_queue() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(200, 100)).unwrap();
+    canvas.set_brush(Brush::preset(BrushPreset::Ink));
+    let line = |y: f32| {
+        (0..40)
+            .map(|i| PenSample::new(10.0 + i as f32 * 4.5, y, 1.0))
+            .collect::<Vec<_>>()
+    };
+    canvas.begin_stroke(0);
+    canvas.push_samples(line(50.0));
+    canvas.end_stroke();
+    let painted = canvas.snapshot().unwrap();
+    canvas.begin_erase(0);
+    canvas.push_samples(line(50.0));
+    canvas.end_stroke();
+    let erased = canvas.snapshot().unwrap();
+    assert!(erased[(50 * 200 + 100) * 4] > 240, "erased back to white");
+    canvas.undo();
+    assert_eq!(canvas.snapshot().unwrap(), painted);
+    canvas.redo();
+    assert_eq!(canvas.snapshot().unwrap(), erased);
+    let st = canvas.stats();
+    assert_eq!((st.undo_steps, st.redo_steps), (2, 0));
+}

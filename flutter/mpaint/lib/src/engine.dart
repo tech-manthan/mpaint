@@ -66,8 +66,13 @@ class MPaintStats {
     required this.inputToFrameMaxMs,
     required this.frameMs,
     required this.layerTiles,
+    required this.undoSteps,
+    required this.redoSteps,
   });
-  final int frames, dabs, gpuBytes, layerTiles;
+  final int frames, dabs, gpuBytes, layerTiles, undoSteps, redoSteps;
+
+  bool get canUndo => undoSteps > 0;
+  bool get canRedo => redoSteps > 0;
 
   /// Time from samples reaching the engine to their frame being drawn,
   /// averaged. Platform input delay and display scan-out come on top.
@@ -119,10 +124,34 @@ class MPaintCanvas {
     _n.setColor(handle, c.toARGB32());
   }
 
-  void beginStroke({int layer = 0}) {
+  /// Starts a stroke. With [erase], the brush's shape removes paint.
+  void beginStroke({int layer = 0, bool erase = false}) {
     _check();
     _stroking = true;
-    _n.beginStroke(handle, layer);
+    if (erase) {
+      _n.beginErase(handle, layer);
+    } else {
+      _n.beginStroke(handle, layer);
+    }
+  }
+
+  /// Undoes the last stroke or clear. A stroke in progress is cancelled.
+  void undo() {
+    _check();
+    _stroking = false;
+    _n.undo(handle);
+  }
+
+  void redo() {
+    _check();
+    _stroking = false;
+    _n.redo(handle);
+  }
+
+  /// How many undo steps to keep. History is also capped by memory.
+  set historyLimit(int steps) {
+    _check();
+    _n.setHistoryLimit(handle, steps.clamp(1, 1 << 20));
   }
 
   /// Adds samples in the flat layout (see [sampleStride]).
@@ -151,6 +180,7 @@ class MPaintCanvas {
     _n.cancelStroke(handle);
   }
 
+  /// Empties a layer. Undoable.
   void clearLayer([int layer = 0]) {
     _check();
     _n.clearLayer(handle, layer);
@@ -186,6 +216,8 @@ class MPaintCanvas {
         inputToFrameMaxMs: r.inputToFrameMaxMs,
         frameMs: r.frameMs,
         layerTiles: r.layerTiles,
+        undoSteps: r.undoSteps,
+        redoSteps: r.redoSteps,
       );
     } finally {
       calloc.free(s);

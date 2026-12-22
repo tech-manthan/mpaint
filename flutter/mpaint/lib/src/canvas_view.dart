@@ -13,15 +13,19 @@ const _channel = MethodChannel('dev.mpaint/mpaint');
 
 /// Shows an [MPaintCanvas] and draws on it with pen, finger or mouse.
 ///
-/// One pointer paints. Two fingers move, zoom and rotate the canvas. Once a
-/// stylus has been seen, fingers stop painting, so a resting palm leaves no
-/// marks; [penOnly] makes that the rule from the start.
+/// One pointer paints. Two fingers move, zoom and rotate the canvas; a quick
+/// two-finger tap undoes and a three-finger tap redoes. Once a stylus has been
+/// seen, fingers stop painting, so a resting palm leaves no marks; [penOnly]
+/// makes that the rule from the start. The flipped end of a stylus, and
+/// [eraser], erase.
 class MPaintCanvasView extends StatefulWidget {
   const MPaintCanvasView({
     super.key,
     required this.canvas,
     this.layer = 0,
     this.penOnly = false,
+    this.eraser = false,
+    this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.onViewChanged,
     this.onStrokeEnd,
@@ -30,6 +34,8 @@ class MPaintCanvasView extends StatefulWidget {
   final MPaintCanvas canvas;
   final int layer;
   final bool penOnly;
+  final bool eraser;
+  final bool tapGestures;
   final Color deskColor;
   final ValueChanged<ViewTransform>? onViewChanged;
   final VoidCallback? onStrokeEnd;
@@ -53,6 +59,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   int? _drawing;
   Duration? _strokeStart;
   bool _stylusSeen = false;
+
+  // Multi-finger taps: when the first finger went down, how many fingers
+  // were down at most, and whether any moved.
+  Duration? _tapStart;
+  int _tapFingers = 0;
+  bool _tapMoved = false;
+  final Map<int, Offset> _tapOrigin = {};
 
   int? _g1, _g2;
   Offset _gStart1 = Offset.zero, _gStart2 = Offset.zero;
@@ -152,6 +165,15 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) _stylusSeen = true;
     final pos = e.localPosition * _dpr;
     _active[e.pointer] = pos;
+    if (e.kind == PointerDeviceKind.touch) {
+      if (_tapOrigin.isEmpty) {
+        _tapStart = e.timeStamp;
+        _tapFingers = 0;
+        _tapMoved = false;
+      }
+      _tapOrigin[e.pointer] = pos;
+      _tapFingers = _tapOrigin.length > _tapFingers ? _tapOrigin.length : _tapFingers;
+    }
     final touches = _active.keys.where((k) => k != _drawing || _drawingIsTouch).toList();
     if (e.kind == PointerDeviceKind.touch && touches.length == 2) {
       // A second finger right after the first turns a would-be stroke into
@@ -172,7 +194,10 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _drawing = e.pointer;
       _drawingIsTouch = e.kind == PointerDeviceKind.touch;
       _strokeStart = e.timeStamp;
-      widget.canvas.beginStroke(layer: widget.layer);
+      widget.canvas.beginStroke(
+        layer: widget.layer,
+        erase: widget.eraser || e.kind == PointerDeviceKind.invertedStylus,
+      );
       _push(e);
     }
   }
@@ -188,6 +213,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _onMove(PointerMoveEvent e) {
+    final origin = _tapOrigin[e.pointer];
+    if (origin != null && (e.localPosition * _dpr - origin).distance > 12 * _dpr) _tapMoved = true;
     if (e.pointer == _drawing) {
       _push(e);
       return;
@@ -206,6 +233,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
 
   void _onUp(PointerEvent e, {required bool cancelled}) {
     _active.remove(e.pointer);
+    if (_tapOrigin.remove(e.pointer) != null && _tapOrigin.isEmpty) {
+      final quick = _tapStart != null && e.timeStamp - _tapStart! < const Duration(milliseconds: 300);
+      if (widget.tapGestures && quick && !_tapMoved && !cancelled) {
+        if (_tapFingers == 2) widget.canvas.undo();
+        if (_tapFingers == 3) widget.canvas.redo();
+      }
+    }
     if (e.pointer == _drawing) {
       if (cancelled) {
         widget.canvas.cancelStroke();

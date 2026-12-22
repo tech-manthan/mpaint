@@ -28,6 +28,15 @@ void main() {
     expect(px[(50 * 200 + 100) * 4], lessThan(40));
     expect(px[(5 * 200 + 100) * 4], 255);
     expect(canvas.stats.dabs, greaterThan(10));
+    expect(canvas.stats.canUndo, isTrue);
+
+    canvas.beginStroke(erase: true);
+    canvas.pushSamples(v);
+    canvas.endStroke();
+    expect(canvas.snapshot()[(50 * 200 + 100) * 4], greaterThan(240));
+    canvas.undo();
+    expect(canvas.snapshot()[(50 * 200 + 100) * 4], lessThan(40));
+    expect(canvas.stats.redoSteps, 1);
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);

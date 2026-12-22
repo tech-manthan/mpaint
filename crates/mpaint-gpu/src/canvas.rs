@@ -63,6 +63,13 @@ impl GrowBuffer {
     }
 }
 
+/// One undo step: for each tile it changed, the other version of that tile
+/// (`None` where the tile was empty).
+struct HistoryEntry {
+    layer: usize,
+    tiles: Vec<(TileCoord, Option<Slot>)>,
+}
+
 struct GpuLayer {
     tiles: HashMap<TileCoord, Slot>,
     opacity: f32,
@@ -155,6 +162,10 @@ impl RenderTarget {
 /// Counters for benchmarks and the debug overlay.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuStats {
+    pub undo_steps: u32,
+    pub redo_steps: u32,
+    /// Tiles held by undo history.
+    pub history_tiles: u32,
     pub layer_tiles: u32,
     pub stroke_tiles: u32,
     pub gpu_bytes: u64,
@@ -175,6 +186,14 @@ pub struct GpuCanvas {
     stroke: HashMap<TileCoord, Slot>,
     stroke_layer: Option<usize>,
     stroke_opacity: f32,
+    /// The stroke in progress removes paint straight from the layer.
+    erasing: bool,
+    /// Layer tiles as they were before the erase stroke touched them.
+    erase_before: HashMap<TileCoord, Option<Slot>>,
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
+    history_steps: usize,
+    history_tile_budget: usize,
     align: u64,
     dab_buf: GrowBuffer,
     tile_uniforms: GrowBuffer,
@@ -231,6 +250,14 @@ impl GpuCanvas {
             stroke: HashMap::new(),
             stroke_layer: None,
             stroke_opacity: 1.0,
+            erasing: false,
+            erase_before: HashMap::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            history_steps: 100,
+            // Enough for a few full-canvas changes, and never under 512
+            // tiles (128 MB of RGBA8).
+            history_tile_budget: (grid as usize * 4).max(512),
             align,
             dab_buf: GrowBuffer::new(device, "mpaint dabs", wgpu::BufferUsages::VERTEX, 64 * 1024),
             tile_uniforms: GrowBuffer::new(
@@ -312,17 +339,25 @@ impl GpuCanvas {
         }
     }
 
-    /// Frees every tile of a layer.
+    /// Empties a layer. Undoable: the tiles move into history.
     pub fn clear_layer(&mut self, layer: usize) {
-        if let Some(l) = self.layers.get_mut(layer) {
-            for (_, slot) in l.tiles.drain() {
-                self.layer_pool.release(slot);
-            }
+        let Some(l) = self.layers.get_mut(layer) else {
+            return;
+        };
+        if l.tiles.is_empty() {
+            return;
         }
+        let mut tiles: Vec<(TileCoord, Option<Slot>)> =
+            l.tiles.drain().map(|(tc, slot)| (tc, Some(slot))).collect();
+        tiles.sort_by_key(|(tc, _)| *tc);
+        self.push_history(HistoryEntry { layer, tiles });
     }
 
     pub fn stats(&self) -> GpuStats {
         GpuStats {
+            undo_steps: self.undo.len() as u32,
+            redo_steps: self.redo.len() as u32,
+            history_tiles: self.history_tile_count() as u32,
             layer_tiles: self.layer_pool.used(),
             stroke_tiles: self.stroke_pool.used(),
             gpu_bytes: self.layer_pool.bytes() + self.stroke_pool.bytes(),
@@ -339,6 +374,7 @@ impl GpuCanvas {
         self.cancel_stroke();
         if layer < self.layers.len() {
             self.stroke_layer = Some(layer);
+            self.erasing = false;
             self.stroke_opacity = if opacity.is_finite() {
                 opacity.clamp(0.0, 1.0)
             } else {
@@ -347,16 +383,37 @@ impl GpuCanvas {
         }
     }
 
+    /// Starts an eraser stroke on `layer`: dabs remove paint straight from
+    /// the layer as they land.
+    pub fn begin_erase(&mut self, layer: usize) {
+        self.cancel_stroke();
+        if layer < self.layers.len() {
+            self.stroke_layer = Some(layer);
+            self.erasing = true;
+            self.stroke_opacity = 1.0;
+        }
+    }
+
     pub fn is_stroking(&self) -> bool {
         self.stroke_layer.is_some()
     }
 
-    /// Drops the stroke in progress without merging it.
+    /// Drops the stroke in progress without merging it. An eraser stroke
+    /// puts back what it removed.
     pub fn cancel_stroke(&mut self) {
         for (_, slot) in self.stroke.drain() {
             self.stroke_pool.release(slot);
         }
-        self.stroke_layer = None;
+        if let Some(layer) = self.stroke_layer.take()
+            && !self.erase_before.is_empty()
+        {
+            let tiles: Vec<_> = self.erase_before.drain().collect();
+            let mut entry = HistoryEntry { layer, tiles };
+            self.swap(&mut entry);
+            self.release_entry(entry);
+        }
+        self.erase_before.clear();
+        self.erasing = false;
     }
 
     /// Stamps dabs into the stroke buffer. Returns how many tiles were touched.
@@ -382,19 +439,33 @@ impl GpuCanvas {
         let mut dab_bytes: Vec<u8> = Vec::new();
         let mut uniforms: Vec<u8> = Vec::new();
         let mut jobs: Vec<(Slot, u32, std::ops::Range<u32>)> = Vec::new();
+        let layer_index = self.stroke_layer.unwrap_or(0);
         for (tc, list) in &per_tile {
-            let slot = match self.stroke.get(tc) {
-                Some(s) => *s,
-                None => match self.stroke_pool.alloc(device, &mut enc) {
-                    Some(s) => {
-                        self.stroke.insert(*tc, s);
-                        s
-                    }
-                    None => {
-                        log::warn!("mpaint-gpu: stroke tile pool full");
-                        continue;
-                    }
-                },
+            let slot = if self.erasing {
+                // Keep the tile as it was before this stroke, once.
+                if !self.erase_before.contains_key(tc) {
+                    let before = self.snapshot_tile(device, &mut enc, layer_index, *tc);
+                    self.erase_before.insert(*tc, before);
+                }
+                match self.layers.get(layer_index).and_then(|l| l.tiles.get(tc)) {
+                    Some(s) => *s,
+                    // Nothing painted here, nothing to erase.
+                    None => continue,
+                }
+            } else {
+                match self.stroke.get(tc) {
+                    Some(s) => *s,
+                    None => match self.stroke_pool.alloc(device, &mut enc) {
+                        Some(s) => {
+                            self.stroke.insert(*tc, s);
+                            s
+                        }
+                        None => {
+                            log::warn!("mpaint-gpu: stroke tile pool full");
+                            continue;
+                        }
+                    },
+                }
             };
             let start = (dab_bytes.len() / std::mem::size_of::<Dab>()) as u32;
             dab_bytes.extend_from_slice(bytemuck::cast_slice(list));
@@ -434,8 +505,13 @@ impl GpuCanvas {
         let Some((_, stamp_bg)) = &self.stamp_bind_group else {
             return 0;
         };
+        let (pool, pipeline) = if self.erasing {
+            (&self.layer_pool, &self.pipelines.erase)
+        } else {
+            (&self.stroke_pool, &self.pipelines.stamp)
+        };
         for (slot, offset, range) in &jobs {
-            let Some(view) = self.stroke_pool.view(*slot) else {
+            let Some(view) = pool.view(*slot) else {
                 continue;
             };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -451,7 +527,7 @@ impl GpuCanvas {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipelines.stamp);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, stamp_bg, &[*offset]);
             pass.set_vertex_buffer(0, self.dab_buf.buffer.slice(..));
             pass.draw(0..4, range.clone());
@@ -505,6 +581,19 @@ impl GpuCanvas {
         let Some(layer_index) = self.stroke_layer.take() else {
             return Vec::new();
         };
+        if self.erasing {
+            self.erasing = false;
+            let mut tiles: Vec<(TileCoord, Option<Slot>)> = self.erase_before.drain().collect();
+            tiles.sort_by_key(|(tc, _)| *tc);
+            let touched = tiles.iter().map(|(tc, _)| *tc).collect();
+            if !tiles.is_empty() {
+                self.push_history(HistoryEntry {
+                    layer: layer_index,
+                    tiles,
+                });
+            }
+            return touched;
+        }
         let device = &ctx.device;
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mpaint merge"),
@@ -514,7 +603,10 @@ impl GpuCanvas {
         let mut uniforms: Vec<u8> = Vec::new();
         let mut jobs: Vec<(Slot, Slot, u32)> = Vec::new();
         let mut touched = Vec::new();
+        let mut before_tiles: Vec<(TileCoord, Option<Slot>)> = Vec::new();
         for (tc, src) in &stroke {
+            let before = self.snapshot_tile(device, &mut enc, layer_index, *tc);
+            before_tiles.push((*tc, before));
             let Some(layer) = self.layers.get_mut(layer_index) else {
                 break;
             };
@@ -593,7 +685,136 @@ impl GpuCanvas {
         for (_, slot) in stroke {
             self.stroke_pool.release(slot);
         }
+        if !before_tiles.is_empty() {
+            self.push_history(HistoryEntry {
+                layer: layer_index,
+                tiles: before_tiles,
+            });
+        }
         touched
+    }
+
+    /// Copies a layer tile into a new slot, for history. `None` when the
+    /// layer has no tile there.
+    fn snapshot_tile(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        layer: usize,
+        tc: TileCoord,
+    ) -> Option<Slot> {
+        let src = *self.layers.get(layer)?.tiles.get(&tc)?;
+        let dst = self.layer_pool.alloc(device, enc)?;
+        let (Some(sp), Some(dp)) = (
+            self.layer_pool.page(src.page),
+            self.layer_pool.page(dst.page),
+        ) else {
+            self.layer_pool.release(dst);
+            return None;
+        };
+        enc.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &sp._texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: src.layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &dp._texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: dst.layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: TILE_SIZE,
+                height: TILE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        Some(dst)
+    }
+
+    /// Swaps the layer's tiles with the entry's: undo and redo are the same
+    /// operation, and nothing is copied.
+    fn swap(&mut self, entry: &mut HistoryEntry) {
+        let Some(layer) = self.layers.get_mut(entry.layer) else {
+            return;
+        };
+        for (tc, other) in &mut entry.tiles {
+            let current = layer.tiles.remove(tc);
+            if let Some(o) = other.take() {
+                layer.tiles.insert(*tc, o);
+            }
+            *other = current;
+        }
+    }
+
+    fn release_entry(&mut self, entry: HistoryEntry) {
+        for (_, slot) in entry.tiles {
+            if let Some(s) = slot {
+                self.layer_pool.release(s);
+            }
+        }
+    }
+
+    fn history_tile_count(&self) -> usize {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .map(|e| e.tiles.iter().filter(|(_, s)| s.is_some()).count())
+            .sum()
+    }
+
+    fn push_history(&mut self, entry: HistoryEntry) {
+        let redo = std::mem::take(&mut self.redo);
+        for e in redo {
+            self.release_entry(e);
+        }
+        self.undo.push(entry);
+        while self.undo.len() > self.history_steps
+            || (self.undo.len() > 1 && self.history_tile_count() > self.history_tile_budget)
+        {
+            let old = self.undo.remove(0);
+            self.release_entry(old);
+        }
+    }
+
+    /// Sets how many steps undo keeps, at most.
+    pub fn set_history_limit(&mut self, steps: usize) {
+        self.history_steps = steps.max(1);
+        while self.undo.len() > self.history_steps {
+            let old = self.undo.remove(0);
+            self.release_entry(old);
+        }
+    }
+
+    /// Undoes the last change. A stroke in progress is cancelled first.
+    pub fn undo(&mut self) -> bool {
+        self.cancel_stroke();
+        let Some(mut e) = self.undo.pop() else {
+            return false;
+        };
+        self.swap(&mut e);
+        self.redo.push(e);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.cancel_stroke();
+        let Some(mut e) = self.redo.pop() else {
+            return false;
+        };
+        self.swap(&mut e);
+        self.undo.push(e);
+        true
     }
 
     /// Draws the canvas into `view` (a `width` by `height` target) with the

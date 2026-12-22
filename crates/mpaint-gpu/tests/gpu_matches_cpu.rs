@@ -223,7 +223,7 @@ fn view_transform_draws_inside_target() {
 }
 
 #[test]
-fn clear_layer_frees_tiles() {
+fn clear_layer_keeps_tiles_for_undo_only() {
     let Some(ctx) = context() else { return };
     let mut gpu = GpuCanvas::new(&ctx, 1024, 1024, Color::WHITE).unwrap();
     let mut b = StrokeBuilder::new(
@@ -240,8 +240,16 @@ fn clear_layer_frees_tiles() {
     let touched = gpu.end_stroke(&ctx);
     assert!(gpu.stats().layer_tiles as usize >= touched.len());
     assert_eq!(gpu.stats().stroke_tiles, 0);
+    let before_clear = gpu.stats();
     gpu.clear_layer(0);
-    assert_eq!(gpu.stats().layer_tiles, 0);
+    let after = gpu.stats();
+    // Cleared tiles live on only as undo history.
+    assert_eq!(after.layer_tiles, before_clear.layer_tiles);
+    assert_eq!(
+        after.history_tiles,
+        before_clear.history_tiles + touched.len() as u32
+    );
+    assert!(gpu.read_pixels(&ctx).unwrap().iter().all(|v| *v == 255));
 }
 
 #[test]

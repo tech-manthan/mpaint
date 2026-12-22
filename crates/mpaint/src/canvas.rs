@@ -63,12 +63,17 @@ pub struct CanvasStats {
     pub frame_ms: f32,
     pub layer_tiles: u32,
     pub gpu_bytes: u64,
+    pub undo_steps: u32,
+    pub redo_steps: u32,
 }
 
 enum Command {
     SetBrush(Box<Brush>),
     SetColor(Color),
-    BeginStroke(usize),
+    BeginStroke(usize, bool),
+    Undo,
+    Redo,
+    SetHistoryLimit(usize),
     Samples(Vec<PenSample>, Instant),
     EndStroke,
     CancelStroke,
@@ -151,7 +156,27 @@ impl Canvas {
 
     /// Starts a stroke on a layer. Any stroke in progress is cancelled.
     pub fn begin_stroke(&self, layer: usize) {
-        self.send(Command::BeginStroke(layer));
+        self.send(Command::BeginStroke(layer, false));
+    }
+
+    /// Starts an eraser stroke on a layer, using the current brush's shape.
+    pub fn begin_erase(&self, layer: usize) {
+        self.send(Command::BeginStroke(layer, true));
+    }
+
+    /// Undoes the last change. A stroke in progress is cancelled.
+    pub fn undo(&self) {
+        self.send(Command::Undo);
+    }
+
+    pub fn redo(&self) {
+        self.send(Command::Redo);
+    }
+
+    /// How many undo steps to keep (at least 1). History is also capped by
+    /// memory.
+    pub fn set_history_limit(&self, steps: usize) {
+        self.send(Command::SetHistoryLimit(steps));
     }
 
     /// Adds samples, in canvas pixels, to the stroke in progress.
@@ -277,6 +302,8 @@ impl Worker {
             s.dabs = gs.dabs_stamped;
             s.layer_tiles = gs.layer_tiles;
             s.gpu_bytes = gs.gpu_bytes;
+            s.undo_steps = gs.undo_steps;
+            s.redo_steps = gs.redo_steps;
         }
     }
 
@@ -285,18 +312,33 @@ impl Worker {
         match c {
             Command::SetBrush(b) => self.brush = *b,
             Command::SetColor(c) => self.color = c,
-            Command::BeginStroke(layer) => {
-                self.gpu.begin_stroke(layer, self.brush.opacity);
+            Command::BeginStroke(layer, erase) => {
+                self.stroke = None;
+                if erase {
+                    self.gpu.begin_erase(layer);
+                } else {
+                    self.gpu.begin_stroke(layer, self.brush.opacity);
+                }
                 self.stroke = self.gpu.is_stroking().then(|| {
                     StrokeBuilder::new(
                         self.brush.clone(),
                         StrokeOptions {
-                            color: self.color,
+                            color: if erase { Color::BLACK } else { self.color },
                             ..Default::default()
                         },
                     )
                 });
+                self.dirty = true;
             }
+            Command::Undo => {
+                self.stroke = None;
+                self.dirty |= self.gpu.undo();
+            }
+            Command::Redo => {
+                self.stroke = None;
+                self.dirty |= self.gpu.redo();
+            }
+            Command::SetHistoryLimit(n) => self.gpu.set_history_limit(n),
             Command::Samples(samples, at) => {
                 if let Some(b) = self.stroke.as_mut() {
                     let dabs = b.push(&samples);

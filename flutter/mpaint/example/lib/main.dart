@@ -33,6 +33,7 @@ class _PaintPageState extends State<PaintPage> {
   BrushPreset _preset = BrushPreset.pencil;
   Color _color = const Color(0xFF1B1B1F);
   bool _penOnly = false;
+  bool _eraser = false;
   Timer? _statsTimer;
   MPaintStats? _stats;
   final _viewKey = GlobalKey<MPaintCanvasViewState>();
@@ -92,7 +93,7 @@ class _PaintPageState extends State<PaintPage> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: MPaintCanvasView(key: _viewKey, canvas: canvas, penOnly: _penOnly),
+            child: MPaintCanvasView(key: _viewKey, canvas: canvas, penOnly: _penOnly, eraser: _eraser),
           ),
           Positioned(
             left: 12,
@@ -106,6 +107,12 @@ class _PaintPageState extends State<PaintPage> {
               onColor: _pickColor,
               penOnly: _penOnly,
               onPenOnly: (v) => setState(() => _penOnly = v),
+              eraser: _eraser,
+              onEraser: (v) => setState(() => _eraser = v),
+              onUndo: canvas.undo,
+              onRedo: canvas.redo,
+              canUndo: _stats?.canUndo ?? false,
+              canRedo: _stats?.canRedo ?? false,
               onClear: canvas.clearLayer,
               onFit: () => _viewKey.currentState?.fit(),
             ),
@@ -126,6 +133,12 @@ class _Toolbar extends StatelessWidget {
     required this.onColor,
     required this.penOnly,
     required this.onPenOnly,
+    required this.eraser,
+    required this.onEraser,
+    required this.onUndo,
+    required this.onRedo,
+    required this.canUndo,
+    required this.canRedo,
     required this.onClear,
     required this.onFit,
   });
@@ -137,6 +150,12 @@ class _Toolbar extends StatelessWidget {
   final ValueChanged<Color> onColor;
   final bool penOnly;
   final ValueChanged<bool> onPenOnly;
+  final bool eraser;
+  final ValueChanged<bool> onEraser;
+  final VoidCallback onUndo;
+  final VoidCallback onRedo;
+  final bool canUndo;
+  final bool canRedo;
   final VoidCallback onClear;
   final VoidCallback onFit;
 

@@ -56,6 +56,8 @@ pub struct MpStats {
     pub input_to_frame_max_ms: f32,
     pub frame_ms: f32,
     pub layer_tiles: u32,
+    pub undo_steps: u32,
+    pub redo_steps: u32,
 }
 
 pub(crate) unsafe fn canvas_ref<'a>(c: *const MpCanvas) -> Option<&'a MpCanvas> {
@@ -90,7 +92,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    1
+    2
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -277,6 +279,43 @@ pub unsafe extern "C" fn mpaint_canvas_end_stroke(canvas: *const MpCanvas) {
     })
 }
 
+/// Starts an eraser stroke with the current brush's shape.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, layer: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.begin_erase(layer as usize);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_undo(canvas: *const MpCanvas) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.undo();
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_redo(canvas: *const MpCanvas) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.redo();
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_history_limit(canvas: *const MpCanvas, steps: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_history_limit(steps as usize);
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mpaint_canvas_cancel_stroke(canvas: *const MpCanvas) {
     guard((), || {
@@ -366,6 +405,8 @@ pub unsafe extern "C" fn mpaint_canvas_stats(canvas: *const MpCanvas, out: *mut 
                 input_to_frame_max_ms: s.input_to_frame_max_ms,
                 frame_ms: s.frame_ms,
                 layer_tiles: s.layer_tiles,
+                undo_steps: s.undo_steps,
+                redo_steps: s.redo_steps,
             };
         }
         true
@@ -455,7 +496,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 22] = [
+    let list: [*const c_void; 26] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -478,6 +519,10 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_stats as *const c_void,
         mpaint_canvas_snapshot_rgba as *const c_void,
         mpaint_canvas_set_frame_callback as *const c_void,
+        mpaint_canvas_begin_erase as *const c_void,
+        mpaint_canvas_undo as *const c_void,
+        mpaint_canvas_redo as *const c_void,
+        mpaint_canvas_set_history_limit as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -543,6 +588,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 22);
+        assert_eq!(mpaint_symbols(), 26);
     }
 }
