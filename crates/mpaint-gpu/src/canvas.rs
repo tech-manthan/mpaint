@@ -1,10 +1,11 @@
 //! A canvas on the GPU: tiled layers, the stroke buffer and the display pass.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mpaint_core::{BlendMode, Color, Dab, Rect, TILE_SIZE, TileCoord, ViewTransform};
 
 use crate::GpuError;
+use crate::compositor::{Compositor, LayerPass, TileJob};
 use crate::context::GpuContext;
 use crate::pipelines::{
     LAYER_FORMAT, MergeUniform, Pipelines, STROKE_FORMAT, TileDraw, TileUniform, ViewUniform,
@@ -258,8 +259,11 @@ pub struct GpuCanvas {
     view_uniform: wgpu::Buffer,
     view_bind_group: wgpu::BindGroup,
     stamp_bind_group: Option<(u64, wgpu::BindGroup)>,
-    layer_page_groups: Vec<wgpu::BindGroup>,
-    stroke_page_groups: Vec<wgpu::BindGroup>,
+    display_page_groups: Vec<wgpu::BindGroup>,
+    composite_pool: TilePool,
+    composite: HashMap<TileCoord, Slot>,
+    dirty: HashSet<TileCoord>,
+    compositor: Compositor,
     stats: GpuStats,
 }
 
@@ -338,8 +342,11 @@ impl GpuCanvas {
             view_uniform,
             view_bind_group,
             stamp_bind_group: None,
-            layer_page_groups: Vec::new(),
-            stroke_page_groups: Vec::new(),
+            display_page_groups: Vec::new(),
+            composite_pool: TilePool::new("mpaint composite tiles", LAYER_FORMAT, grid),
+            composite: HashMap::new(),
+            dirty: HashSet::new(),
+            compositor: Compositor::new(device, align),
             stats: GpuStats::default(),
         };
         // One page up front, so the display pass always has a texture to bind.
@@ -348,6 +355,9 @@ impl GpuCanvas {
         });
         if let Some(slot) = canvas.layer_pool.alloc(device, &mut enc) {
             canvas.layer_pool.release(slot);
+        }
+        if let Some(slot) = canvas.composite_pool.alloc(device, &mut enc) {
+            canvas.composite_pool.release(slot);
         }
         ctx.queue.submit([enc.finish()]);
         canvas.add_layer();
@@ -482,6 +492,7 @@ impl GpuCanvas {
             self.push_history(entry);
         } else {
             l.props = props;
+            self.mark_layer_dirty(id);
         }
         true
     }
@@ -515,6 +526,7 @@ impl GpuCanvas {
         let mut tiles: Vec<(TileCoord, Option<Slot>)> =
             l.tiles.drain().map(|(tc, slot)| (tc, Some(slot))).collect();
         tiles.sort_by_key(|(tc, _)| *tc);
+        self.dirty.extend(tiles.iter().map(|(tc, _)| *tc));
         self.push_history(HistoryEntry::Tiles { layer, tiles });
     }
 
@@ -566,6 +578,8 @@ impl GpuCanvas {
     /// Drops the stroke in progress without merging it. An eraser stroke
     /// puts back what it removed.
     pub fn cancel_stroke(&mut self) {
+        self.dirty.extend(self.stroke.keys().copied());
+        self.dirty.extend(self.erase_before.keys().copied());
         for (_, slot) in self.stroke.drain() {
             self.stroke_pool.release(slot);
         }
@@ -597,6 +611,7 @@ impl GpuCanvas {
         if per_tile.is_empty() {
             return 0;
         }
+        self.dirty.extend(per_tile.keys().copied());
         let device = &ctx.device;
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mpaint stamp"),
@@ -728,14 +743,8 @@ impl GpuCanvas {
             }
         };
         make(
-            &self.layer_pool,
-            &mut self.layer_page_groups,
-            &self.pipelines.page_bgl,
-            &self.pipelines.sampler,
-        );
-        make(
-            &self.stroke_pool,
-            &mut self.stroke_page_groups,
+            &self.composite_pool,
+            &mut self.display_page_groups,
             &self.pipelines.page_bgl,
             &self.pipelines.sampler,
         );
@@ -750,7 +759,8 @@ impl GpuCanvas {
             self.erasing = false;
             let mut tiles: Vec<(TileCoord, Option<Slot>)> = self.erase_before.drain().collect();
             tiles.sort_by_key(|(tc, _)| *tc);
-            let touched = tiles.iter().map(|(tc, _)| *tc).collect();
+            let touched: Vec<TileCoord> = tiles.iter().map(|(tc, _)| *tc).collect();
+            self.dirty.extend(touched.iter().copied());
             if !tiles.is_empty() {
                 self.push_history(HistoryEntry::Tiles {
                     layer: layer_id,
@@ -850,6 +860,7 @@ impl GpuCanvas {
         for (_, slot) in stroke {
             self.stroke_pool.release(slot);
         }
+        self.dirty.extend(touched.iter().copied());
         if !before_tiles.is_empty() {
             self.push_history(HistoryEntry::Tiles {
                 layer: layer_id,
@@ -909,6 +920,16 @@ impl GpuCanvas {
 
     /// Applies an entry and turns it into its inverse.
     fn apply(&mut self, entry: &mut HistoryEntry) {
+        match entry {
+            HistoryEntry::Tiles { tiles, .. } => self.dirty.extend(tiles.iter().map(|(tc, _)| *tc)),
+            HistoryEntry::Presence { id, stored, .. } => match stored {
+                Some(l) => self.dirty.extend(l.tiles.keys().copied()),
+                None => self.mark_layer_dirty(*id),
+            },
+            HistoryEntry::Move { id, .. } | HistoryEntry::Props { id, .. } => {
+                self.mark_layer_dirty(*id)
+            }
+        }
         match entry {
             HistoryEntry::Tiles { layer, tiles } => {
                 let Some(l) = self.layers.iter_mut().find(|l| l.id == *layer) else {
@@ -1034,6 +1055,80 @@ impl GpuCanvas {
         true
     }
 
+    fn mark_layer_dirty(&mut self, id: LayerId) {
+        if let Some(l) = self.layers.iter().find(|l| l.id == id) {
+            self.dirty.extend(l.tiles.keys().copied());
+        }
+    }
+
+    /// Marks every tile of the canvas for recompositing.
+    pub fn invalidate(&mut self) {
+        let (gw, gh) = TileCoord::grid_size(self.width, self.height);
+        for y in 0..gh as i32 {
+            for x in 0..gw as i32 {
+                self.dirty.insert(TileCoord::new(x, y));
+            }
+        }
+    }
+
+    /// Rebuilds the composite of every dirty tile.
+    fn update_composite(&mut self, ctx: &GpuContext, enc: &mut wgpu::CommandEncoder) {
+        if self.dirty.is_empty() {
+            return;
+        }
+        let mut dirty: Vec<TileCoord> = self.dirty.drain().collect();
+        dirty.sort();
+        let mut jobs = Vec::new();
+        for tc in dirty {
+            let passes: Vec<LayerPass> = self
+                .layers
+                .iter()
+                .filter(|l| l.props.visible && l.props.opacity > 0.0)
+                .filter_map(|l| {
+                    let layer = l.tiles.get(&tc).copied();
+                    let stroke = if self.stroke_layer == Some(l.id) {
+                        self.stroke.get(&tc).map(|s| (*s, self.stroke_opacity))
+                    } else {
+                        None
+                    };
+                    (layer.is_some() || stroke.is_some()).then_some(LayerPass {
+                        layer,
+                        stroke,
+                        mode: l.props.blend.as_u32(),
+                        opacity: l.props.opacity,
+                    })
+                })
+                .collect();
+            if passes.is_empty() {
+                if let Some(s) = self.composite.remove(&tc) {
+                    self.composite_pool.release(s);
+                }
+                continue;
+            }
+            let target = match self.composite.get(&tc) {
+                Some(s) => *s,
+                None => match self.composite_pool.alloc(&ctx.device, enc) {
+                    Some(s) => {
+                        self.composite.insert(tc, s);
+                        s
+                    }
+                    None => continue,
+                },
+            };
+            jobs.push(TileJob { target, passes });
+        }
+        let bg = self.background.premultiplied();
+        self.compositor.run(
+            ctx,
+            enc,
+            &jobs,
+            &self.layer_pool,
+            &self.stroke_pool,
+            &self.composite_pool,
+            bg,
+        );
+    }
+
     /// Draws the canvas into `view` (a `width` by `height` target) with the
     /// canvas-to-view transform.
     pub fn draw(
@@ -1046,6 +1141,10 @@ impl GpuCanvas {
         transform: &ViewTransform,
     ) {
         let device = &ctx.device;
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mpaint display"),
+        });
+        self.update_composite(ctx, &mut enc);
         self.refresh_page_groups(device);
         let u = ViewUniform {
             m: [transform.a, transform.b, transform.c, transform.d],
@@ -1059,75 +1158,36 @@ impl GpuCanvas {
         ctx.queue
             .write_buffer(&self.view_uniform, 0, bytemuck::bytes_of(&u));
 
-        // Build every draw in order: (from stroke pool?, page, instances).
-        let mut batches: Vec<(bool, u32, std::ops::Range<u32>)> = Vec::new();
-        let mut draws: Vec<TileDraw> = Vec::new();
-        let mut push_batch =
-            |draws: &mut Vec<TileDraw>, stroke: bool, page: u32, items: Vec<TileDraw>| {
-                if items.is_empty() {
-                    return;
-                }
-                let start = draws.len() as u32;
-                draws.extend(items);
-                batches.push((stroke, page, start..draws.len() as u32));
-            };
-        let bg = self.background.premultiplied();
-        push_batch(
-            &mut draws,
-            false,
-            0,
-            vec![TileDraw {
-                rect: [0.0, 0.0, self.width as f32, self.height as f32],
-                params: [0.0, 1.0, 1.0, 0.0],
-                uv: [1.0, 1.0, 0.0, 0.0],
-                color: bg,
-            }],
-        );
+        // The background, then every composite tile, page by page.
+        let mut batches: Vec<(u32, std::ops::Range<u32>)> = Vec::new();
+        let mut draws: Vec<TileDraw> = vec![TileDraw {
+            rect: [0.0, 0.0, self.width as f32, self.height as f32],
+            params: [0.0, 1.0, 1.0, 0.0],
+            uv: [1.0, 1.0, 0.0, 0.0],
+            color: self.background.premultiplied(),
+        }];
+        batches.push((0, 0..1));
         let (w, h) = (self.width as f32, self.height as f32);
-        let tile_draw = |tc: &TileCoord, slot: &Slot, opacity: f32| {
+        let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
+        for (tc, slot) in &self.composite {
             let r = tc.rect();
-            TileDraw {
-                rect: [r.min.x, r.min.y, r.max.x, r.max.y],
-                params: [slot.layer as f32, opacity, 0.0, 0.0],
-                uv: [1.0, 1.0, 0.0, 0.0],
-                color: [0.0; 4],
-            }
-            .clipped(w, h)
-        };
-        for layer in &self.layers {
-            if !layer.props.visible {
-                continue;
-            }
-            let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
-            for (tc, slot) in &layer.tiles {
-                by_page.entry(slot.page).or_default().push(tile_draw(
-                    tc,
-                    slot,
-                    layer.props.opacity,
-                ));
-            }
-            for (page, items) in by_page {
-                push_batch(&mut draws, false, page, items);
-            }
-            if self.stroke_layer == Some(layer.id) {
-                let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
-                for (tc, slot) in &self.stroke {
-                    by_page.entry(slot.page).or_default().push(tile_draw(
-                        tc,
-                        slot,
-                        self.stroke_opacity * layer.props.opacity,
-                    ));
+            by_page.entry(slot.page).or_default().push(
+                TileDraw {
+                    rect: [r.min.x, r.min.y, r.max.x, r.max.y],
+                    params: [slot.layer as f32, 1.0, 0.0, 0.0],
+                    uv: [1.0, 1.0, 0.0, 0.0],
+                    color: [0.0; 4],
                 }
-                for (page, items) in by_page {
-                    push_batch(&mut draws, true, page, items);
-                }
-            }
+                .clipped(w, h),
+            );
+        }
+        for (page, items) in by_page {
+            let start = draws.len() as u32;
+            draws.extend(items);
+            batches.push((page, start..draws.len() as u32));
         }
         self.draw_buf.write(ctx, bytemuck::cast_slice(&draws));
         let pipeline = self.pipelines.display(device, format).clone();
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("mpaint display"),
-        });
         {
             let d = self.desk;
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1151,13 +1211,8 @@ impl GpuCanvas {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &self.view_bind_group, &[]);
             pass.set_vertex_buffer(0, self.draw_buf.buffer.slice(..));
-            for (stroke, page, range) in &batches {
-                let groups = if *stroke {
-                    &self.stroke_page_groups
-                } else {
-                    &self.layer_page_groups
-                };
-                let Some(group) = groups.get(*page as usize) else {
+            for (page, range) in &batches {
+                let Some(group) = self.display_page_groups.get(*page as usize) else {
                     continue;
                 };
                 pass.set_bind_group(1, group, &[]);

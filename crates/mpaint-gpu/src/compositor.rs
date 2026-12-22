@@ -1,0 +1,349 @@
+//! Per-tile layer compositing with blend modes into a cached composite.
+//!
+//! Each dirty tile is rebuilt bottom to top: one pass per contributing
+//! layer, reading the result so far from one scratch texture and writing the
+//! other, and the last pass writes the composite tile that the display pass
+//! shows. Scratch textures are half-float so many layers don't band.
+
+use mpaint_core::TILE_SIZE;
+
+use crate::context::GpuContext;
+use crate::pipelines::{LAYER_FORMAT, STROKE_FORMAT};
+use crate::pool::{Slot, TilePool};
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CompositeUniform {
+    idx: [i32; 4],
+    f: [f32; 4],
+    bg: [f32; 4],
+}
+
+/// One layer's part in a tile.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayerPass {
+    pub layer: Option<Slot>,
+    pub stroke: Option<(Slot, f32)>,
+    pub mode: u32,
+    pub opacity: f32,
+}
+
+/// Rebuild one composite tile from its layers.
+pub(crate) struct TileJob {
+    pub target: Slot,
+    pub passes: Vec<LayerPass>,
+}
+
+pub(crate) struct Compositor {
+    to_scratch: wgpu::RenderPipeline,
+    to_target: wgpu::RenderPipeline,
+    below_groups: [wgpu::BindGroup; 2],
+    scratch_views: [wgpu::TextureView; 2],
+    array_bgl: wgpu::BindGroupLayout,
+    uniform_bgl: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    uniform_group: wgpu::BindGroup,
+    layer_groups: Vec<wgpu::BindGroup>,
+    stroke_groups: Vec<wgpu::BindGroup>,
+    dummy_stroke_group: wgpu::BindGroup,
+    align: u64,
+}
+
+fn texture_entry(binding: u32, dim: wgpu::TextureViewDimension) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: dim,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+impl Compositor {
+    pub fn new(device: &wgpu::Device, align: u64) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mpaint composite.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
+        });
+        let below_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mpaint composite below"),
+            entries: &[texture_entry(0, wgpu::TextureViewDimension::D2)],
+        });
+        let array_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mpaint composite tiles"),
+            entries: &[texture_entry(0, wgpu::TextureViewDimension::D2Array)],
+        });
+        let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mpaint composite uniform"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mpaint composite"),
+            bind_group_layouts: &[
+                Some(&below_bgl),
+                Some(&array_bgl),
+                Some(&array_bgl),
+                Some(&uniform_bgl),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = |format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mpaint composite"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_composite"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let scratch = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: TILE_SIZE,
+                    height: TILE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: STROKE_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let s0 = scratch("mpaint composite scratch 0").create_view(&Default::default());
+        let s1 = scratch("mpaint composite scratch 1").create_view(&Default::default());
+        let below = |v: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mpaint composite below"),
+                layout: &below_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(v),
+                }],
+            })
+        };
+        let below_groups = [below(&s0), below(&s1)];
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mpaint composite uniforms"),
+            size: align * 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let uniform_group = Self::uniform_group(device, &uniform_bgl, &uniforms);
+        let dummy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mpaint composite dummy"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 2,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: STROKE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let dummy_view = dummy.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let dummy_stroke_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mpaint composite dummy"),
+            layout: &array_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&dummy_view),
+            }],
+        });
+        Self {
+            to_scratch: pipeline(STROKE_FORMAT),
+            to_target: pipeline(LAYER_FORMAT),
+            below_groups,
+            scratch_views: [s0, s1],
+            array_bgl,
+            uniform_bgl,
+            uniforms,
+            uniform_group,
+            layer_groups: Vec::new(),
+            stroke_groups: Vec::new(),
+            dummy_stroke_group,
+            align,
+        }
+    }
+
+    fn uniform_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mpaint composite uniform"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<CompositeUniform>() as u64),
+                }),
+            }],
+        })
+    }
+
+    fn refresh_groups(&mut self, device: &wgpu::Device, layers: &TilePool, strokes: &TilePool) {
+        for (pool, groups) in [
+            (layers, &mut self.layer_groups),
+            (strokes, &mut self.stroke_groups),
+        ] {
+            while groups.len() < pool.pages().len() {
+                let Some(page) = pool.page(groups.len() as u32) else {
+                    break;
+                };
+                groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mpaint composite page"),
+                    layout: &self.array_bgl,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&page.array_view),
+                    }],
+                }));
+            }
+        }
+    }
+
+    /// Records every job into `enc`. `background` is premultiplied.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &mut self,
+        ctx: &GpuContext,
+        enc: &mut wgpu::CommandEncoder,
+        jobs: &[TileJob],
+        layers: &TilePool,
+        strokes: &TilePool,
+        composite: &TilePool,
+        background: [f32; 4],
+    ) {
+        let device = &ctx.device;
+        self.refresh_groups(device, layers, strokes);
+        // One uniform per pass.
+        let mut bytes: Vec<u8> = Vec::new();
+        for job in jobs {
+            for (i, p) in job.passes.iter().enumerate() {
+                let u = CompositeUniform {
+                    idx: [
+                        p.layer.map_or(-1, |s| s.layer as i32),
+                        p.stroke.map_or(-1, |(s, _)| s.layer as i32),
+                        p.mode as i32,
+                        i32::from(i == 0),
+                    ],
+                    f: [p.opacity, p.stroke.map_or(0.0, |(_, o)| o), 0.0, 0.0],
+                    bg: background,
+                };
+                bytes.extend_from_slice(bytemuck::bytes_of(&u));
+                bytes.resize(bytes.len().next_multiple_of(self.align as usize), 0);
+            }
+        }
+        if bytes.is_empty() {
+            return;
+        }
+        if bytes.len() as u64 > self.uniforms.size() {
+            self.uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mpaint composite uniforms"),
+                size: (bytes.len() as u64).next_power_of_two(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.uniform_group = Self::uniform_group(device, &self.uniform_bgl, &self.uniforms);
+        }
+        ctx.queue.write_buffer(&self.uniforms, 0, &bytes);
+
+        let mut offset = 0u32;
+        for job in jobs {
+            let Some(target_view) = composite.view(job.target) else {
+                offset += (job.passes.len() as u64 * self.align) as u32;
+                continue;
+            };
+            let n = job.passes.len();
+            for (i, p) in job.passes.iter().enumerate() {
+                let last = i + 1 == n;
+                // Pass i reads scratch (i+1)%2 and writes scratch i%2.
+                let (write, read) = if i % 2 == 0 { (0, 1) } else { (1, 0) };
+                let view = if last {
+                    target_view
+                } else {
+                    let [s0, s1] = &self.scratch_views;
+                    if write == 0 { s0 } else { s1 }
+                };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mpaint composite"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(if last {
+                    &self.to_target
+                } else {
+                    &self.to_scratch
+                });
+                let [b0, b1] = &self.below_groups;
+                pass.set_bind_group(0, if read == 0 { b0 } else { b1 }, &[]);
+                let layer_group = p.layer.and_then(|s| self.layer_groups.get(s.page as usize));
+                let Some(layer_group) = layer_group.or_else(|| self.layer_groups.first()) else {
+                    continue;
+                };
+                pass.set_bind_group(1, layer_group, &[]);
+                let stroke_group = p
+                    .stroke
+                    .and_then(|(s, _)| self.stroke_groups.get(s.page as usize))
+                    .unwrap_or(&self.dummy_stroke_group);
+                pass.set_bind_group(2, stroke_group, &[]);
+                pass.set_bind_group(3, &self.uniform_group, &[offset]);
+                pass.draw(0..3, 0..1);
+                offset += self.align as u32;
+            }
+        }
+    }
+}

@@ -258,3 +258,101 @@ fn rejects_bad_canvas_size() {
     assert!(GpuCanvas::new(&ctx, 0, 10, Color::WHITE).is_err());
     assert!(GpuCanvas::new(&ctx, 100_000, 10, Color::WHITE).is_err());
 }
+
+#[test]
+fn every_blend_mode_matches_cpu() {
+    use mpaint_core::{BlendMode, Dab};
+    use mpaint_gpu::LayerProps;
+    let Some(ctx) = context() else { return };
+    let (w, h) = (300u32, 120u32);
+    // Not on a .5 step in 8 bits, where GPUs and the CPU may round ties apart.
+    let bg = Color::rgba(0.91, 0.86, 0.72, 1.0);
+    // Bottom: soft blue blobs. Top: a red-to-yellow row of hard dabs.
+    let bottom: Vec<Dab> = (0..12)
+        .map(|i| Dab {
+            x: 20.0 + i as f32 * 24.0,
+            y: 60.0,
+            radius: 30.0,
+            hardness: 0.2,
+            color: [0.1, 0.3, 0.8, 1.0],
+        })
+        .collect();
+    let top: Vec<Dab> = (0..20)
+        .map(|i| {
+            let t = i as f32 / 19.0;
+            let a = 0.4 + 0.6 * t;
+            Dab {
+                x: 10.0 + i as f32 * 14.0,
+                y: 50.0 + (i % 3) as f32 * 10.0,
+                radius: 14.0,
+                hardness: 0.9,
+                color: [0.9 * a, t * 0.8 * a, 0.1 * a, a],
+            }
+        })
+        .collect();
+    let mut gpu = GpuCanvas::new(&ctx, w, h, bg).unwrap();
+    let base = gpu.layers()[0].id;
+    assert!(gpu.insert_layer(77, 1));
+    for (id, d) in [(base, &bottom), (77, &top)] {
+        gpu.begin_stroke(id, 1.0);
+        gpu.stamp(&ctx, d);
+        gpu.end_stroke(&ctx);
+    }
+    let mut lo = Layer::new();
+    let mut hi = Layer::new();
+    for (l, d) in [(&mut lo, &bottom), (&mut hi, &top)] {
+        let mut s = StrokeBuffer::new();
+        s.stamp(d);
+        l.merge_stroke(&s, 1.0);
+    }
+    let mut worst = (0u8, BlendMode::Normal);
+    for mode in BlendMode::ALL {
+        gpu.set_layer_props(
+            77,
+            LayerProps {
+                opacity: 0.8,
+                visible: true,
+                blend: mode,
+            },
+            false,
+        );
+        hi.blend = mode;
+        hi.opacity = 0.8;
+        let g = gpu.read_pixels(&ctx).unwrap();
+        let c = composite(w, h, bg, &[&lo, &hi], None);
+        let d = diff(&g, &c);
+        if d.max > worst.0 {
+            worst = (d.max, mode);
+        }
+        // Dodge, burn, vivid light, divide and hard mix divide by (1 - s) or
+        // threshold, which amplifies the half-float rounding of the layers
+        // below, so up to 1% of channels may differ by more than 4 steps.
+        let far = g
+            .iter()
+            .zip(&c)
+            .filter(|(a, b)| a.abs_diff(**b) > 4)
+            .count();
+        let amplifying = matches!(
+            mode,
+            BlendMode::ColorDodge
+                | BlendMode::ColorBurn
+                | BlendMode::VividLight
+                | BlendMode::Divide
+                | BlendMode::HardMix
+        );
+        let allowed = if amplifying {
+            g.len() / 100
+        } else {
+            g.len() / 1000
+        };
+        // Hard mix is all or nothing, so a pixel on its edge flips fully.
+        let mean_ok = mode == BlendMode::HardMix || d.mean < 0.25;
+        assert!(
+            mean_ok && far <= allowed,
+            "{mode:?}: max {} mean {:.3} far {far}",
+            d.max,
+            d.mean
+        );
+    }
+    eprintln!("worst blend difference {} ({:?})", worst.0, worst.1);
+}

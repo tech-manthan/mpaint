@@ -23,6 +23,7 @@
 )]
 
 mod canvas;
+mod compositor;
 mod context;
 mod pipelines;
 mod pool;

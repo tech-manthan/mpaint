@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use mpaint_core::dab::coverage;
-use mpaint_core::{Color, Dab, Rect, TILE_SIZE, TileCoord};
+use mpaint_core::{BlendMode, Color, Dab, Rect, TILE_SIZE, TileCoord};
 
 const TILE_PIXELS: usize = (TILE_SIZE * TILE_SIZE) as usize;
 
@@ -111,6 +111,7 @@ pub struct Layer {
     tiles: HashMap<TileCoord, Vec<[u8; 4]>>,
     pub opacity: f32,
     pub visible: bool,
+    pub blend: BlendMode,
 }
 
 impl Layer {
@@ -119,6 +120,7 @@ impl Layer {
             tiles: HashMap::new(),
             opacity: 1.0,
             visible: true,
+            blend: BlendMode::Normal,
         }
     }
 
@@ -219,25 +221,25 @@ pub fn composite(
                 if !layer.visible {
                     continue;
                 }
-                let lp = layer.pixel(x, y).map(|v| f32::from(v) / 255.0);
-                over(&mut acc, lp, layer.opacity);
+                let mut src = layer.pixel(x, y).map(|v| f32::from(v) / 255.0);
                 if let Some((idx, stroke, op)) = live
                     && idx == li
                 {
-                    over(&mut acc, stroke.pixel(x, y), op * layer.opacity);
+                    let st = stroke.pixel(x, y).map(|v| v * op);
+                    let k = 1.0 - st[3];
+                    src = [
+                        st[0] + src[0] * k,
+                        st[1] + src[1] * k,
+                        st[2] + src[2] * k,
+                        st[3] + src[3] * k,
+                    ];
                 }
+                acc = mpaint_core::blend::composite(layer.blend, acc, src, layer.opacity);
             }
             out.extend(acc.map(to_u8));
         }
     }
     out
-}
-
-fn over(acc: &mut [f32; 4], src: [f32; 4], opacity: f32) {
-    let k = 1.0 - src[3] * opacity;
-    for (a, s) in acc.iter_mut().zip(src) {
-        *a = s * opacity + *a * k;
-    }
 }
 
 /// Area covered by a set of dabs.
