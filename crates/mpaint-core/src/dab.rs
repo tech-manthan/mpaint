@@ -49,7 +49,12 @@ pub struct DabGenerator {
 
 impl DabGenerator {
     pub fn new(brush: Brush, color: Color) -> Self {
-        Self { brush: brush.sanitized(), color: color.sanitized(), last: None, next_at: 0.0 }
+        Self {
+            brush: brush.sanitized(),
+            color: color.sanitized(),
+            last: None,
+            next_at: 0.0,
+        }
     }
 
     pub fn brush(&self) -> &Brush {
@@ -59,8 +64,18 @@ impl DabGenerator {
     fn dab(&self, p: Point, pressure: f32) -> Dab {
         let radius = self.brush.radius_at(pressure);
         let alpha = (self.color.a * self.brush.flow_at(pressure)).clamp(0.0, 1.0);
-        let c = Color { a: alpha, ..self.color }.premultiplied();
-        Dab { x: p.x, y: p.y, radius, hardness: self.brush.hardness, color: c }
+        let c = Color {
+            a: alpha,
+            ..self.color
+        }
+        .premultiplied();
+        Dab {
+            x: p.x,
+            y: p.y,
+            radius,
+            hardness: self.brush.hardness,
+            color: c,
+        }
     }
 
     /// Adds one sample and appends any dabs it completes to `out`.
@@ -74,7 +89,10 @@ impl DabGenerator {
         let seg = prev.point().distance(s.point());
         if seg <= f32::EPSILON {
             // Same place: keep the newer pressure for the next segment.
-            self.last = Some(PenSample { pressure: s.pressure, ..prev });
+            self.last = Some(PenSample {
+                pressure: s.pressure,
+                ..prev
+            });
             return;
         }
         let mut at = self.next_at;
@@ -98,7 +116,11 @@ mod tests {
     use super::*;
 
     fn brush() -> Brush {
-        Brush { radius: 5.0, spacing: 0.2, ..Brush::default() }
+        Brush {
+            radius: 5.0,
+            spacing: 0.2,
+            ..Brush::default()
+        }
     }
 
     #[test]
@@ -126,7 +148,13 @@ mod tests {
 
     #[test]
     fn spacing_is_even_across_samples() {
-        let mut g = DabGenerator::new(Brush { size_pressure: crate::PressureCurve::NONE, ..brush() }, Color::BLACK);
+        let mut g = DabGenerator::new(
+            Brush {
+                size_pressure: crate::PressureCurve::NONE,
+                ..brush()
+            },
+            Color::BLACK,
+        );
         let mut out = Vec::new();
         // Many short segments must give the same spacing as one long one.
         for i in 0..=100 {
@@ -147,7 +175,9 @@ mod tests {
         let mut out = Vec::new();
         g.add(PenSample::new(0.0, 0.0, 0.0), &mut out);
         g.add(PenSample::new(50.0, 0.0, 1.0), &mut out);
-        let (Some(first), Some(last)) = (out.first(), out.last()) else { panic!("no dabs") };
+        let (Some(first), Some(last)) = (out.first(), out.last()) else {
+            panic!("no dabs")
+        };
         assert!(last.radius > first.radius);
         assert!(last.color[3] > first.color[3]);
     }
@@ -165,12 +195,18 @@ mod tests {
     #[test]
     fn dab_colour_is_premultiplied() {
         let mut g = DabGenerator::new(
-            Brush { flow: 0.5, flow_pressure: crate::PressureCurve::NONE, ..brush() },
+            Brush {
+                flow: 0.5,
+                flow_pressure: crate::PressureCurve::NONE,
+                ..brush()
+            },
             Color::rgba(1.0, 0.5, 0.0, 1.0),
         );
         let mut out = Vec::new();
         g.add(PenSample::new(0.0, 0.0, 1.0), &mut out);
         let c = out[0].color;
-        assert!((c[0] - 0.5).abs() < 1e-6 && (c[1] - 0.25).abs() < 1e-6 && (c[3] - 0.5).abs() < 1e-6);
+        assert!(
+            (c[0] - 0.5).abs() < 1e-6 && (c[1] - 0.25).abs() < 1e-6 && (c[3] - 0.5).abs() < 1e-6
+        );
     }
 }

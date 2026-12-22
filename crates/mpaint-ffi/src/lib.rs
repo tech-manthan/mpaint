@@ -1,14 +1,17 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! # mpaint-ffi
+//!
+//! The C API of MPaint. Every function is safe to call with null pointers and
+//! bad values: it then does nothing and returns a zero or false result. No
+//! panic ever crosses the boundary.
+//!
+//! The header is `include/mpaint.h`.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#![allow(clippy::missing_safety_doc)]
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+#[cfg(target_os = "android")]
+mod android;
+mod api;
+#[cfg(target_vendor = "apple")]
+mod apple;
+
+pub use api::*;

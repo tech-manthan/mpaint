@@ -1,0 +1,439 @@
+//! A canvas and its render thread.
+
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use mpaint_core::{Brush, Color, PenSample, StrokeBuilder, StrokeOptions, ViewTransform};
+use mpaint_gpu::{GpuCanvas, GpuContext, RenderTarget};
+
+use crate::Error;
+
+/// Size and background of a new canvas.
+#[derive(Clone, Copy, Debug)]
+pub struct CanvasSpec {
+    pub width: u32,
+    pub height: u32,
+    pub background: Color,
+}
+
+impl CanvasSpec {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            background: Color::WHITE,
+        }
+    }
+
+    pub fn background(mut self, c: Color) -> Self {
+        self.background = c;
+        self
+    }
+}
+
+/// Where a canvas is shown.
+pub enum Target {
+    /// A platform surface: an Android `Surface`, a window.
+    Surface {
+        surface: mpaint_gpu::wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    },
+    /// A ring of textures the platform shows in turn, such as iOS
+    /// `IOSurface`s. After each frame the callback gets the index drawn.
+    Textures(Vec<mpaint_gpu::wgpu::Texture>),
+}
+
+/// Called on the render thread after a frame is finished, with the index of
+/// the texture drawn (always 0 for a surface).
+pub type FrameCallback = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Numbers for benchmarks and the debug overlay.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CanvasStats {
+    pub frames: u64,
+    pub dabs: u64,
+    /// Time from samples reaching the engine to their frame being finished,
+    /// averaged over recent frames. It does not include the platform's input
+    /// delay or the display's scan-out.
+    pub input_to_frame_ms: f32,
+    pub input_to_frame_max_ms: f32,
+    pub frame_ms: f32,
+    pub layer_tiles: u32,
+    pub gpu_bytes: u64,
+}
+
+enum Command {
+    SetBrush(Box<Brush>),
+    SetColor(Color),
+    BeginStroke(usize),
+    Samples(Vec<PenSample>, Instant),
+    EndStroke,
+    CancelStroke,
+    ClearLayer(usize),
+    AttachTarget(Target),
+    DetachTarget(Sender<()>),
+    SetView(ViewTransform),
+    ResizeTarget(u32, u32),
+    SetDesk(Color),
+    Redraw,
+    Snapshot(Sender<Result<Vec<u8>, Error>>),
+    Shutdown,
+}
+
+struct Shared {
+    stats: Mutex<CanvasStats>,
+    on_frame: Mutex<Option<Arc<FrameCallback>>>,
+}
+
+/// A canvas. Cheap calls that queue work for the canvas's render thread.
+pub struct Canvas {
+    tx: Sender<Command>,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    size: (u32, u32),
+}
+
+impl Canvas {
+    pub(crate) fn spawn(ctx: Arc<GpuContext>, spec: CanvasSpec) -> Result<Canvas, Error> {
+        // Made here so size errors reach the caller.
+        let gpu = GpuCanvas::new(&ctx, spec.width, spec.height, spec.background)?;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let shared = Arc::new(Shared {
+            stats: Mutex::new(CanvasStats::default()),
+            on_frame: Mutex::new(None),
+        });
+        let worker = Worker {
+            ctx,
+            gpu,
+            rx,
+            shared: Arc::clone(&shared),
+            brush: Brush::default(),
+            color: Color::BLACK,
+            stroke: None,
+            target: None,
+            ring_index: 0,
+            view: ViewTransform::IDENTITY,
+            dirty: false,
+            pending_inputs: Vec::new(),
+            latencies: Vec::new(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("mpaint-canvas".into())
+            .spawn(move || worker.run())
+            .map_err(|e| Error::Thread(e.to_string()))?;
+        Ok(Canvas {
+            tx,
+            shared,
+            thread: Some(thread),
+            size: (spec.width, spec.height),
+        })
+    }
+
+    fn send(&self, c: Command) {
+        // A send only fails after shutdown, when there is nothing left to do.
+        let _ = self.tx.send(c);
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    pub fn set_brush(&self, brush: Brush) {
+        self.send(Command::SetBrush(Box::new(brush.sanitized())));
+    }
+
+    pub fn set_color(&self, color: Color) {
+        self.send(Command::SetColor(color.sanitized()));
+    }
+
+    /// Starts a stroke on a layer. Any stroke in progress is cancelled.
+    pub fn begin_stroke(&self, layer: usize) {
+        self.send(Command::BeginStroke(layer));
+    }
+
+    /// Adds samples, in canvas pixels, to the stroke in progress.
+    pub fn push_samples(&self, samples: Vec<PenSample>) {
+        if !samples.is_empty() {
+            self.send(Command::Samples(samples, Instant::now()));
+        }
+    }
+
+    pub fn end_stroke(&self) {
+        self.send(Command::EndStroke);
+    }
+
+    pub fn cancel_stroke(&self) {
+        self.send(Command::CancelStroke);
+    }
+
+    pub fn clear_layer(&self, layer: usize) {
+        self.send(Command::ClearLayer(layer));
+    }
+
+    /// Shows the canvas on a target. Replaces any earlier target.
+    pub fn attach(&self, target: Target) {
+        self.send(Command::AttachTarget(target));
+    }
+
+    /// Stops drawing to the target and waits until the render thread has let
+    /// go of it, so the platform can free it safely.
+    pub fn detach(&self) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::DetachTarget(tx));
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+
+    /// Sets the canvas-to-target transform in target pixels.
+    pub fn set_view(&self, view: ViewTransform) {
+        if view.is_valid() {
+            self.send(Command::SetView(view));
+        }
+    }
+
+    /// Tells a surface target its new size in pixels.
+    pub fn resize_target(&self, width: u32, height: u32) {
+        self.send(Command::ResizeTarget(width, height));
+    }
+
+    /// Colour around the canvas.
+    pub fn set_desk_color(&self, color: Color) {
+        self.send(Command::SetDesk(color));
+    }
+
+    pub fn redraw(&self) {
+        self.send(Command::Redraw);
+    }
+
+    /// Called after every finished frame, on the render thread.
+    pub fn on_frame(&self, callback: Option<FrameCallback>) {
+        if let Ok(mut f) = self.shared.on_frame.lock() {
+            *f = callback.map(Arc::new);
+        }
+    }
+
+    pub fn stats(&self) -> CanvasStats {
+        self.shared.stats.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    /// The whole canvas as straight RGBA8, waiting for queued work first.
+    pub fn snapshot(&self) -> Result<Vec<u8>, Error> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::Snapshot(tx));
+        rx.recv().map_err(|_| Error::CanvasGone)?
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        self.send(Command::Shutdown);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+struct Worker {
+    ctx: Arc<GpuContext>,
+    gpu: GpuCanvas,
+    rx: Receiver<Command>,
+    shared: Arc<Shared>,
+    brush: Brush,
+    color: Color,
+    stroke: Option<StrokeBuilder>,
+    target: Option<(RenderTarget, Vec<RenderTarget>)>,
+    ring_index: usize,
+    view: ViewTransform,
+    dirty: bool,
+    pending_inputs: Vec<Instant>,
+    latencies: Vec<f32>,
+}
+
+impl Worker {
+    fn run(mut self) {
+        while let Ok(first) = self.rx.recv() {
+            if !self.handle(first) {
+                return;
+            }
+            // Take everything already queued before drawing, so a burst of
+            // samples becomes one frame.
+            while let Ok(next) = self.rx.try_recv() {
+                if !self.handle(next) {
+                    return;
+                }
+            }
+            if self.dirty {
+                self.render();
+            }
+            self.publish_counters();
+        }
+    }
+
+    fn publish_counters(&self) {
+        let gs = self.gpu.stats();
+        if let Ok(mut s) = self.shared.stats.lock() {
+            s.dabs = gs.dabs_stamped;
+            s.layer_tiles = gs.layer_tiles;
+            s.gpu_bytes = gs.gpu_bytes;
+        }
+    }
+
+    /// Returns false on shutdown.
+    fn handle(&mut self, c: Command) -> bool {
+        match c {
+            Command::SetBrush(b) => self.brush = *b,
+            Command::SetColor(c) => self.color = c,
+            Command::BeginStroke(layer) => {
+                self.gpu.begin_stroke(layer, self.brush.opacity);
+                self.stroke = self.gpu.is_stroking().then(|| {
+                    StrokeBuilder::new(
+                        self.brush.clone(),
+                        StrokeOptions {
+                            color: self.color,
+                            ..Default::default()
+                        },
+                    )
+                });
+            }
+            Command::Samples(samples, at) => {
+                if let Some(b) = self.stroke.as_mut() {
+                    let dabs = b.push(&samples);
+                    if !dabs.is_empty() {
+                        self.gpu.stamp(&self.ctx, &dabs);
+                        self.dirty = true;
+                    }
+                    self.pending_inputs.push(at);
+                }
+            }
+            Command::EndStroke => {
+                if let Some(mut b) = self.stroke.take() {
+                    let dabs = b.finish();
+                    self.gpu.stamp(&self.ctx, &dabs);
+                    self.gpu.end_stroke(&self.ctx);
+                    self.dirty = true;
+                }
+            }
+            Command::CancelStroke => {
+                self.stroke = None;
+                self.gpu.cancel_stroke();
+                self.dirty = true;
+            }
+            Command::ClearLayer(l) => {
+                self.gpu.clear_layer(l);
+                self.dirty = true;
+            }
+            Command::AttachTarget(t) => {
+                self.target = match t {
+                    Target::Surface {
+                        surface,
+                        width,
+                        height,
+                    } => match RenderTarget::surface(&self.ctx, surface, width, height) {
+                        Ok(rt) => Some((rt, Vec::new())),
+                        Err(e) => {
+                            log::error!("mpaint: cannot use surface: {e}");
+                            None
+                        }
+                    },
+                    Target::Textures(mut list) => {
+                        if list.is_empty() {
+                            None
+                        } else {
+                            let first = RenderTarget::texture(list.remove(0));
+                            Some((first, list.into_iter().map(RenderTarget::texture).collect()))
+                        }
+                    }
+                };
+                self.ring_index = 0;
+                self.dirty = true;
+            }
+            Command::DetachTarget(ack) => {
+                self.target = None;
+                // Make sure no submitted work still uses the target.
+                let _ = self.ctx.device.poll(mpaint_gpu::wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                let _ = ack.send(());
+            }
+            Command::SetView(v) => {
+                self.view = v;
+                self.dirty = true;
+            }
+            Command::ResizeTarget(w, h) => {
+                if let Some((t, _)) = self.target.as_mut() {
+                    t.resize(&self.ctx, w, h);
+                    self.dirty = true;
+                }
+            }
+            Command::SetDesk(c) => {
+                self.gpu.set_desk_color(c);
+                self.dirty = true;
+            }
+            Command::Redraw => self.dirty = true,
+            Command::Snapshot(reply) => {
+                let _ = reply.send(self.gpu.read_pixels(&self.ctx).map_err(Error::from));
+            }
+            Command::Shutdown => return false,
+        }
+        true
+    }
+
+    fn render(&mut self) {
+        let Some((first, rest)) = self.target.as_mut() else {
+            // Nothing to show on; keep the inputs so latency is measured on the
+            // next real frame only.
+            self.pending_inputs.clear();
+            self.dirty = false;
+            return;
+        };
+        let started = Instant::now();
+        let ring_len = rest.len() + 1;
+        let index = self.ring_index % ring_len;
+        let target = if index == 0 {
+            Some(first)
+        } else {
+            rest.get_mut(index - 1)
+        };
+        let Some(target) = target else { return };
+        let is_texture = matches!(target, RenderTarget::Texture { .. });
+        if !self.gpu.present(&self.ctx, target, &self.view) {
+            // Surface not ready; try again on the next command.
+            return;
+        }
+        if is_texture {
+            // The platform reads the texture on its own GPU queue, so the
+            // frame must be complete before it is handed over.
+            let _ = self.ctx.device.poll(mpaint_gpu::wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+        }
+        self.dirty = false;
+        self.ring_index = (index + 1) % ring_len;
+        let done = Instant::now();
+        for at in self.pending_inputs.drain(..) {
+            self.latencies
+                .push(done.duration_since(at).as_secs_f32() * 1000.0);
+        }
+        if self.latencies.len() > 120 {
+            let cut = self.latencies.len() - 120;
+            self.latencies.drain(..cut);
+        }
+        if let Ok(mut s) = self.shared.stats.lock() {
+            s.frames += 1;
+            s.frame_ms = done.duration_since(started).as_secs_f32() * 1000.0;
+            if !self.latencies.is_empty() {
+                s.input_to_frame_ms =
+                    self.latencies.iter().sum::<f32>() / self.latencies.len() as f32;
+                s.input_to_frame_max_ms = self.latencies.iter().copied().fold(0.0, f32::max);
+            }
+        }
+        let cb = self.shared.on_frame.lock().ok().and_then(|f| f.clone());
+        if let Some(cb) = cb {
+            cb(index as u32);
+        }
+    }
+}

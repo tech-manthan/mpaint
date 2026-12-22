@@ -1,0 +1,253 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+import 'engine.dart';
+import 'samples.dart';
+import 'view_transform.dart';
+
+const _channel = MethodChannel('dev.mpaint/mpaint');
+
+/// Shows an [MPaintCanvas] and draws on it with pen, finger or mouse.
+///
+/// One pointer paints. Two fingers move, zoom and rotate the canvas. Once a
+/// stylus has been seen, fingers stop painting, so a resting palm leaves no
+/// marks; [penOnly] makes that the rule from the start.
+class MPaintCanvasView extends StatefulWidget {
+  const MPaintCanvasView({
+    super.key,
+    required this.canvas,
+    this.layer = 0,
+    this.penOnly = false,
+    this.deskColor = const Color(0xFF2A2A2D),
+    this.onViewChanged,
+    this.onStrokeEnd,
+  });
+
+  final MPaintCanvas canvas;
+  final int layer;
+  final bool penOnly;
+  final Color deskColor;
+  final ValueChanged<ViewTransform>? onViewChanged;
+  final VoidCallback? onStrokeEnd;
+
+  @override
+  State<MPaintCanvasView> createState() => MPaintCanvasViewState();
+}
+
+class MPaintCanvasViewState extends State<MPaintCanvasView> {
+  int? _textureId;
+  Size _physical = Size.zero;
+  Future<void>? _pending;
+  ViewTransform _view = ViewTransform.identity;
+  ViewTransform _toCanvas = ViewTransform.identity;
+  bool _userMoved = false;
+  double _dpr = 1;
+
+  final _writer = SampleWriter();
+  final _buffer = Float32List(sampleStride * 8);
+  final Map<int, Offset> _active = {};
+  int? _drawing;
+  Duration? _strokeStart;
+  bool _stylusSeen = false;
+
+  int? _g1, _g2;
+  Offset _gStart1 = Offset.zero, _gStart2 = Offset.zero;
+  ViewTransform _gStartView = ViewTransform.identity;
+
+  /// Current canvas-to-view transform in physical pixels.
+  ViewTransform get view => _view;
+
+  set view(ViewTransform t) {
+    if (!t.isValid) return;
+    _userMoved = true;
+    _setView(t);
+  }
+
+  /// Fits the whole canvas in the view again.
+  void fit() {
+    _userMoved = false;
+    _fit();
+  }
+
+  @override
+  void didUpdateWidget(MPaintCanvasView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.deskColor != widget.deskColor) widget.canvas.deskColor = widget.deskColor;
+  }
+
+  @override
+  void dispose() {
+    if (_drawing != null) widget.canvas.cancelStroke();
+    final handle = widget.canvas.handle.address;
+    if (_textureId != null) {
+      unawaited(_channel.invokeMethod<void>('disposeView', {'canvas': handle}));
+    }
+    super.dispose();
+  }
+
+  void _setView(ViewTransform t) {
+    _view = t;
+    _toCanvas = t.inverse() ?? ViewTransform.identity;
+    widget.canvas.view = t;
+    widget.onViewChanged?.call(t);
+  }
+
+  void _fit() {
+    if (_physical.isEmpty) return;
+    _setView(
+      ViewTransform.fit(
+        Size(widget.canvas.width.toDouble(), widget.canvas.height.toDouble()),
+        _physical,
+        margin: 24 * _dpr,
+      ),
+    );
+  }
+
+  void _ensureTarget(Size physical) {
+    if (physical == _physical || physical.isEmpty) return;
+    _physical = physical;
+    final w = physical.width.round(), h = physical.height.round();
+    final handle = widget.canvas.handle.address;
+    final previous = _pending ?? Future<void>.value();
+    _pending = previous.then((_) async {
+      if (!mounted) return;
+      if (_textureId == null) {
+        widget.canvas.deskColor = widget.deskColor;
+        final id = await _channel.invokeMethod<int>('createView', {'canvas': handle, 'width': w, 'height': h});
+        if (!mounted) {
+          await _channel.invokeMethod<void>('disposeView', {'canvas': handle});
+          return;
+        }
+        setState(() => _textureId = id);
+      } else {
+        final id = await _channel.invokeMethod<int>('resizeView', {'canvas': handle, 'width': w, 'height': h});
+        // iOS makes a new texture on resize; Android keeps the same one.
+        if (id != null && id != _textureId && mounted) setState(() => _textureId = id);
+      }
+      if (!_userMoved) {
+        _fit();
+      } else {
+        _setView(_view);
+      }
+    });
+  }
+
+  bool _mayDraw(PointerEvent e) {
+    final isPen = e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus;
+    if (isPen) return true;
+    if (e.kind == PointerDeviceKind.touch) return !(widget.penOnly || _stylusSeen);
+    return e.kind == PointerDeviceKind.mouse && e.buttons == kPrimaryMouseButton;
+  }
+
+  void _push(PointerEvent e) {
+    final end = _writer.write(e, _dpr, _toCanvas, _buffer, 0);
+    widget.canvas.pushSamples(Float32List.sublistView(_buffer, 0, end));
+  }
+
+  void _onDown(PointerDownEvent e) {
+    if (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) _stylusSeen = true;
+    final pos = e.localPosition * _dpr;
+    _active[e.pointer] = pos;
+    final touches = _active.keys.where((k) => k != _drawing || _drawingIsTouch).toList();
+    if (e.kind == PointerDeviceKind.touch && touches.length == 2) {
+      // A second finger right after the first turns a would-be stroke into
+      // a gesture.
+      if (_drawing != null && _drawingIsTouch) {
+        final young = _strokeStart != null && e.timeStamp - _strokeStart! < const Duration(milliseconds: 250);
+        if (young) {
+          widget.canvas.cancelStroke();
+        } else {
+          widget.canvas.endStroke();
+        }
+        _drawing = null;
+      }
+      _startGesture(touches[0], touches[1]);
+      return;
+    }
+    if (_drawing == null && _g1 == null && _mayDraw(e)) {
+      _drawing = e.pointer;
+      _drawingIsTouch = e.kind == PointerDeviceKind.touch;
+      _strokeStart = e.timeStamp;
+      widget.canvas.beginStroke(layer: widget.layer);
+      _push(e);
+    }
+  }
+
+  bool _drawingIsTouch = false;
+
+  void _startGesture(int a, int b) {
+    _g1 = a;
+    _g2 = b;
+    _gStart1 = _active[a] ?? Offset.zero;
+    _gStart2 = _active[b] ?? Offset.zero;
+    _gStartView = _view;
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    if (e.pointer == _drawing) {
+      _push(e);
+      return;
+    }
+    _active[e.pointer] = e.localPosition * _dpr;
+    if (_g1 != null && (e.pointer == _g1 || e.pointer == _g2)) {
+      final now1 = _active[_g1!], now2 = _active[_g2!];
+      if (now1 == null || now2 == null) return;
+      final delta = ViewTransform.twoPoint(_gStart1, _gStart2, now1, now2);
+      if (delta != null) {
+        _userMoved = true;
+        _setView(_gStartView.then(delta));
+      }
+    }
+  }
+
+  void _onUp(PointerEvent e, {required bool cancelled}) {
+    _active.remove(e.pointer);
+    if (e.pointer == _drawing) {
+      if (cancelled) {
+        widget.canvas.cancelStroke();
+      } else {
+        _push(e);
+        widget.canvas.endStroke();
+        widget.onStrokeEnd?.call();
+      }
+      _drawing = null;
+    }
+    if (e.pointer == _g1 || e.pointer == _g2) {
+      _g1 = null;
+      _g2 = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        if (size.isFinite) {
+          final physical = Size((size.width * _dpr).roundToDouble(), (size.height * _dpr).roundToDouble());
+          // Platform calls are async, so start them after this frame.
+          if (physical != _physical) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => _ensureTarget(physical));
+          }
+        }
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _onDown,
+          onPointerMove: _onMove,
+          onPointerUp: (e) => _onUp(e, cancelled: false),
+          onPointerCancel: (e) => _onUp(e, cancelled: true),
+          child: _textureId == null
+              ? ColoredBox(color: widget.deskColor, child: const SizedBox.expand())
+              : SizedBox.expand(
+                  child: Texture(textureId: _textureId!, filterQuality: FilterQuality.none),
+                ),
+        );
+      },
+    );
+  }
+}

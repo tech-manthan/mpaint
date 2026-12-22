@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use mpaint_core::{Color, Dab, Rect, TILE_SIZE, TileCoord, ViewTransform};
 
+use crate::GpuError;
 use crate::context::GpuContext;
 use crate::pipelines::{
     LAYER_FORMAT, MergeUniform, Pipelines, STROKE_FORMAT, TileDraw, TileUniform, ViewUniform,
 };
 use crate::pool::{Slot, TilePool};
-use crate::GpuError;
 
 /// Largest canvas side the engine accepts.
 pub const MAX_CANVAS_SIDE: u32 = 16_384;
@@ -24,10 +24,25 @@ struct GrowBuffer {
 }
 
 impl GrowBuffer {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, size: u64) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        usage: wgpu::BufferUsages,
+        size: u64,
+    ) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
-        Self { label, usage, buffer, generation: 0 }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        });
+        Self {
+            label,
+            usage,
+            buffer,
+            generation: 0,
+        }
     }
 
     fn write(&mut self, ctx: &GpuContext, data: &[u8]) {
@@ -57,15 +72,26 @@ struct GpuLayer {
 /// Where the display pass draws.
 pub enum RenderTarget {
     /// A platform surface (an Android `Surface`, a window). Presented after drawing.
-    Surface { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration },
+    Surface {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    },
     /// A texture the platform already shows (an iOS `IOSurface`), or an offscreen one.
-    Texture { texture: wgpu::Texture, view: wgpu::TextureView },
+    Texture {
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    },
 }
 
 impl RenderTarget {
     /// Configures a surface for drawing, preferring a non-sRGB format because
     /// MPaint's pixels are already gamma-encoded.
-    pub fn surface(ctx: &GpuContext, surface: wgpu::Surface<'static>, width: u32, height: u32) -> Result<Self, GpuError> {
+    pub fn surface(
+        ctx: &GpuContext,
+        surface: wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, GpuError> {
         let caps = surface.get_capabilities(&ctx.adapter);
         let format = caps
             .formats
@@ -78,7 +104,10 @@ impl RenderTarget {
         let alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
             wgpu::CompositeAlphaMode::Opaque
         } else {
-            caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto)
+            caps.alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto)
         };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -89,7 +118,11 @@ impl RenderTarget {
             desired_maximum_frame_latency: 1,
             alpha_mode,
             color_space: wgpu::SurfaceColorSpace::Auto,
-            view_formats: if view_format == format { vec![] } else { vec![view_format] },
+            view_formats: if view_format == format {
+                vec![]
+            } else {
+                vec![view_format]
+            },
         };
         surface.configure(&ctx.device, &config);
         Ok(RenderTarget::Surface { surface, config })
@@ -156,8 +189,14 @@ pub struct GpuCanvas {
 }
 
 impl GpuCanvas {
-    pub fn new(ctx: &GpuContext, width: u32, height: u32, background: Color) -> Result<Self, GpuError> {
-        let max = MAX_CANVAS_SIDE.min(ctx.device.limits().max_texture_dimension_2d.max(TILE_SIZE) * 8);
+    pub fn new(
+        ctx: &GpuContext,
+        width: u32,
+        height: u32,
+        background: Color,
+    ) -> Result<Self, GpuError> {
+        let max =
+            MAX_CANVAS_SIDE.min(ctx.device.limits().max_texture_dimension_2d.max(TILE_SIZE) * 8);
         if width == 0 || height == 0 || width > max || height > max {
             return Err(GpuError::CanvasSize(width, height, max));
         }
@@ -175,7 +214,10 @@ impl GpuCanvas {
         let view_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mpaint view"),
             layout: &pipelines.view_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: view_uniform.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: view_uniform.as_entire_binding(),
+            }],
         });
         let mut canvas = Self {
             width,
@@ -191,9 +233,24 @@ impl GpuCanvas {
             stroke_opacity: 1.0,
             align,
             dab_buf: GrowBuffer::new(device, "mpaint dabs", wgpu::BufferUsages::VERTEX, 64 * 1024),
-            tile_uniforms: GrowBuffer::new(device, "mpaint tile uniforms", wgpu::BufferUsages::UNIFORM, align * 16),
-            merge_uniforms: GrowBuffer::new(device, "mpaint merge uniforms", wgpu::BufferUsages::UNIFORM, align * 16),
-            draw_buf: GrowBuffer::new(device, "mpaint tile draws", wgpu::BufferUsages::VERTEX, 64 * 1024),
+            tile_uniforms: GrowBuffer::new(
+                device,
+                "mpaint tile uniforms",
+                wgpu::BufferUsages::UNIFORM,
+                align * 16,
+            ),
+            merge_uniforms: GrowBuffer::new(
+                device,
+                "mpaint merge uniforms",
+                wgpu::BufferUsages::UNIFORM,
+                align * 16,
+            ),
+            draw_buf: GrowBuffer::new(
+                device,
+                "mpaint tile draws",
+                wgpu::BufferUsages::VERTEX,
+                64 * 1024,
+            ),
             view_uniform,
             view_bind_group,
             stamp_bind_group: None,
@@ -202,7 +259,9 @@ impl GpuCanvas {
             stats: GpuStats::default(),
         };
         // One page up front, so the display pass always has a texture to bind.
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mpaint init") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mpaint init"),
+        });
         if let Some(slot) = canvas.layer_pool.alloc(device, &mut enc) {
             canvas.layer_pool.release(slot);
         }
@@ -229,13 +288,21 @@ impl GpuCanvas {
 
     /// Adds an empty layer on top and returns its index.
     pub fn add_layer(&mut self) -> usize {
-        self.layers.push(GpuLayer { tiles: HashMap::new(), opacity: 1.0, visible: true });
+        self.layers.push(GpuLayer {
+            tiles: HashMap::new(),
+            opacity: 1.0,
+            visible: true,
+        });
         self.layers.len() - 1
     }
 
     pub fn set_layer_opacity(&mut self, layer: usize, opacity: f32) {
         if let Some(l) = self.layers.get_mut(layer) {
-            l.opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+            l.opacity = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
         }
     }
 
@@ -272,7 +339,11 @@ impl GpuCanvas {
         self.cancel_stroke();
         if layer < self.layers.len() {
             self.stroke_layer = Some(layer);
-            self.stroke_opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+            self.stroke_opacity = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
         }
     }
 
@@ -305,7 +376,9 @@ impl GpuCanvas {
             return 0;
         }
         let device = &ctx.device;
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mpaint stamp") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mpaint stamp"),
+        });
         let mut dab_bytes: Vec<u8> = Vec::new();
         let mut uniforms: Vec<u8> = Vec::new();
         let mut jobs: Vec<(Slot, u32, std::ops::Range<u32>)> = Vec::new();
@@ -328,7 +401,10 @@ impl GpuCanvas {
             let end = start + list.len() as u32;
             let offset = uniforms.len() as u32;
             let (ox, oy) = tc.origin();
-            let u = TileUniform { origin: [ox as f32, oy as f32], _pad: [0.0; 2] };
+            let u = TileUniform {
+                origin: [ox as f32, oy as f32],
+                _pad: [0.0; 2],
+            };
             uniforms.extend_from_slice(bytemuck::bytes_of(&u));
             uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
             jobs.push((slot, offset, start..end));
@@ -336,7 +412,11 @@ impl GpuCanvas {
         self.dab_buf.write(ctx, &dab_bytes);
         self.tile_uniforms.write(ctx, &uniforms);
         let generation = self.tile_uniforms.generation;
-        if self.stamp_bind_group.as_ref().is_none_or(|(g, _)| *g != generation) {
+        if self
+            .stamp_bind_group
+            .as_ref()
+            .is_none_or(|(g, _)| *g != generation)
+        {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mpaint stamp"),
                 layout: &self.pipelines.stamp_bgl,
@@ -351,16 +431,23 @@ impl GpuCanvas {
             });
             self.stamp_bind_group = Some((generation, bg));
         }
-        let Some((_, stamp_bg)) = &self.stamp_bind_group else { return 0 };
+        let Some((_, stamp_bg)) = &self.stamp_bind_group else {
+            return 0;
+        };
         for (slot, offset, range) in &jobs {
-            let Some(view) = self.stroke_pool.view(*slot) else { continue };
+            let Some(view) = self.stroke_pool.view(*slot) else {
+                continue;
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mpaint stamp"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 ..Default::default()
             });
@@ -375,35 +462,62 @@ impl GpuCanvas {
     }
 
     fn refresh_page_groups(&mut self, device: &wgpu::Device) {
-        let make = |pool: &TilePool, groups: &mut Vec<wgpu::BindGroup>, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler| {
+        let make = |pool: &TilePool,
+                    groups: &mut Vec<wgpu::BindGroup>,
+                    layout: &wgpu::BindGroupLayout,
+                    sampler: &wgpu::Sampler| {
             while groups.len() < pool.pages().len() {
-                let Some(page) = pool.page(groups.len() as u32) else { break };
+                let Some(page) = pool.page(groups.len() as u32) else {
+                    break;
+                };
                 groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("mpaint page"),
                     layout,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&page.array_view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&page.array_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
                     ],
                 }));
             }
         };
-        make(&self.layer_pool, &mut self.layer_page_groups, &self.pipelines.page_bgl, &self.pipelines.sampler);
-        make(&self.stroke_pool, &mut self.stroke_page_groups, &self.pipelines.page_bgl, &self.pipelines.sampler);
+        make(
+            &self.layer_pool,
+            &mut self.layer_page_groups,
+            &self.pipelines.page_bgl,
+            &self.pipelines.sampler,
+        );
+        make(
+            &self.stroke_pool,
+            &mut self.stroke_page_groups,
+            &self.pipelines.page_bgl,
+            &self.pipelines.sampler,
+        );
     }
 
     /// Merges the stroke into its layer and returns the tiles it changed.
     pub fn end_stroke(&mut self, ctx: &GpuContext) -> Vec<TileCoord> {
-        let Some(layer_index) = self.stroke_layer.take() else { return Vec::new() };
+        let Some(layer_index) = self.stroke_layer.take() else {
+            return Vec::new();
+        };
         let device = &ctx.device;
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mpaint merge") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mpaint merge"),
+        });
         let mut stroke: Vec<(TileCoord, Slot)> = self.stroke.drain().collect();
         stroke.sort_by_key(|(tc, _)| *tc);
         let mut uniforms: Vec<u8> = Vec::new();
         let mut jobs: Vec<(Slot, Slot, u32)> = Vec::new();
         let mut touched = Vec::new();
         for (tc, src) in &stroke {
-            let Some(layer) = self.layers.get_mut(layer_index) else { break };
+            let Some(layer) = self.layers.get_mut(layer_index) else {
+                break;
+            };
             let dst = match layer.tiles.get(tc) {
                 Some(s) => *s,
                 None => match self.layer_pool.alloc(device, &mut enc) {
@@ -418,7 +532,10 @@ impl GpuCanvas {
                 },
             };
             let offset = uniforms.len() as u32;
-            let u = MergeUniform { layer: [src.layer, 0, 0, 0], opacity: [self.stroke_opacity, 0.0, 0.0, 0.0] };
+            let u = MergeUniform {
+                layer: [src.layer, 0, 0, 0],
+                opacity: [self.stroke_opacity, 0.0, 0.0, 0.0],
+            };
             uniforms.extend_from_slice(bytemuck::bytes_of(&u));
             uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
             jobs.push((*src, dst, offset));
@@ -427,32 +544,44 @@ impl GpuCanvas {
         self.merge_uniforms.write(ctx, &uniforms);
         let mut page_groups: HashMap<u32, wgpu::BindGroup> = HashMap::new();
         for (src, dst, offset) in &jobs {
-            let Some(page) = self.stroke_pool.page(src.page) else { continue };
+            let Some(page) = self.stroke_pool.page(src.page) else {
+                continue;
+            };
             let bg = page_groups.entry(src.page).or_insert_with(|| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("mpaint merge"),
                     layout: &self.pipelines.merge_bgl,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&page.array_view) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&page.array_view),
+                        },
                         wgpu::BindGroupEntry {
                             binding: 1,
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &self.merge_uniforms.buffer,
                                 offset: 0,
-                                size: wgpu::BufferSize::new(std::mem::size_of::<MergeUniform>() as u64),
+                                size: wgpu::BufferSize::new(
+                                    std::mem::size_of::<MergeUniform>() as u64
+                                ),
                             }),
                         },
                     ],
                 })
             });
-            let Some(view) = self.layer_pool.view(*dst) else { continue };
+            let Some(view) = self.layer_pool.view(*dst) else {
+                continue;
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mpaint merge"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 ..Default::default()
             });
@@ -482,21 +611,28 @@ impl GpuCanvas {
         self.refresh_page_groups(device);
         let u = ViewUniform {
             m: [transform.a, transform.b, transform.c, transform.d],
-            t_size: [transform.tx, transform.ty, width.max(1) as f32, height.max(1) as f32],
+            t_size: [
+                transform.tx,
+                transform.ty,
+                width.max(1) as f32,
+                height.max(1) as f32,
+            ],
         };
-        ctx.queue.write_buffer(&self.view_uniform, 0, bytemuck::bytes_of(&u));
+        ctx.queue
+            .write_buffer(&self.view_uniform, 0, bytemuck::bytes_of(&u));
 
         // Build every draw in order: (from stroke pool?, page, instances).
         let mut batches: Vec<(bool, u32, std::ops::Range<u32>)> = Vec::new();
         let mut draws: Vec<TileDraw> = Vec::new();
-        let mut push_batch = |draws: &mut Vec<TileDraw>, stroke: bool, page: u32, items: Vec<TileDraw>| {
-            if items.is_empty() {
-                return;
-            }
-            let start = draws.len() as u32;
-            draws.extend(items);
-            batches.push((stroke, page, start..draws.len() as u32));
-        };
+        let mut push_batch =
+            |draws: &mut Vec<TileDraw>, stroke: bool, page: u32, items: Vec<TileDraw>| {
+                if items.is_empty() {
+                    return;
+                }
+                let start = draws.len() as u32;
+                draws.extend(items);
+                batches.push((stroke, page, start..draws.len() as u32));
+            };
         let bg = self.background.premultiplied();
         push_batch(
             &mut draws,
@@ -526,7 +662,10 @@ impl GpuCanvas {
             }
             let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
             for (tc, slot) in &layer.tiles {
-                by_page.entry(slot.page).or_default().push(tile_draw(tc, slot, layer.opacity));
+                by_page
+                    .entry(slot.page)
+                    .or_default()
+                    .push(tile_draw(tc, slot, layer.opacity));
             }
             for (page, items) in by_page {
                 push_batch(&mut draws, false, page, items);
@@ -534,7 +673,11 @@ impl GpuCanvas {
             if self.stroke_layer == Some(li) {
                 let mut by_page: BTreeMap<u32, Vec<TileDraw>> = BTreeMap::new();
                 for (tc, slot) in &self.stroke {
-                    by_page.entry(slot.page).or_default().push(tile_draw(tc, slot, self.stroke_opacity * layer.opacity));
+                    by_page.entry(slot.page).or_default().push(tile_draw(
+                        tc,
+                        slot,
+                        self.stroke_opacity * layer.opacity,
+                    ));
                 }
                 for (page, items) in by_page {
                     push_batch(&mut draws, true, page, items);
@@ -543,7 +686,9 @@ impl GpuCanvas {
         }
         self.draw_buf.write(ctx, bytemuck::cast_slice(&draws));
         let pipeline = self.pipelines.display(device, format).clone();
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mpaint display") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mpaint display"),
+        });
         {
             let d = self.desk;
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -568,8 +713,14 @@ impl GpuCanvas {
             pass.set_bind_group(0, &self.view_bind_group, &[]);
             pass.set_vertex_buffer(0, self.draw_buf.buffer.slice(..));
             for (stroke, page, range) in &batches {
-                let groups = if *stroke { &self.stroke_page_groups } else { &self.layer_page_groups };
-                let Some(group) = groups.get(*page as usize) else { continue };
+                let groups = if *stroke {
+                    &self.stroke_page_groups
+                } else {
+                    &self.layer_page_groups
+                };
+                let Some(group) = groups.get(*page as usize) else {
+                    continue;
+                };
                 pass.set_bind_group(1, group, &[]);
                 pass.draw(0..4, range.clone());
             }
@@ -580,7 +731,12 @@ impl GpuCanvas {
 
     /// Draws into a render target and presents it if it is a surface.
     /// Returns `false` when the frame was skipped (surface not ready).
-    pub fn present(&mut self, ctx: &GpuContext, target: &mut RenderTarget, transform: &ViewTransform) -> bool {
+    pub fn present(
+        &mut self,
+        ctx: &GpuContext,
+        target: &mut RenderTarget,
+        transform: &ViewTransform,
+    ) -> bool {
         match target {
             RenderTarget::Texture { texture, view } => {
                 let (w, h) = (texture.width(), texture.height());
@@ -590,7 +746,8 @@ impl GpuCanvas {
             }
             RenderTarget::Surface { surface, config } => {
                 let frame = match surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                    wgpu::CurrentSurfaceTexture::Success(f)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                     wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                         surface.configure(&ctx.device, config);
                         return false;
@@ -598,7 +755,10 @@ impl GpuCanvas {
                     _ => return false,
                 };
                 let format = config.format.remove_srgb_suffix();
-                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(format),
+                    ..Default::default()
+                });
                 self.draw(ctx, &view, format, config.width, config.height, transform);
                 ctx.queue.present(frame);
                 true
@@ -612,7 +772,11 @@ impl GpuCanvas {
         let (w, h) = (self.width, self.height);
         let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mpaint readback"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -636,12 +800,25 @@ impl GpuCanvas {
         });
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded as u32), rows_per_image: Some(h) },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded as u32),
+                    rows_per_image: Some(h),
+                },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         ctx.queue.submit([enc.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -649,12 +826,17 @@ impl GpuCanvas {
             let _ = tx.send(r);
         });
         ctx.device
-            .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
             .map_err(|e| GpuError::Readback(e.to_string()))?;
         rx.recv()
             .map_err(|e| GpuError::Readback(e.to_string()))?
             .map_err(|e| GpuError::Readback(e.to_string()))?;
-        let data = buffer.get_mapped_range(..).map_err(|e| GpuError::Readback(e.to_string()))?;
+        let data = buffer
+            .get_mapped_range(..)
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
         let mut out = Vec::with_capacity((row * u64::from(h)) as usize);
         for y in 0..h as usize {
             let start = y * padded as usize;
@@ -675,7 +857,12 @@ impl TileDraw {
         let cx1 = x1.min(w);
         let cy1 = y1.min(h);
         self.rect = [x0, y0, cx1, cy1];
-        self.uv = [((cx1 - x0) / s).clamp(0.0, 1.0), ((cy1 - y0) / s).clamp(0.0, 1.0), 0.0, 0.0];
+        self.uv = [
+            ((cx1 - x0) / s).clamp(0.0, 1.0),
+            ((cy1 - y0) / s).clamp(0.0, 1.0),
+            0.0,
+            0.0,
+        ];
         self
     }
 }

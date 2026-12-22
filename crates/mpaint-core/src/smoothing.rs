@@ -18,8 +18,16 @@ pub struct Smoother {
 impl Smoother {
     /// `amount` 0..=1 is scaled to a string of up to `max_px` pixels.
     pub fn new(amount: f32, max_px: f32) -> Self {
-        let a = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
-        Self { string: a * max_px.max(0.0), pos: None, last_raw: None }
+        let a = if amount.is_finite() {
+            amount.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Self {
+            string: a * max_px.max(0.0),
+            pos: None,
+            last_raw: None,
+        }
     }
 
     /// Feeds one raw sample; returns the smoothed sample to draw, if the pen
@@ -56,7 +64,9 @@ impl Smoother {
     /// Ends the stroke: returns the last raw sample if the smoothed point
     /// still trails it, so the line ends where the pen lifted.
     pub fn finish(&mut self) -> Option<PenSample> {
-        let (Some(pos), Some(raw)) = (self.pos.take(), self.last_raw.take()) else { return None };
+        let (Some(pos), Some(raw)) = (self.pos.take(), self.last_raw.take()) else {
+            return None;
+        };
         (pos.point().distance(raw.point()) > 0.01).then_some(raw)
     }
 }

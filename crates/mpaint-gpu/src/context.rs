@@ -13,7 +13,11 @@ pub struct GpuOptions {
 
 impl Default for GpuOptions {
     fn default() -> Self {
-        Self { backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL, low_power: false, allow_software: true }
+        Self {
+            backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+            low_power: false,
+            allow_software: true,
+        }
     }
 }
 
@@ -54,7 +58,10 @@ impl GpuContext {
         .map_err(|e| GpuError::NoAdapter(e.to_string()))?;
         let info = adapter.get_info();
         if !options.allow_software && info.device_type == wgpu::DeviceType::Cpu {
-            return Err(GpuError::NoAdapter(format!("only a software adapter was found ({})", info.name)));
+            return Err(GpuError::NoAdapter(format!(
+                "only a software adapter was found ({})",
+                info.name
+            )));
         }
         log::info!("mpaint-gpu: using {} ({:?})", info.name, info.backend);
         let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
@@ -65,7 +72,12 @@ impl GpuContext {
             ..Default::default()
         }))
         .map_err(|e| GpuError::Device(e.to_string()))?;
-        Ok(Self { instance, adapter, device, queue })
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
     }
 
     pub fn adapter_name(&self) -> String {

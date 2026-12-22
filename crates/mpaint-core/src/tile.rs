@@ -21,12 +21,20 @@ impl TileCoord {
     /// The tile's area in canvas pixels.
     pub fn rect(self) -> Rect {
         let s = TILE_SIZE as f32;
-        Rect::new(self.x as f32 * s, self.y as f32 * s, (self.x + 1) as f32 * s, (self.y + 1) as f32 * s)
+        Rect::new(
+            self.x as f32 * s,
+            self.y as f32 * s,
+            (self.x + 1) as f32 * s,
+            (self.y + 1) as f32 * s,
+        )
     }
 
     /// Top-left pixel of the tile.
     pub fn origin(self) -> (i64, i64) {
-        (i64::from(self.x) * i64::from(TILE_SIZE), i64::from(self.y) * i64::from(TILE_SIZE))
+        (
+            i64::from(self.x) * i64::from(TILE_SIZE),
+            i64::from(self.y) * i64::from(TILE_SIZE),
+        )
     }
 
     /// Every tile that `rect` touches, row by row. Empty when `rect` is empty.

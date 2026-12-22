@@ -1,0 +1,75 @@
+# Checks on every push and pull request: Rust format, lints, tests (GPU tests
+# on lavapipe, a software Vulkan driver), cross-checks for Android and iOS, and
+# the Flutter package's analysis and tests. Linux only, to keep minutes low.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  FLUTTER_VERSION: 3.50.4
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-linux-android, aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Software Vulkan for GPU tests
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (GPU tests must run, not skip)
+        run: cargo test --workspace
+        env:
+          MPAINT_REQUIRE_GPU: "1"
+      - run: cargo check -p mpaint-ffi --target aarch64-linux-android
+      - run: cargo check -p mpaint-ffi --target aarch64-apple-ios
+      - run: cargo build -p mpaint-ffi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmpaint_ffi-linux
+          path: target/debug/libmpaint_ffi.so
+          retention-days: 3
+
+  flutter:
+    needs: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: libmpaint_ffi-linux
+          path: native
+      - name: Software Vulkan for the FFI test
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - working-directory: flutter/mpaint
+        run: |
+          flutter pub get
+          dart format --line-length 120 --output=none --set-exit-if-changed lib test
+          flutter analyze
+          flutter test
+        env:
+          MPAINT_FFI_LIB: ${{ github.workspace }}/native/libmpaint_ffi.so
+      - working-directory: flutter/mpaint/example
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test

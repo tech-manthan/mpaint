@@ -17,7 +17,10 @@ pub struct StrokeOptions {
 
 impl Default for StrokeOptions {
     fn default() -> Self {
-        Self { color: Color::BLACK, max_smoothing_px: 24.0 }
+        Self {
+            color: Color::BLACK,
+            max_smoothing_px: 24.0,
+        }
     }
 }
 
@@ -91,9 +94,14 @@ mod tests {
 
     #[test]
     fn stroke_ends_at_pen_lift_even_when_smoothed() {
-        let brush = Brush { smoothing: 1.0, ..Brush::default() };
+        let brush = Brush {
+            smoothing: 1.0,
+            ..Brush::default()
+        };
         let mut s = StrokeBuilder::new(brush, StrokeOptions::default());
-        let samples: Vec<_> = (0..=20).map(|i| PenSample::new(i as f32 * 5.0, 0.0, 1.0)).collect();
+        let samples: Vec<_> = (0..=20)
+            .map(|i| PenSample::new(i as f32 * 5.0, 0.0, 1.0))
+            .collect();
         let mut dabs = s.push(&samples);
         dabs.extend(s.finish());
         let last = dabs.last().map(|d| d.x).unwrap_or_default();

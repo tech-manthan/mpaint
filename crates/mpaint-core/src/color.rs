@@ -20,7 +20,12 @@ impl Color {
     }
 
     pub fn from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self::rgba(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0)
+        Self::rgba(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            f32::from(a) / 255.0,
+        )
     }
 
     /// Unpacks 0xAARRGGBB, the layout Flutter's `Color.value` uses.

@@ -12,16 +12,31 @@ pub struct PressureCurve {
 
 impl PressureCurve {
     /// Pressure has no effect.
-    pub const NONE: PressureCurve = PressureCurve { min: 1.0, gamma: 1.0 };
+    pub const NONE: PressureCurve = PressureCurve {
+        min: 1.0,
+        gamma: 1.0,
+    };
 
     pub const fn new(min: f32, gamma: f32) -> Self {
         Self { min, gamma }
     }
 
     pub fn eval(&self, pressure: f32) -> f32 {
-        let p = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 1.0 };
-        let min = if self.min.is_finite() { self.min.clamp(0.0, 1.0) } else { 1.0 };
-        let gamma = if self.gamma.is_finite() && self.gamma > 0.0 { self.gamma } else { 1.0 };
+        let p = if pressure.is_finite() {
+            pressure.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let min = if self.min.is_finite() {
+            self.min.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let gamma = if self.gamma.is_finite() && self.gamma > 0.0 {
+            self.gamma
+        } else {
+            1.0
+        };
         min + (1.0 - min) * p.powf(gamma)
     }
 }
@@ -110,7 +125,13 @@ impl Brush {
     /// The same brush with every value pulled into its allowed range, so a
     /// brush from a file or the FFI can never produce NaN or zero spacing.
     pub fn sanitized(mut self) -> Brush {
-        let fix = |v: f32, lo: f32, hi: f32, default: f32| if v.is_finite() { v.clamp(lo, hi) } else { default };
+        let fix = |v: f32, lo: f32, hi: f32, default: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                default
+            }
+        };
         self.radius = fix(self.radius, 0.25, 2000.0, 4.0);
         self.hardness = fix(self.hardness, 0.0, 1.0, 0.8);
         self.flow = fix(self.flow, 0.0, 1.0, 1.0);
@@ -161,14 +182,23 @@ mod tests {
 
     #[test]
     fn sanitize_fixes_zero_spacing() {
-        let b = Brush { spacing: 0.0, radius: f32::INFINITY, ..Brush::default() }.sanitized();
+        let b = Brush {
+            spacing: 0.0,
+            radius: f32::INFINITY,
+            ..Brush::default()
+        }
+        .sanitized();
         assert!(b.spacing > 0.0);
         assert!(b.radius.is_finite());
     }
 
     #[test]
     fn step_never_zero() {
-        let b = Brush { radius: 0.25, spacing: 0.01, ..Brush::default() };
+        let b = Brush {
+            radius: 0.25,
+            spacing: 0.01,
+            ..Brush::default()
+        };
         assert!(b.step_for_radius(0.25) >= 0.5);
     }
 }

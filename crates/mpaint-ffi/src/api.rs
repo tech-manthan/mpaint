@@ -1,0 +1,548 @@
+use std::ffi::{c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
+
+use mpaint::{
+    Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, PenSample, PressureCurve,
+    ViewTransform,
+};
+
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+
+pub(crate) fn set_error(msg: impl Into<String>) {
+    let msg = msg.into();
+    log::error!("mpaint: {msg}");
+    if let Ok(mut e) = LAST_ERROR.lock() {
+        *e = msg;
+    }
+}
+
+/// Runs `f`, turning a panic into `fallback` so it never unwinds into C.
+pub(crate) fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            set_error("internal error (panic caught at the FFI boundary)");
+            fallback
+        }
+    }
+}
+
+/// An engine handle.
+pub struct MpEngine {
+    pub(crate) engine: Engine,
+}
+
+/// A canvas handle, with whatever the platform attached to it.
+pub struct MpCanvas {
+    pub(crate) canvas: Canvas,
+    #[cfg_attr(
+        not(any(target_os = "android", target_vendor = "apple")),
+        allow(dead_code)
+    )]
+    pub(crate) engine: Engine,
+    #[cfg(target_os = "android")]
+    pub(crate) window: Mutex<Option<crate::android::NativeWindow>>,
+}
+
+/// Engine and canvas counters, filled by `mpaint_canvas_stats`.
+#[repr(C)]
+#[derive(Default)]
+pub struct MpStats {
+    pub frames: u64,
+    pub dabs: u64,
+    pub gpu_bytes: u64,
+    pub input_to_frame_ms: f32,
+    pub input_to_frame_max_ms: f32,
+    pub frame_ms: f32,
+    pub layer_tiles: u32,
+}
+
+pub(crate) unsafe fn canvas_ref<'a>(c: *const MpCanvas) -> Option<&'a MpCanvas> {
+    // SAFETY: the caller passes a pointer from mpaint_canvas_new that has not
+    // been freed, or null.
+    unsafe { c.as_ref() }
+}
+
+fn copy_str(s: &str, buf: *mut c_char, len: usize) -> usize {
+    let bytes = s.as_bytes();
+    if !buf.is_null() && len > 0 {
+        let n = bytes.len().min(len - 1);
+        // SAFETY: the caller gives a buffer of `len` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
+            *buf.add(n) = 0;
+        }
+    }
+    bytes.len()
+}
+
+/// Copies the last error message into `buf` (NUL-terminated, cut to `len`).
+/// Returns the full length of the message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usize {
+    guard(0, || {
+        let msg = LAST_ERROR.lock().map(|e| e.clone()).unwrap_or_default();
+        copy_str(&msg, buf, len)
+    })
+}
+
+/// Version of the C API. Bumped when a function changes.
+#[unsafe(no_mangle)]
+pub extern "C" fn mpaint_api_version() -> u32 {
+    1
+}
+
+/// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
+#[unsafe(no_mangle)]
+pub extern "C" fn mpaint_engine_new() -> *mut MpEngine {
+    guard(std::ptr::null_mut(), || {
+        #[cfg(target_os = "android")]
+        crate::android::init_logging();
+        match Engine::new(EngineConfig::default()) {
+            Ok(engine) => Box::into_raw(Box::new(MpEngine { engine })),
+            Err(e) => {
+                set_error(e.to_string());
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_engine_free(engine: *mut MpEngine) {
+    guard((), || {
+        if !engine.is_null() {
+            // SAFETY: from mpaint_engine_new, freed once.
+            drop(unsafe { Box::from_raw(engine) });
+        }
+    })
+}
+
+/// Name of the GPU in use. Returns the full length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_engine_adapter_name(
+    engine: *const MpEngine,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_engine_new or null.
+        let Some(e) = (unsafe { engine.as_ref() }) else {
+            return 0;
+        };
+        copy_str(&e.engine.adapter_name(), buf, len)
+    })
+}
+
+/// Creates a canvas with one empty layer. `background` is 0xAARRGGBB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_new(
+    engine: *const MpEngine,
+    width: u32,
+    height: u32,
+    background: u32,
+) -> *mut MpCanvas {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: pointer from mpaint_engine_new or null.
+        let Some(e) = (unsafe { engine.as_ref() }) else {
+            set_error("no engine");
+            return std::ptr::null_mut();
+        };
+        let spec = CanvasSpec::new(width, height).background(Color::from_argb32(background));
+        match e.engine.new_canvas(spec) {
+            Ok(canvas) => Box::into_raw(Box::new(MpCanvas {
+                canvas,
+                engine: e.engine.clone(),
+                #[cfg(target_os = "android")]
+                window: Mutex::new(None),
+            })),
+            Err(err) => {
+                set_error(err.to_string());
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Frees a canvas. Detach any platform target first.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_free(canvas: *mut MpCanvas) {
+    guard((), || {
+        if !canvas.is_null() {
+            // SAFETY: from mpaint_canvas_new, freed once.
+            let c = unsafe { Box::from_raw(canvas) };
+            c.canvas.detach();
+            drop(c);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_brush_preset(
+    canvas: *const MpCanvas,
+    preset: u32,
+) -> bool {
+    guard(false, || {
+        let (Some(c), Some(p)) = (unsafe { canvas_ref(canvas) }, BrushPreset::from_u32(preset))
+        else {
+            return false;
+        };
+        c.canvas.set_brush(Brush::preset(p));
+        true
+    })
+}
+
+/// Sets every brush value at once. Values are clamped to their ranges.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mpaint_canvas_set_brush(
+    canvas: *const MpCanvas,
+    radius: f32,
+    hardness: f32,
+    flow: f32,
+    opacity: f32,
+    spacing: f32,
+    size_min: f32,
+    size_gamma: f32,
+    flow_min: f32,
+    flow_gamma: f32,
+    smoothing: f32,
+) {
+    guard((), || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        c.canvas.set_brush(Brush {
+            name: String::new(),
+            radius,
+            hardness,
+            flow,
+            opacity,
+            spacing,
+            size_pressure: PressureCurve::new(size_min, size_gamma),
+            flow_pressure: PressureCurve::new(flow_min, flow_gamma),
+            smoothing,
+        });
+    })
+}
+
+/// Brush colour as 0xAARRGGBB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_color(canvas: *const MpCanvas, argb: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_color(Color::from_argb32(argb));
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_begin_stroke(canvas: *const MpCanvas, layer: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.begin_stroke(layer as usize);
+        }
+    })
+}
+
+/// Adds samples: `count` floats, 7 per sample:
+/// x, y (canvas pixels), pressure 0..1, tilt x, tilt y (radians), time (ms), kind
+/// (0 pen, 1 finger, 2 mouse, 3 eraser).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_push_samples(
+    canvas: *const MpCanvas,
+    values: *const f32,
+    count: usize,
+) {
+    guard((), || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        if values.is_null() || count == 0 || count > 1 << 24 {
+            return;
+        }
+        // SAFETY: the caller gives `count` readable floats.
+        let slice = unsafe { std::slice::from_raw_parts(values, count) };
+        c.canvas.push_samples(PenSample::from_flat(slice));
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_end_stroke(canvas: *const MpCanvas) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.end_stroke();
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_cancel_stroke(canvas: *const MpCanvas) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.cancel_stroke();
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_clear_layer(canvas: *const MpCanvas, layer: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.clear_layer(layer as usize);
+        }
+    })
+}
+
+/// Canvas-to-target transform in target pixels:
+/// `vx = a*x + c*y + tx`, `vy = b*x + d*y + ty`. Ignored if not invertible.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_view(
+    canvas: *const MpCanvas,
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
+) {
+    guard((), || {
+        if let Some(cv) = unsafe { canvas_ref(canvas) } {
+            cv.canvas.set_view(ViewTransform { a, b, c, d, tx, ty });
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_resize_target(
+    canvas: *const MpCanvas,
+    width: u32,
+    height: u32,
+) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.resize_target(width, height);
+        }
+    })
+}
+
+/// Colour around the canvas, 0xAARRGGBB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_desk_color(canvas: *const MpCanvas, argb: u32) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_desk_color(Color::from_argb32(argb));
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_redraw(canvas: *const MpCanvas) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.redraw();
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_stats(canvas: *const MpCanvas, out: *mut MpStats) -> bool {
+    guard(false, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        let s = c.canvas.stats();
+        // SAFETY: the caller gives a writable MpStats.
+        unsafe {
+            *out = MpStats {
+                frames: s.frames,
+                dabs: s.dabs,
+                gpu_bytes: s.gpu_bytes,
+                input_to_frame_ms: s.input_to_frame_ms,
+                input_to_frame_max_ms: s.input_to_frame_max_ms,
+                frame_ms: s.frame_ms,
+                layer_tiles: s.layer_tiles,
+            };
+        }
+        true
+    })
+}
+
+/// Copies the canvas as straight RGBA8 into `out` (`width*height*4` bytes).
+/// Blocks until queued work is done.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_snapshot_rgba(
+    canvas: *const MpCanvas,
+    out: *mut u8,
+    len: usize,
+) -> bool {
+    guard(false, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        match c.canvas.snapshot() {
+            Ok(px) if !out.is_null() && len >= px.len() => {
+                // SAFETY: the caller gives `len` writable bytes.
+                unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), out, px.len()) };
+                true
+            }
+            Ok(_) => {
+                set_error("snapshot buffer too small");
+                false
+            }
+            Err(e) => {
+                set_error(e.to_string());
+                false
+            }
+        }
+    })
+}
+
+/// Called on the render thread after each frame with the index of the
+/// texture drawn.
+pub type MpFrameCallback = Option<unsafe extern "C" fn(user: *mut c_void, index: u32)>;
+
+struct SendPtr(*mut c_void);
+// SAFETY: the pointer is only handed back to the caller's own callback, which
+// the caller promises is safe to run on another thread.
+unsafe impl Send for SendPtr {}
+// SAFETY: as above; the pointer is never dereferenced here.
+unsafe impl Sync for SendPtr {}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_frame_callback(
+    canvas: *const MpCanvas,
+    callback: MpFrameCallback,
+    user: *mut c_void,
+) {
+    guard((), || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        match callback {
+            Some(cb) => {
+                let user = SendPtr(user);
+                c.canvas.on_frame(Some(Box::new(move |i| {
+                    let u = &user;
+                    // SAFETY: the caller's callback and pointer.
+                    unsafe { cb(u.0, i) }
+                })));
+            }
+            None => c.canvas.on_frame(None),
+        }
+    })
+}
+
+/// Stops drawing to the platform target and waits until it is released.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
+    guard((), || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        c.canvas.detach();
+        #[cfg(target_os = "android")]
+        if let Ok(mut w) = c.window.lock() {
+            *w = None;
+        }
+    })
+}
+
+/// Keeps every exported function in a static link (iOS). Returns a count.
+#[unsafe(no_mangle)]
+pub extern "C" fn mpaint_symbols() -> usize {
+    let list: [*const c_void; 22] = [
+        mpaint_last_error as *const c_void,
+        mpaint_api_version as *const c_void,
+        mpaint_engine_new as *const c_void,
+        mpaint_engine_free as *const c_void,
+        mpaint_engine_adapter_name as *const c_void,
+        mpaint_canvas_new as *const c_void,
+        mpaint_canvas_free as *const c_void,
+        mpaint_canvas_set_brush_preset as *const c_void,
+        mpaint_canvas_set_brush as *const c_void,
+        mpaint_canvas_set_color as *const c_void,
+        mpaint_canvas_begin_stroke as *const c_void,
+        mpaint_canvas_push_samples as *const c_void,
+        mpaint_canvas_end_stroke as *const c_void,
+        mpaint_canvas_cancel_stroke as *const c_void,
+        mpaint_canvas_clear_layer as *const c_void,
+        mpaint_canvas_set_view as *const c_void,
+        mpaint_canvas_resize_target as *const c_void,
+        mpaint_canvas_set_desk_color as *const c_void,
+        mpaint_canvas_redraw as *const c_void,
+        mpaint_canvas_stats as *const c_void,
+        mpaint_canvas_snapshot_rgba as *const c_void,
+        mpaint_canvas_set_frame_callback as *const c_void,
+    ];
+    list.iter().filter(|p| !p.is_null()).count()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_pointers_are_harmless() {
+        unsafe {
+            mpaint_canvas_push_samples(std::ptr::null(), std::ptr::null(), 10);
+            mpaint_canvas_end_stroke(std::ptr::null());
+            mpaint_canvas_free(std::ptr::null_mut());
+            mpaint_engine_free(std::ptr::null_mut());
+            assert!(!mpaint_canvas_stats(std::ptr::null(), std::ptr::null_mut()));
+            assert!(mpaint_canvas_new(std::ptr::null(), 10, 10, 0).is_null());
+            assert_eq!(
+                mpaint_last_error(std::ptr::null_mut(), 0),
+                "no engine".len()
+            );
+        }
+    }
+
+    #[test]
+    fn round_trip_through_c_api() {
+        let engine = mpaint_engine_new();
+        if engine.is_null() {
+            assert!(std::env::var_os("MPAINT_REQUIRE_GPU").is_none());
+            return;
+        }
+        unsafe {
+            let canvas = mpaint_canvas_new(engine, 128, 64, 0xFFFF_FFFF);
+            assert!(!canvas.is_null());
+            assert!(mpaint_canvas_set_brush_preset(canvas, 1));
+            assert!(!mpaint_canvas_set_brush_preset(canvas, 99));
+            mpaint_canvas_set_color(canvas, 0xFF00_0000);
+            mpaint_canvas_begin_stroke(canvas, 0);
+            let mut v = Vec::new();
+            for i in 0..30 {
+                v.extend_from_slice(&[
+                    10.0 + i as f32 * 3.0,
+                    32.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    i as f32 * 4.0,
+                    0.0,
+                ]);
+            }
+            mpaint_canvas_push_samples(canvas, v.as_ptr(), v.len());
+            mpaint_canvas_end_stroke(canvas);
+            let mut px = vec![0u8; 128 * 64 * 4];
+            assert!(mpaint_canvas_snapshot_rgba(
+                canvas,
+                px.as_mut_ptr(),
+                px.len()
+            ));
+            assert!(px[(32 * 128 + 50) * 4] < 40);
+            let mut name = [0 as c_char; 64];
+            assert!(mpaint_engine_adapter_name(engine, name.as_mut_ptr(), name.len()) > 0);
+            mpaint_canvas_free(canvas);
+            mpaint_engine_free(engine);
+        }
+        assert_eq!(mpaint_symbols(), 22);
+    }
+}

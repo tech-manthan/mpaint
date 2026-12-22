@@ -62,7 +62,11 @@ pub(crate) struct Pipelines {
     pub sampler: wgpu::Sampler,
 }
 
-fn uniform_entry(binding: u32, dynamic: bool, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+fn uniform_entry(
+    binding: u32,
+    dynamic: bool,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -128,7 +132,10 @@ impl Pipelines {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
@@ -137,7 +144,10 @@ impl Pipelines {
 
         let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint merge"),
-            entries: &[array_texture_entry(0, false), uniform_entry(1, true, wgpu::ShaderStages::FRAGMENT)],
+            entries: &[
+                array_texture_entry(0, false),
+                uniform_entry(1, true, wgpu::ShaderStages::FRAGMENT),
+            ],
         });
         let merge_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mpaint merge"),
@@ -215,7 +225,11 @@ impl Pipelines {
     }
 
     /// The display pipeline for a target format, made on first use.
-    pub fn display(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
+    pub fn display(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> &wgpu::RenderPipeline {
         let module = &self.module;
         let layout = &self.display_layout;
         self.display.entry(format).or_insert_with(|| {

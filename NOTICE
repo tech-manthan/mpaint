@@ -1,0 +1,21 @@
+MPaint
+Copyright (c) 2026 Manthan Sharma and the MPaint contributors
+Licensed under MIT OR Apache-2.0, at your option.
+
+MPaint is a separate project from MyPaint and is not affiliated with it.
+
+Credits
+-------
+
+ProCraft (https://github.com/bearcraft-studios/procraft), MIT OR Apache-2.0.
+  MPaint follows design lessons from ProCraft's GPU renderer: shaders with a
+  single exit (Samsung Xclipse drivers), clearing every new texture before use
+  (Intel DirectX 12 drivers), never reading the render target while drawing
+  (Android), one instanced quad per dab, and a half-float stroke buffer. No
+  ProCraft source code is included at this time. Where code or maths is taken
+  from ProCraft in future, the file says so and this notice keeps ProCraft's
+  copyright line.
+
+Hokusai (https://github.com/reearth/hokusai), MIT OR Apache-2.0, and
+libmypaint (https://github.com/mypaint/libmypaint), ISC.
+  Planned for MyPaint brush support (mpaint-mypaint). Not yet included.

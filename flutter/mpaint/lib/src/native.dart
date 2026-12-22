@@ -1,0 +1,148 @@
+// Hand-written bindings to the C API in mpaint-ffi (include/mpaint.h).
+// ignore_for_file: non_constant_identifier_names
+
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:ffi/ffi.dart';
+
+final class MpStats extends Struct {
+  @Uint64()
+  external int frames;
+  @Uint64()
+  external int dabs;
+  @Uint64()
+  external int gpuBytes;
+  @Float()
+  external double inputToFrameMs;
+  @Float()
+  external double inputToFrameMaxMs;
+  @Float()
+  external double frameMs;
+  @Uint32()
+  external int layerTiles;
+}
+
+DynamicLibrary _open() {
+  final override = Platform.environment['MPAINT_FFI_LIB'];
+  if (override != null) return DynamicLibrary.open(override);
+  if (Platform.isAndroid || Platform.isLinux) return DynamicLibrary.open('libmpaint_ffi.so');
+  if (Platform.isIOS || Platform.isMacOS) {
+    try {
+      return DynamicLibrary.open('mpaint_ffi.framework/mpaint_ffi');
+    } on ArgumentError {
+      // Already loaded by the app: look the symbols up in the process.
+      return DynamicLibrary.process();
+    }
+  }
+  if (Platform.isWindows) return DynamicLibrary.open('mpaint_ffi.dll');
+  throw UnsupportedError('MPaint does not run on ${Platform.operatingSystem} yet');
+}
+
+/// The engine's C functions.
+class Native {
+  Native._(DynamicLibrary lib)
+    : apiVersion = lib.lookupFunction<Uint32 Function(), int Function()>('mpaint_api_version'),
+      lastError = lib.lookupFunction<Size Function(Pointer<Utf8>, Size), int Function(Pointer<Utf8>, int)>(
+        'mpaint_last_error',
+      ),
+      engineNew = lib.lookupFunction<Pointer<Void> Function(), Pointer<Void> Function()>('mpaint_engine_new'),
+      engineFree = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_engine_free'),
+      engineAdapterName = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Pointer<Utf8>, Size),
+            int Function(Pointer<Void>, Pointer<Utf8>, int)
+          >('mpaint_engine_adapter_name'),
+      canvasNew = lib
+          .lookupFunction<
+            Pointer<Void> Function(Pointer<Void>, Uint32, Uint32, Uint32),
+            Pointer<Void> Function(Pointer<Void>, int, int, int)
+          >('mpaint_canvas_new'),
+      canvasFree = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_free'),
+      setBrushPreset = lib.lookupFunction<Bool Function(Pointer<Void>, Uint32), bool Function(Pointer<Void>, int)>(
+        'mpaint_canvas_set_brush_preset',
+      ),
+      setBrush = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float),
+            void Function(Pointer<Void>, double, double, double, double, double, double, double, double, double, double)
+          >('mpaint_canvas_set_brush'),
+      setColor = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_set_color',
+      ),
+      beginStroke = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_begin_stroke',
+      ),
+      pushSamples = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Pointer<Float>, Size),
+            void Function(Pointer<Void>, Pointer<Float>, int)
+          >('mpaint_canvas_push_samples', isLeaf: true),
+      endStroke = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+        'mpaint_canvas_end_stroke',
+      ),
+      cancelStroke = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+        'mpaint_canvas_cancel_stroke',
+      ),
+      clearLayer = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_clear_layer',
+      ),
+      setView = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float),
+            void Function(Pointer<Void>, double, double, double, double, double, double)
+          >('mpaint_canvas_set_view'),
+      setDeskColor = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_set_desk_color',
+      ),
+      redraw = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_redraw'),
+      stats = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Pointer<MpStats>),
+            bool Function(Pointer<Void>, Pointer<MpStats>)
+          >('mpaint_canvas_stats'),
+      snapshot = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Pointer<Uint8>, Size),
+            bool Function(Pointer<Void>, Pointer<Uint8>, int)
+          >('mpaint_canvas_snapshot_rgba'),
+      detach = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_detach');
+
+  static Native? _instance;
+  static Native get instance => _instance ??= Native._(_open());
+
+  final int Function() apiVersion;
+  final int Function(Pointer<Utf8>, int) lastError;
+  final Pointer<Void> Function() engineNew;
+  final void Function(Pointer<Void>) engineFree;
+  final int Function(Pointer<Void>, Pointer<Utf8>, int) engineAdapterName;
+  final Pointer<Void> Function(Pointer<Void>, int, int, int) canvasNew;
+  final void Function(Pointer<Void>) canvasFree;
+  final bool Function(Pointer<Void>, int) setBrushPreset;
+  final void Function(Pointer<Void>, double, double, double, double, double, double, double, double, double, double)
+  setBrush;
+  final void Function(Pointer<Void>, int) setColor;
+  final void Function(Pointer<Void>, int) beginStroke;
+  final void Function(Pointer<Void>, Pointer<Float>, int) pushSamples;
+  final void Function(Pointer<Void>) endStroke;
+  final void Function(Pointer<Void>) cancelStroke;
+  final void Function(Pointer<Void>, int) clearLayer;
+  final void Function(Pointer<Void>, double, double, double, double, double, double) setView;
+  final void Function(Pointer<Void>, int) setDeskColor;
+  final void Function(Pointer<Void>) redraw;
+  final bool Function(Pointer<Void>, Pointer<MpStats>) stats;
+  final bool Function(Pointer<Void>, Pointer<Uint8>, int) snapshot;
+  final void Function(Pointer<Void>) detach;
+
+  String readString(int Function(Pointer<Utf8>, int) f) {
+    final buf = calloc<Uint8>(512);
+    try {
+      f(buf.cast(), 512);
+      return buf.cast<Utf8>().toDartString();
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  String get error => readString(lastError);
+}

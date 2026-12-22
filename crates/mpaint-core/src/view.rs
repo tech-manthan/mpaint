@@ -21,12 +21,26 @@ impl Default for ViewTransform {
 }
 
 impl ViewTransform {
-    pub const IDENTITY: ViewTransform = ViewTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 };
+    pub const IDENTITY: ViewTransform = ViewTransform {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
 
     /// Scale, then rotate (radians, clockwise on screen), then move.
     pub fn new(scale: f32, rotation: f32, tx: f32, ty: f32) -> Self {
         let (s, c) = rotation.sin_cos();
-        ViewTransform { a: scale * c, b: scale * s, c: -scale * s, d: scale * c, tx, ty }
+        ViewTransform {
+            a: scale * c,
+            b: scale * s,
+            c: -scale * s,
+            d: scale * c,
+            tx,
+            ty,
+        }
     }
 
     /// Fits a canvas inside a view with a margin, centred, not rotated.
@@ -40,7 +54,10 @@ impl ViewTransform {
     }
 
     pub fn apply(&self, p: Point) -> Point {
-        Point::new(self.a * p.x + self.c * p.y + self.tx, self.b * p.x + self.d * p.y + self.ty)
+        Point::new(
+            self.a * p.x + self.c * p.y + self.tx,
+            self.b * p.x + self.d * p.y + self.ty,
+        )
     }
 
     pub fn determinant(&self) -> f32 {
@@ -58,11 +75,21 @@ impl ViewTransform {
         let b = -self.b * inv;
         let c = -self.c * inv;
         let d = self.a * inv;
-        Some(ViewTransform { a, b, c, d, tx: -(a * self.tx + c * self.ty), ty: -(b * self.tx + d * self.ty) })
+        Some(ViewTransform {
+            a,
+            b,
+            c,
+            d,
+            tx: -(a * self.tx + c * self.ty),
+            ty: -(b * self.tx + d * self.ty),
+        })
     }
 
     pub fn is_valid(&self) -> bool {
-        [self.a, self.b, self.c, self.d, self.tx, self.ty].iter().all(|v| v.is_finite()) && self.inverse().is_some()
+        [self.a, self.b, self.c, self.d, self.tx, self.ty]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.inverse().is_some()
     }
 
     /// Uniform scale factor (length of a canvas pixel on screen).

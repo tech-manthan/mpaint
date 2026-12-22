@@ -31,7 +31,14 @@ pub(crate) struct TilePool {
 
 impl TilePool {
     pub fn new(label: &'static str, format: wgpu::TextureFormat, max_tiles: u32) -> Self {
-        Self { label, format, pages: Vec::new(), free: Vec::new(), max_pages: max_tiles.div_ceil(PAGE_LAYERS).max(1), used: 0 }
+        Self {
+            label,
+            format,
+            pages: Vec::new(),
+            free: Vec::new(),
+            max_pages: max_tiles.div_ceil(PAGE_LAYERS).max(1),
+            used: 0,
+        }
     }
 
     pub fn page(&self, index: u32) -> Option<&Page> {
@@ -60,7 +67,11 @@ impl TilePool {
         let index = self.pages.len() as u32;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(self.label),
-            size: wgpu::Extent3d { width: TILE_SIZE, height: TILE_SIZE, depth_or_array_layers: PAGE_LAYERS },
+            size: wgpu::Extent3d {
+                width: TILE_SIZE,
+                height: TILE_SIZE,
+                depth_or_array_layers: PAGE_LAYERS,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -89,15 +100,27 @@ impl TilePool {
                 })
             })
             .collect();
-        self.pages.push(Page { _texture: texture, array_view, layer_views });
+        self.pages.push(Page {
+            _texture: texture,
+            array_view,
+            layer_views,
+        });
         // Hand out low layers first.
-        self.free.extend((0..PAGE_LAYERS).rev().map(|layer| Slot { page: index, layer }));
+        self.free.extend(
+            (0..PAGE_LAYERS)
+                .rev()
+                .map(|layer| Slot { page: index, layer }),
+        );
         true
     }
 
     /// Takes a free slot and records a clear for it in `encoder`, so a new
     /// tile never shows old memory (a known Intel DirectX 12 driver issue).
-    pub fn alloc(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Option<Slot> {
+    pub fn alloc(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<Slot> {
         if self.free.is_empty() && !self.add_page(device) {
             return None;
         }
@@ -109,7 +132,10 @@ impl TilePool {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 ..Default::default()
             });
@@ -124,6 +150,8 @@ impl TilePool {
     }
 
     pub fn view(&self, slot: Slot) -> Option<&wgpu::TextureView> {
-        self.pages.get(slot.page as usize).and_then(|p| p.layer_views.get(slot.layer as usize))
+        self.pages
+            .get(slot.page as usize)
+            .and_then(|p| p.layer_views.get(slot.layer as usize))
     }
 }

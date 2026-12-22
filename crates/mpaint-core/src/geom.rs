@@ -18,7 +18,10 @@ impl Point {
     }
 
     pub fn lerp(self, other: Point, t: f32) -> Point {
-        Point::new(self.x + (other.x - self.x) * t, self.y + (other.y - self.y) * t)
+        Point::new(
+            self.x + (other.x - self.x) * t,
+            self.y + (other.y - self.y) * t,
+        )
     }
 }
 
@@ -31,11 +34,19 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
-        Self { min: Point::new(x0, y0), max: Point::new(x1, y1) }
+        Self {
+            min: Point::new(x0, y0),
+            max: Point::new(x1, y1),
+        }
     }
 
     /// The empty rectangle, which grows to fit whatever is added to it.
-    pub const EMPTY: Rect = Rect::new(f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    pub const EMPTY: Rect = Rect::new(
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
 
     pub fn is_empty(&self) -> bool {
         self.max.x <= self.min.x || self.max.y <= self.min.y

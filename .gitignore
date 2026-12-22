@@ -10,4 +10,4 @@ build/
 .idea/
 # Native libraries built by tool/build_*.sh
 flutter/mpaint/android/src/main/jniLibs/
-flutter/mpaint/ios/Frameworks/
+flutter/mpaint/ios/mpaint/Frameworks/

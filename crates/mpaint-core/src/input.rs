@@ -48,7 +48,15 @@ pub const SAMPLE_STRIDE: usize = 7;
 
 impl PenSample {
     pub fn new(x: f32, y: f32, pressure: f32) -> Self {
-        Self { x, y, pressure, tilt_x: 0.0, tilt_y: 0.0, time_ms: 0.0, kind: PointerKind::Pen }
+        Self {
+            x,
+            y,
+            pressure,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            time_ms: 0.0,
+            kind: PointerKind::Pen,
+        }
     }
 
     pub fn at_time(mut self, time_ms: f64) -> Self {
@@ -109,7 +117,9 @@ mod tests {
 
     #[test]
     fn flat_layout_round_trip() {
-        let v = [1.0, 2.0, 0.3, 0.1, 0.2, 16.0, 0.0, 5.0, 6.0, 0.9, 0.0, 0.0, 32.0, 1.0, 9.0];
+        let v = [
+            1.0, 2.0, 0.3, 0.1, 0.2, 16.0, 0.0, 5.0, 6.0, 0.9, 0.0, 0.0, 32.0, 1.0, 9.0,
+        ];
         let s = PenSample::from_flat(&v);
         assert_eq!(s.len(), 2, "trailing partial sample is dropped");
         assert_eq!(s[0].x, 1.0);

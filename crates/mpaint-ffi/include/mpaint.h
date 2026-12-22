@@ -1,0 +1,89 @@
+/*
+ * MPaint C API, version 1. MIT OR Apache-2.0.
+ *
+ * Every function is safe to call with NULL handles and bad values: it then
+ * does nothing and returns 0 or false. Calls on a canvas return at once; the
+ * engine paints on the canvas's own thread. Colours are 0xAARRGGBB.
+ *
+ * MPaint is a separate project from MyPaint.
+ */
+#ifndef MPAINT_H
+#define MPAINT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MpEngine MpEngine;
+typedef struct MpCanvas MpCanvas;
+
+typedef struct MpStats {
+  uint64_t frames;
+  uint64_t dabs;
+  uint64_t gpu_bytes;
+  float input_to_frame_ms;
+  float input_to_frame_max_ms;
+  float frame_ms;
+  uint32_t layer_tiles;
+} MpStats;
+
+/* Floats per sample: x, y, pressure, tilt_x, tilt_y, time_ms, kind
+ * (0 pen, 1 finger, 2 mouse, 3 eraser). x and y are canvas pixels. */
+#define MPAINT_SAMPLE_STRIDE 7
+
+enum { MPAINT_BRUSH_PENCIL = 0, MPAINT_BRUSH_INK = 1, MPAINT_BRUSH_AIRBRUSH = 2 };
+
+uint32_t mpaint_api_version(void);
+size_t mpaint_last_error(char *buf, size_t len);
+
+MpEngine *mpaint_engine_new(void);
+void mpaint_engine_free(MpEngine *engine);
+size_t mpaint_engine_adapter_name(const MpEngine *engine, char *buf, size_t len);
+
+MpCanvas *mpaint_canvas_new(const MpEngine *engine, uint32_t width, uint32_t height, uint32_t background);
+void mpaint_canvas_free(MpCanvas *canvas);
+
+bool mpaint_canvas_set_brush_preset(const MpCanvas *canvas, uint32_t preset);
+void mpaint_canvas_set_brush(const MpCanvas *canvas, float radius, float hardness, float flow, float opacity,
+                             float spacing, float size_min, float size_gamma, float flow_min, float flow_gamma,
+                             float smoothing);
+void mpaint_canvas_set_color(const MpCanvas *canvas, uint32_t argb);
+
+void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint32_t layer);
+void mpaint_canvas_push_samples(const MpCanvas *canvas, const float *values, size_t count);
+void mpaint_canvas_end_stroke(const MpCanvas *canvas);
+void mpaint_canvas_cancel_stroke(const MpCanvas *canvas);
+void mpaint_canvas_clear_layer(const MpCanvas *canvas, uint32_t layer);
+
+/* vx = a*x + c*y + tx, vy = b*x + d*y + ty, in target pixels. */
+void mpaint_canvas_set_view(const MpCanvas *canvas, float a, float b, float c, float d, float tx, float ty);
+void mpaint_canvas_resize_target(const MpCanvas *canvas, uint32_t width, uint32_t height);
+void mpaint_canvas_set_desk_color(const MpCanvas *canvas, uint32_t argb);
+void mpaint_canvas_redraw(const MpCanvas *canvas);
+
+bool mpaint_canvas_stats(const MpCanvas *canvas, MpStats *out);
+/* Straight RGBA8, width*height*4 bytes. Blocks until queued work is done. */
+bool mpaint_canvas_snapshot_rgba(const MpCanvas *canvas, uint8_t *out, size_t len);
+
+typedef void (*MpFrameCallback)(void *user, uint32_t index);
+/* Called on the render thread after each finished frame. */
+void mpaint_canvas_set_frame_callback(const MpCanvas *canvas, MpFrameCallback callback, void *user);
+/* Stops drawing to the platform target; returns once it is released. */
+void mpaint_canvas_detach(const MpCanvas *canvas);
+
+#if defined(__APPLE__)
+/* Draws into a ring of BGRA IOSurfaces (IOSurfaceRef), in turn. */
+bool mpaint_canvas_attach_iosurfaces(const MpCanvas *canvas, void *const *surfaces, uint32_t count, uint32_t width,
+                                     uint32_t height);
+#endif
+
+size_t mpaint_symbols(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* MPAINT_H */

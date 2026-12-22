@@ -12,7 +12,15 @@
 //! The dab coverage maths is shared with `mpaint-cpu` through `mpaint-core`,
 //! and tests check that both renderers paint the same pixels.
 
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
 
 mod canvas;
 mod context;

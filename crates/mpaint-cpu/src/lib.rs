@@ -6,7 +6,15 @@
 //! GPU, tests and servers.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
 
 use std::collections::HashMap;
 
@@ -43,7 +51,10 @@ impl StrokeBuffer {
         for dab in dabs {
             let b = dab.bounds();
             for tc in TileCoord::covering(&b) {
-                let tile = self.tiles.entry(tc).or_insert_with(|| vec![[0.0; 4]; TILE_PIXELS]);
+                let tile = self
+                    .tiles
+                    .entry(tc)
+                    .or_insert_with(|| vec![[0.0; 4]; TILE_PIXELS]);
                 stamp_into(tile, tc, dab);
             }
         }
@@ -54,7 +65,11 @@ impl StrokeBuffer {
         let s = i64::from(TILE_SIZE);
         let tc = TileCoord::new(x.div_euclid(s) as i32, y.div_euclid(s) as i32);
         let i = (y.rem_euclid(s) * s + x.rem_euclid(s)) as usize;
-        self.tiles.get(&tc).and_then(|t| t.get(i)).copied().unwrap_or([0.0; 4])
+        self.tiles
+            .get(&tc)
+            .and_then(|t| t.get(i))
+            .copied()
+            .unwrap_or([0.0; 4])
     }
 }
 
@@ -100,7 +115,11 @@ pub struct Layer {
 
 impl Layer {
     pub fn new() -> Self {
-        Self { tiles: HashMap::new(), opacity: 1.0, visible: true }
+        Self {
+            tiles: HashMap::new(),
+            opacity: 1.0,
+            visible: true,
+        }
     }
 
     pub fn tile_count(&self) -> usize {
@@ -111,7 +130,11 @@ impl Layer {
         let s = i64::from(TILE_SIZE);
         let tc = TileCoord::new(x.div_euclid(s) as i32, y.div_euclid(s) as i32);
         let i = (y.rem_euclid(s) * s + x.rem_euclid(s)) as usize;
-        self.tiles.get(&tc).and_then(|t| t.get(i)).copied().unwrap_or([0; 4])
+        self.tiles
+            .get(&tc)
+            .and_then(|t| t.get(i))
+            .copied()
+            .unwrap_or([0; 4])
     }
 
     pub fn clear(&mut self) {
@@ -123,7 +146,10 @@ impl Layer {
     pub fn merge_stroke(&mut self, stroke: &StrokeBuffer, opacity: f32) {
         let op = opacity.clamp(0.0, 1.0);
         for (tc, st) in stroke.tiles() {
-            let tile = self.tiles.entry(*tc).or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
+            let tile = self
+                .tiles
+                .entry(*tc)
+                .or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
             for (dst, src) in tile.iter_mut().zip(st.iter()) {
                 let sa = src[3] * op;
                 if sa <= 0.0 {
@@ -192,7 +218,13 @@ mod tests {
     use mpaint_core::{Brush, PenSample, StrokeBuilder, StrokeOptions};
 
     fn dab(x: f32, y: f32, r: f32) -> Dab {
-        Dab { x, y, radius: r, hardness: 1.0, color: [0.0, 0.0, 0.0, 1.0] }
+        Dab {
+            x,
+            y,
+            radius: r,
+            hardness: 1.0,
+            color: [0.0, 0.0, 0.0, 1.0],
+        }
     }
 
     #[test]
@@ -217,7 +249,10 @@ mod tests {
     #[test]
     fn over_accumulates_to_limit() {
         let mut s = StrokeBuffer::new();
-        let d = Dab { color: [0.0, 0.0, 0.0, 0.1], ..dab(10.0, 10.0, 5.0) };
+        let d = Dab {
+            color: [0.0, 0.0, 0.0, 0.1],
+            ..dab(10.0, 10.0, 5.0)
+        };
         s.stamp(&vec![d; 100]);
         let a = s.pixel(10, 10)[3];
         assert!(a > 0.99 && a <= 1.0);
@@ -226,7 +261,10 @@ mod tests {
     #[test]
     fn merge_and_composite() {
         let mut stroke = StrokeBuffer::new();
-        stroke.stamp(&[Dab { color: [1.0, 0.0, 0.0, 1.0], ..dab(5.0, 5.0, 3.0) }]);
+        stroke.stamp(&[Dab {
+            color: [1.0, 0.0, 0.0, 1.0],
+            ..dab(5.0, 5.0, 3.0)
+        }]);
         let mut layer = Layer::new();
         layer.merge_stroke(&stroke, 0.5);
         assert_eq!(layer.pixel(5, 5), [128, 0, 0, 128]);
@@ -239,7 +277,9 @@ mod tests {
     fn live_stroke_matches_merged_result() {
         let brush = Brush::default();
         let mut b = StrokeBuilder::new(brush, StrokeOptions::default());
-        let samples: Vec<_> = (0..30).map(|i| PenSample::new(10.0 + i as f32 * 3.0, 40.0, 0.8)).collect();
+        let samples: Vec<_> = (0..30)
+            .map(|i| PenSample::new(10.0 + i as f32 * 3.0, 40.0, 0.8))
+            .collect();
         let mut dabs = b.push(&samples);
         dabs.extend(b.finish());
         let mut stroke = StrokeBuffer::new();
@@ -248,7 +288,12 @@ mod tests {
         let live = composite(128, 64, Color::WHITE, &[&layer], Some((0, &stroke, 1.0)));
         layer.merge_stroke(&stroke, 1.0);
         let merged = composite(128, 64, Color::WHITE, &[&layer], None);
-        let max_diff = live.iter().zip(&merged).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        let max_diff = live
+            .iter()
+            .zip(&merged)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
         assert!(max_diff <= 1, "live and merged differ by {max_diff}");
     }
 }

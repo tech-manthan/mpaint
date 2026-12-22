@@ -1,0 +1,11 @@
+/// MPaint for Flutter: a GPU painting engine with pressure brushes and tiled
+/// layers. The Rust engine draws straight into a Flutter texture.
+///
+/// MPaint is a separate project from MyPaint.
+library;
+
+export 'src/brush.dart';
+export 'src/canvas_view.dart';
+export 'src/engine.dart';
+export 'src/samples.dart';
+export 'src/view_transform.dart';
