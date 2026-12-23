@@ -166,6 +166,10 @@ API; every change is listed here.
   MPaint Studio was built and drawn in on Linux under Xvfb with the
   software Vulkan driver; a Linux job in Mobile builds runs when the Linux
   code changes.
+- Docs: the README now covers every feature and platform, `docs/GUIDE.md`
+  walks through each part of the API in Rust and Flutter, and
+  `examples/tour.rs` in the `mpaint` crate paints, uses layers, symmetry and
+  guides, and saves in every format.
 - Sixteen more brush presets, 40 in all: mechanical pencil, graphite
   stick, coloured pencil, sketch liner, dip pen, ballpoint, felt tip, wash,
   dry brush, acrylic, palette knife, fine airbrush, Conté crayon, sponge,

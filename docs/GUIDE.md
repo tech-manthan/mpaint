@@ -1,0 +1,168 @@
+# MPaint guide
+
+Every feature of the engine, with the Rust call and the Flutter call. The
+Rust API is in the `mpaint` crate; the Flutter API is in `package:mpaint`.
+The C API (`crates/mpaint-ffi/include/mpaint.h`) mirrors the Rust one and
+has a comment on each function.
+
+## Engine and canvas
+
+One `Engine` owns the GPU. Each `Canvas` has its own render thread, so calls
+return at once and painting never blocks your UI.
+
+| | Rust | Flutter |
+|---|---|---|
+| Start | `Engine::new(EngineConfig::default())` | `MPaintEngine.init()` |
+| New canvas | `engine.new_canvas(CanvasSpec::new(w, h).background(c))` | `engine.newCanvas(width:, height:, background:)` |
+| Open a file | `engine.open(path)` | `await engine.openCanvas(path)` |
+| Show it | `canvas.attach(Target::…)` | `MPaintCanvasView(canvas: canvas)` |
+| Read pixels | `canvas.snapshot()` (RGBA8) | `canvas.snapshot()` |
+| Stats | `canvas.stats()` | `canvas.stats` (frame time, tiles, memory, undo steps) |
+
+`EngineConfig` picks the GPU backend. On phones with no Vulkan, MPaint falls
+back to OpenGL ES 3.0. `canvas.set_memory_budget(bytes)` caps memory for
+tiles and undo; old undo steps are dropped first.
+
+## Strokes
+
+A stroke is `begin_stroke(layer)`, any number of `push_samples`, then
+`end_stroke` (or `cancel_stroke` to throw it away). A `PenSample` holds the
+position in canvas pixels, pressure from 0 to 1, tilt, and time.
+
+- `begin_erase(layer)` and `begin_smudge(layer)` start eraser and smudge
+  strokes with the same brush tip. In Flutter: `beginStroke(erase: true)` or
+  `beginStroke(smudge: true)`.
+- Smoothing comes from the brush. `set_prediction(ms)` draws a short guess of
+  where the pen is going, so the line keeps up with a fast pen; the guess is
+  replaced by the real points.
+- `MPaintCanvasView` turns touches, a stylus and a mouse into samples. One
+  pointer paints; two fingers move, zoom and turn. Once a stylus is seen,
+  fingers stop painting (palm rejection).
+
+## Brushes
+
+`Brush::preset(BrushPreset::Pencil)` gives one of 40 presets, grouped by
+`BrushCategory` (sketching, inking, painting, airbrush, texture). In Flutter,
+`canvas.setBrushPreset(BrushPreset.pencil)` or `canvas.setBrush(settings)`.
+
+Every field can be changed:
+
+| Field | What it does |
+|---|---|
+| `radius`, `hardness`, `flow`, `opacity`, `spacing` | Size, edge softness, paint per dab, stroke opacity, dab spacing (fraction of size). |
+| `size_pressure`, `flow_pressure` | Pressure curves: the minimum at no pressure and a gamma. |
+| `smoothing` | How much the line is steadied. |
+| `angle`, `roundness`, `tilt_shape`, `follow_direction` | Tip shape; tilt flattens it; it can turn with the stroke. |
+| `grain`, `grain_scale` | Paper texture showing through. |
+| `scatter`, `count` | Dabs thrown around the line, and how many each step. |
+| `size_jitter`, `flow_jitter`, `angle_jitter`, `lightness_jitter` | Randomness per dab. |
+
+Presets are listed once in `tool/gen_presets.py`, which writes both the Rust
+and the Dart tables.
+
+## Colour, fill and picking
+
+- `canvas.set_color(Color::rgba(r, g, b, a))`; Flutter: `canvas.color = …`.
+- `canvas.fill(layer, x, y, tolerance, all_layers)` flood-fills from a point,
+  looking at one layer or the whole picture. It respects the selection and
+  alpha lock.
+- `canvas.pick_color(x, y)` returns the colour under a point.
+
+## Layers
+
+| | Rust | Flutter |
+|---|---|---|
+| List | `canvas.layers()` | `canvas.layers` |
+| Add, duplicate, remove | `add_layer(index)`, `duplicate_layer(id)`, `remove_layer(id)` | `addLayer()`, `duplicateLayer(id)`, `removeLayer(id)` |
+| Order | `move_layer(id, index)` | `moveLayer(id, index)` |
+| Opacity, blend, visible | `set_layer_props(id, props, record)` | `setLayerProps(…)` |
+| Clipping mask, alpha lock | `LayerProps { clipped, alpha_locked, .. }` | `setLayerFlags(id, clipped:, alphaLocked:)` |
+| Name | `set_layer_name(id, name)` | `renameLayer(id, name)` |
+| Clear | `clear_layer(id)` | `clearLayer(id)` |
+
+There are 27 blend modes, the same as Photoshop's. A clipped layer shows only
+where the nearest unclipped layer below it has paint. An alpha-locked layer
+keeps its see-through parts see-through.
+
+Layers are stored in 256 by 256 tiles. Empty tiles take no memory, so a big
+canvas with a few strokes is small.
+
+## Selection and moving
+
+- `select_lasso(points, SelectMode::Replace | Add | Subtract)`,
+  `select_all()`, `invert_selection()`, `deselect()`, `selection()`.
+- While something is selected, strokes, fill and clear stay inside it.
+- `begin_transform(layer)`, then `set_transform(view)` as the user drags,
+  then `end_transform(apply)`. It moves, turns, scales or flips the layer,
+  or just the selection when there is one.
+
+## Undo
+
+Every stroke, fill, layer change and transform can be undone:
+`canvas.undo()`, `canvas.redo()`. `set_history_limit(steps)` caps the number
+of steps; the memory budget also limits them.
+
+## Symmetry
+
+```rust
+canvas.set_symmetry(Symmetry::new(SymmetryKind::Radial(6), Point::new(1024.0, 1024.0)));
+```
+
+Kinds: `Vertical`, `Horizontal`, `Quadrant`, `Radial(n)` and
+`Kaleidoscope(n)` (radial with mirroring). In Flutter, `canvas.symmetry =
+MPaintSymmetry(…)`; `MPaintCanvasView` draws the axes.
+
+## QuickShape
+
+Hold the pen still at the end of a stroke and call `canvas.snap_shape()`:
+the stroke is redrawn as a straight line, an ellipse or a box, whichever is
+closest. `MPaintCanvasView` does this for you after a short hold.
+
+## Guides
+
+```rust
+canvas.set_guides(Guides { kind: GuideKind::TwoPoint { left, right }, assist: true });
+```
+
+Kinds: `Grid { size }`, `Isometric { size }`, `OnePoint { vp }`,
+`TwoPoint { left, right }`. With `assist`, after the pen has moved a short
+way the stroke follows the nearest guide direction. In Flutter,
+`canvas.guides = MPaintGuides(…)`; `MPaintCanvasView` draws the lines.
+
+## Files
+
+`canvas.save(path)` picks the format from the extension:
+
+| Extension | Keeps |
+|---|---|
+| `.mpaint` | Everything: layers, names, blend modes, clipping, alpha lock, background. |
+| `.ora` | OpenRaster: layers, names, blend modes. Opens in Krita and MyPaint. |
+| `.psd` | Photoshop: layers, names, blend modes, clipping, alpha lock. |
+| `.png`, `.jpg` | The flattened picture. `save_with(path, transparent)` leaves out the background in a PNG. |
+
+`engine.open` reads `.mpaint` and `.ora`. In Flutter, `await canvas.save`
+and `await engine.openCanvas` run on a background isolate.
+
+## Timelapse
+
+```rust
+let frames = canvas.start_timelapse("drawing.timelapse", 1080)?;
+// … draw …
+canvas.stop_timelapse()?;
+```
+
+The recorder writes a JPEG each time the picture changes, on its own thread,
+and skips a frame rather than slowing drawing down. Starting again in the
+same folder carries on from the last frame. In Flutter,
+`MPaintTimelapse.encodeVideo` turns the frames into an MP4 on Android, iOS
+and macOS.
+
+## Platforms
+
+| Platform | How the canvas reaches the screen |
+|---|---|
+| Android 8+ | A `Surface` from Flutter's `SurfaceProducer`; no copy. |
+| iOS 15+, macOS 11+ | An `IOSurface` shared with Flutter; no copy. |
+| Windows, Linux | Each frame is drawn into memory and Flutter copies it. |
+
+Build the native library with the script for your platform in `tool/`.
