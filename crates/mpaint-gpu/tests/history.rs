@@ -875,3 +875,40 @@ fn preview_shows_and_comes_off_without_a_trace() {
     assert_eq!(c.stamp_preview(ctx, guess), 0);
     c.cancel_stroke();
 }
+
+#[test]
+fn memory_budget_drops_old_undo_steps() {
+    let Some(ctx) = context() else { return };
+    let mut c = GpuCanvas::new(ctx, 1024, 1024, Color::WHITE).unwrap();
+    c.set_memory_budget(16 << 20);
+    // Each stroke covers the whole canvas, so each undo step keeps every tile.
+    let fill: Vec<Dab> = (0..16)
+        .flat_map(|ty| {
+            (0..16).map(move |tx| Dab {
+                x: tx as f32 * 64.0 + 32.0,
+                y: ty as f32 * 64.0 + 32.0,
+                radius: 60.0,
+                hardness: 0.8,
+                color: [0.0, 0.0, 0.0, 0.2],
+                angle: 0.0,
+                roundness: 1.0,
+                _pad: [0.0; 2],
+            })
+        })
+        .collect();
+    for _ in 0..10 {
+        paint(ctx, &mut c, &fill);
+    }
+    let steps = c.stats().undo_steps;
+    assert!((1..10).contains(&steps), "kept {steps} undo steps");
+    let (used, budget) = c.memory_used();
+    assert_eq!(budget, 16 << 20);
+    assert!(
+        used <= budget + (16 * 256 * 256 * 4),
+        "{used} over {budget}"
+    );
+    // Undo still works for what is kept, and the drawing is untouched.
+    let now = c.read_pixels(ctx).unwrap();
+    assert!(c.undo());
+    assert!(c.read_pixels(ctx).unwrap() != now, "undo changed nothing");
+}

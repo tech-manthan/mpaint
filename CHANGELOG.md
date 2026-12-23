@@ -83,6 +83,14 @@ API; every change is listed here.
   flattened picture, all PackBits-packed. Saving to a `.psd` name through
   `Canvas::save`, the C API or Flutter writes one; opening a PSD is not
   supported. Checked with the psd-tools reader.
+- Older GPUs: when the first choice of graphics API can't open a device,
+  the engine tries OpenGL ES alone. `WGPU_BACKEND` picks one for testing.
+  CI now also runs the GPU tests on software OpenGL ES 3.0.
+- Memory budget: `Canvas::set_memory_budget` (C API version 15:
+  `mpaint_canvas_set_memory_budget`, `mpaint_canvas_memory`; Flutter:
+  `memoryBudget`, `memory`) caps the bytes of layers and undo history; the
+  oldest undo steps go first, and `CanvasStats::memory_tight` says when
+  only a few are left.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

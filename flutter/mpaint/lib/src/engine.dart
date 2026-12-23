@@ -480,6 +480,28 @@ class MPaintCanvas {
     _n.setPrediction(handle, ms);
   }
 
+  /// Caps the memory, in bytes, that layers and undo history may take (at
+  /// least 16 MiB). Past it, the oldest undo steps are dropped first.
+  set memoryBudget(int bytes) {
+    _check();
+    _n.setMemoryBudget(handle, bytes);
+  }
+
+  /// Bytes held by layers, undo history and the stroke in progress, the
+  /// budget (null when none), and whether nine tenths of it or more is used.
+  ({int used, int? budget, bool tight}) get memory {
+    _check();
+    final p = calloc<Uint64>(2);
+    try {
+      final tight = _n.memory(handle, p, p + 1);
+      final budget = p[1];
+      // UINT64_MAX reads as -1 in Dart's signed 64-bit int.
+      return (used: p[0], budget: budget == -1 ? null : budget, tight: tight);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
   /// Adds a copy of [layer] (pixels, opacity, blend, visibility and name
   /// plus " copy") just above it and returns the copy's id. Undoable.
   int duplicateLayer(int layer) {

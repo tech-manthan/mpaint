@@ -81,6 +81,20 @@ pub struct CanvasStats {
     /// Time the last frame waited for the display to free a buffer. Part of
     /// input-to-frame; on a 60 Hz screen it can reach about 16 ms.
     pub wait_ms: f32,
+    /// Bytes held by layers, undo history and the stroke in progress.
+    pub memory_bytes: u64,
+    /// The cap set with [`Canvas::set_memory_budget`]; `u64::MAX` when none.
+    pub memory_budget: u64,
+}
+
+impl CanvasStats {
+    /// True when the drawing uses nine tenths of its memory budget or more,
+    /// so only the last few undo steps are kept.
+    pub fn memory_tight(&self) -> bool {
+        self.memory_budget > 0
+            && self.memory_budget != u64::MAX
+            && self.memory_bytes >= self.memory_budget / 10 * 9
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +128,7 @@ enum Command {
     ResizeTarget(u32, u32),
     SetDesk(Color),
     SetPrediction(f32),
+    SetMemoryBudget(u64),
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
@@ -365,6 +380,13 @@ impl Canvas {
     /// [`DEFAULT_PREDICTION_MS`].
     pub fn set_prediction(&self, ms: f32) {
         self.send(Command::SetPrediction(ms));
+    }
+
+    /// Caps the memory, in bytes, that layers and undo history may take
+    /// (at least 16 MiB). Past it, the oldest undo steps are dropped; see
+    /// [`CanvasStats::memory_tight`].
+    pub fn set_memory_budget(&self, bytes: u64) {
+        self.send(Command::SetMemoryBudget(bytes));
     }
 
     /// Adds samples, in canvas pixels, to the stroke in progress.
@@ -687,6 +709,7 @@ impl Worker {
             s.gpu_bytes = gs.gpu_bytes;
             s.undo_steps = gs.undo_steps;
             s.redo_steps = gs.redo_steps;
+            (s.memory_bytes, s.memory_budget) = self.gpu.memory_used();
             if changed {
                 s.layers_revision += 1;
             }
@@ -865,6 +888,7 @@ impl Worker {
                     self.dirty = true;
                 }
             }
+            Command::SetMemoryBudget(bytes) => self.gpu.set_memory_budget(bytes),
             Command::SetPrediction(ms) => {
                 self.predict_ms = if ms.is_finite() {
                     ms.clamp(0.0, 50.0)

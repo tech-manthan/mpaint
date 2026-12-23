@@ -313,6 +313,9 @@ pub struct GpuCanvas {
     redo: Vec<HistoryEntry>,
     history_steps: usize,
     history_tile_budget: usize,
+    /// Most bytes of layer and history tiles to keep; older undo steps go
+    /// first when it is passed.
+    memory_budget: u64,
     align: u64,
     dab_buf: GrowBuffer,
     tile_uniforms: GrowBuffer,
@@ -403,6 +406,7 @@ impl GpuCanvas {
             // Enough for a few full-canvas changes, and never under 512
             // tiles (128 MB of RGBA8).
             history_tile_budget: (grid as usize * 4).max(512),
+            memory_budget: u64::MAX,
             align,
             dab_buf: GrowBuffer::new(device, "mpaint dabs", wgpu::BufferUsages::VERTEX, 64 * 1024),
             tile_uniforms: GrowBuffer::new(
@@ -1569,12 +1573,37 @@ impl GpuCanvas {
             self.release_entry(e);
         }
         self.undo.push(entry);
+        self.trim_history();
+    }
+
+    fn trim_history(&mut self) {
         while self.undo.len() > self.history_steps
-            || (self.undo.len() > 1 && self.history_tile_count() > self.history_tile_budget)
+            || (self.undo.len() > 1
+                && (self.history_tile_count() > self.history_tile_budget
+                    || self.layer_pool.used_bytes() > self.memory_budget))
         {
             let old = self.undo.remove(0);
             self.release_entry(old);
         }
+    }
+
+    /// Caps the memory that layers and undo history may take. When the
+    /// drawing passes it, the oldest undo steps are dropped (the last one is
+    /// always kept); [`GpuCanvas::memory_used`] then shows whether the
+    /// drawing itself is near the cap, so an app can warn before painting
+    /// stops finding room.
+    pub fn set_memory_budget(&mut self, bytes: u64) {
+        self.memory_budget = bytes.max(16 << 20);
+        self.trim_history();
+    }
+
+    /// Bytes held by layers, undo history and the stroke in progress, and
+    /// the budget.
+    pub fn memory_used(&self) -> (u64, u64) {
+        (
+            self.layer_pool.used_bytes() + self.stroke_pool.used_bytes(),
+            self.memory_budget,
+        )
     }
 
     /// Sets how many steps undo keeps, at most.

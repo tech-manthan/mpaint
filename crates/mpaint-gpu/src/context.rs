@@ -12,9 +12,13 @@ pub struct GpuOptions {
 }
 
 impl Default for GpuOptions {
+    /// Vulkan, Metal or DirectX 12 where there is one, else OpenGL ES (older
+    /// Android phones). `WGPU_BACKEND` (for example `gl` or `vulkan`) picks
+    /// one, for testing.
     fn default() -> Self {
         Self {
-            backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+            backends: wgpu::Backends::from_env()
+                .unwrap_or(wgpu::Backends::PRIMARY | wgpu::Backends::GL),
             low_power: false,
             allow_software: true,
         }
@@ -31,11 +35,32 @@ pub struct GpuContext {
 
 impl GpuContext {
     /// Picks an adapter and opens a device. Blocks until the device is ready.
+    ///
+    /// When the first choice can't open a device (an old or broken Vulkan
+    /// driver, for example) and OpenGL ES is allowed, it tries OpenGL ES
+    /// alone before giving up.
     pub fn new(options: &GpuOptions) -> Result<Self, GpuError> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = options.backends;
-        let instance = wgpu::Instance::new(desc);
-        Self::with_instance(instance, options, None)
+        let open = |backends: wgpu::Backends| {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = backends;
+            Self::with_instance(wgpu::Instance::new(desc), options, None)
+        };
+        match open(options.backends) {
+            Ok(ctx) => Ok(ctx),
+            Err(first)
+                if options.backends.contains(wgpu::Backends::GL)
+                    && options.backends != wgpu::Backends::GL =>
+            {
+                log::warn!("mpaint-gpu: {first}; trying OpenGL ES");
+                open(wgpu::Backends::GL).map_err(|_| first)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Which graphics API is in use: Vulkan, Metal, Dx12 or Gl.
+    pub fn backend(&self) -> wgpu::Backend {
+        self.adapter.get_info().backend
     }
 
     /// Like [`GpuContext::new`], with an instance the caller already made and

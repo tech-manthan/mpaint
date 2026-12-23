@@ -54,6 +54,13 @@ impl TilePool {
     }
 
     /// Bytes of GPU memory the pool holds.
+    /// Bytes of the tiles in use.
+    pub fn used_bytes(&self) -> u64 {
+        let px = u64::from(TILE_SIZE) * u64::from(TILE_SIZE);
+        let bpp = u64::from(self.format.block_copy_size(None).unwrap_or(4));
+        u64::from(self.used) * px * bpp
+    }
+
     pub fn bytes(&self) -> u64 {
         let px = u64::from(TILE_SIZE) * u64::from(TILE_SIZE);
         let bpp = u64::from(self.format.block_copy_size(None).unwrap_or(4));

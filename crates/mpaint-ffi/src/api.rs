@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    14
+    15
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -585,6 +585,46 @@ pub unsafe extern "C" fn mpaint_canvas_set_prediction(canvas: *const MpCanvas, m
     })
 }
 
+/// Caps the memory, in bytes, that layers and undo history may take (at
+/// least 16 MiB). Past it, the oldest undo steps are dropped.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_memory_budget(canvas: *const MpCanvas, bytes: u64) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_memory_budget(bytes);
+        }
+    })
+}
+
+/// Writes the bytes the drawing holds and its budget (`UINT64_MAX` when
+/// none); either pointer may be null. Returns true when the drawing uses
+/// nine tenths of its budget or more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_memory(
+    canvas: *const MpCanvas,
+    used: *mut u64,
+    budget: *mut u64,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let s = c.canvas.stats();
+        // SAFETY: the caller gives writable u64s or null.
+        unsafe {
+            if let Some(u) = used.as_mut() {
+                *u = s.memory_bytes;
+            }
+            if let Some(b) = budget.as_mut() {
+                *b = s.memory_budget;
+            }
+        }
+        s.memory_tight()
+    })
+}
+
 /// Adds a copy of a layer (pixels, properties, name plus " copy") just
 /// above it and returns the copy's id, or 0. Undoable.
 #[unsafe(no_mangle)]
@@ -995,7 +1035,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 52] = [
+    let list: [*const c_void; 54] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1048,6 +1088,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_background as *const c_void,
         mpaint_canvas_set_background as *const c_void,
         mpaint_canvas_set_prediction as *const c_void,
+        mpaint_canvas_set_memory_budget as *const c_void,
+        mpaint_canvas_memory as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1117,6 +1159,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 52);
+        assert_eq!(mpaint_symbols(), 54);
     }
 }

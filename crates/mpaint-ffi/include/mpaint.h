@@ -123,6 +123,10 @@ uint32_t mpaint_canvas_background(const MpCanvas *canvas);
 void mpaint_canvas_set_background(const MpCanvas *canvas, uint32_t argb);
 /* How far ahead of the pen (ms) a painting stroke is guessed; 0 is off, at most 50. */
 void mpaint_canvas_set_prediction(const MpCanvas *canvas, float ms);
+/* Caps the bytes layers and undo history may take (at least 16 MiB); old undo steps go first. */
+void mpaint_canvas_set_memory_budget(const MpCanvas *canvas, uint64_t bytes);
+/* Bytes in use and the budget; true when nine tenths of it or more is used. */
+bool mpaint_canvas_memory(const MpCanvas *canvas, uint64_t *used, uint64_t *budget);
 /* Copies a layer (pixels, properties, name) just above it; returns the copy's id or 0. Undoable. */
 uint64_t mpaint_canvas_duplicate_layer(const MpCanvas *canvas, uint64_t layer);
 /* Clears what is selected on a layer, or all of it with no selection. Undoable. */

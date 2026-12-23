@@ -62,6 +62,12 @@ void main() {
     // Turning the pen guess off and on is accepted at any time.
     canvas.predictionMs = 0;
     canvas.predictionMs = 12;
+    // No budget until one is set; then it is reported back.
+    expect(canvas.memory.budget, isNull);
+    canvas.memoryBudget = 64 << 20;
+    canvas.snapshot();
+    expect(canvas.memory.budget, 64 << 20);
+    expect(canvas.memory.tight, isFalse);
     // A duplicate sits above with the same pixels; undo removes it.
     final copy = canvas.duplicateLayer(canvas.layers.first.id);
     canvas.pickColor(Offset.zero); // waits for the queue
