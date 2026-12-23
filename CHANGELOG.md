@@ -49,5 +49,8 @@ API; every change is listed here.
   select, selection bounds and clear selected; Flutter adds `selectLasso`,
   `selectAll`, `invertSelection`, `deselect`, `selectionBounds`,
   `clearSelected`, and `MPaintCanvasView.onLasso` and `selectionOutlines`.
+- Smudge draws each dab only inside its own area of each tile (a scissor
+  rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
+  `spacing`.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

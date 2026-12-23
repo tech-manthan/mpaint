@@ -1036,10 +1036,13 @@ impl GpuCanvas {
             self.smudge_window = Some((texture, view));
         }
         // Plan every dab first: (dab index, window rect, tiles to draw).
+        /// x, y, width, height inside a tile.
+        type Scissor = (u32, u32, u32, u32);
         struct Step {
             dab: u32,
             window: (i64, i64, i64, i64),
-            tiles: Vec<(Slot, u32)>,
+            /// Each tile drawn, its uniform, and the dab's area in it.
+            tiles: Vec<(Slot, u32, Scissor)>,
         }
         let mut steps: Vec<Step> = Vec::new();
         let mut uniforms: Vec<u8> = Vec::new();
@@ -1104,7 +1107,22 @@ impl GpuCanvas {
                 };
                 uniforms.extend_from_slice(bytemuck::bytes_of(&u));
                 uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
-                tiles.push((slot, offset));
+                // Only the dab's pixels in this tile are drawn.
+                let ts = i64::from(TILE_SIZE);
+                let sx0 = (b.min.x.floor() as i64 - ox).clamp(0, ts);
+                let sy0 = (b.min.y.floor() as i64 - oy).clamp(0, ts);
+                let sx1 = (b.max.x.ceil() as i64 - ox).clamp(0, ts);
+                let sy1 = (b.max.y.ceil() as i64 - oy).clamp(0, ts);
+                if sx1 <= sx0 || sy1 <= sy0 {
+                    continue;
+                }
+                let scissor = (
+                    sx0 as u32,
+                    sy0 as u32,
+                    (sx1 - sx0) as u32,
+                    (sy1 - sy0) as u32,
+                );
+                tiles.push((slot, offset, scissor));
             }
             steps.push(Step {
                 dab: i as u32,
@@ -1213,7 +1231,7 @@ impl GpuCanvas {
                     },
                 );
             }
-            for (slot, offset) in &step.tiles {
+            for (slot, offset, (sx, sy, sw, sh)) in &step.tiles {
                 let Some(view) = self.layer_pool.view(*slot) else {
                     continue;
                 };
@@ -1231,6 +1249,7 @@ impl GpuCanvas {
                     ..Default::default()
                 });
                 pass.set_pipeline(&self.pipelines.smudge);
+                pass.set_scissor_rect(*sx, *sy, *sw, *sh);
                 pass.set_bind_group(0, &bg, &[*offset]);
                 pass.set_vertex_buffer(0, self.dab_buf.buffer.slice(..));
                 pass.draw(0..4, step.dab..step.dab + 1);
