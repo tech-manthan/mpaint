@@ -149,11 +149,11 @@ enum HistoryEntry {
     Props { id: LayerId, props: LayerProps },
 }
 
-/// A layer being moved, scaled or rotated: shown through `inverse` from a
-/// full-canvas copy until it is applied or cancelled.
 /// Tiles of a layer as they were: `None` where it had none.
 type TileVersions = Vec<(TileCoord, Option<Slot>)>;
 
+/// A layer being moved, scaled or rotated: shown through `inverse` from a
+/// full-canvas copy until it is applied or cancelled.
 struct TransformState {
     layer: LayerId,
     texture: wgpu::Texture,
@@ -522,6 +522,38 @@ impl GpuCanvas {
             id,
             stored: None,
         });
+        true
+    }
+
+    /// Adds a copy of layer `source`, pixels and properties, with id `id`
+    /// just above it. Undoable. Fails if the source is missing or the id is
+    /// taken or zero.
+    pub fn duplicate_layer(&mut self, ctx: &GpuContext, source: LayerId, id: LayerId) -> bool {
+        self.cancel_stroke();
+        let Some(index) = self.index_of(source) else {
+            return false;
+        };
+        if !self.insert_layer(id, index + 1) {
+            return false;
+        }
+        let props = self.layer(source).map(|l| l.props).unwrap_or_default();
+        let coords: Vec<TileCoord> = self
+            .layer(source)
+            .map(|l| l.tiles.keys().copied().collect())
+            .unwrap_or_default();
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut tiles = HashMap::new();
+        for tc in coords {
+            if let Some(copy) = self.snapshot_tile(&ctx.device, &mut enc, source, tc) {
+                tiles.insert(tc, copy);
+                self.dirty.insert(tc);
+            }
+        }
+        ctx.queue.submit([enc.finish()]);
+        if let Some(l) = self.layer_mut(id) {
+            l.tiles = tiles;
+            l.props = props;
+        }
         true
     }
 

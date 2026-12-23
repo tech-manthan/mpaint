@@ -460,6 +460,13 @@ class MPaintCanvas {
     }
   }
 
+  /// Adds a copy of [layer] (pixels, opacity, blend, visibility and name
+  /// plus " copy") just above it and returns the copy's id. Undoable.
+  int duplicateLayer(int layer) {
+    _check();
+    return _n.duplicateLayer(handle, layer);
+  }
+
   /// Clears what is selected on [layer] (null means the bottom layer), or
   /// all of it with nothing selected. Undoable.
   void clearSelected({int? layer}) {

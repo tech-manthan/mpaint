@@ -54,6 +54,17 @@ void main() {
     expect(canvas.pickColor(const Offset(40, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
     expect(canvas.selectionBounds, isNull);
     expect(px[(50 * 200 + 100) * 4], lessThan(40));
+    // A duplicate sits above with the same pixels; undo removes it.
+    final copy = canvas.duplicateLayer(canvas.layers.first.id);
+    canvas.pickColor(Offset.zero); // waits for the queue
+    expect(canvas.layers.map((l) => l.id), contains(copy));
+    expect(canvas.layers.last.name, endsWith(' copy'));
+    canvas.setLayerProps(canvas.layers.first.id, opacity: 1, visible: false);
+    expect(canvas.pickColor(const Offset(100, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
+    canvas.undo();
+    canvas.undo();
+    canvas.pickColor(Offset.zero);
+    expect(canvas.layers.map((l) => l.id), isNot(contains(copy)));
     expect(px[(5 * 200 + 100) * 4], 255);
     expect(canvas.stats.dabs, greaterThan(10));
     expect(canvas.stats.canUndo, isTrue);

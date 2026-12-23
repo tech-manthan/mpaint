@@ -90,6 +90,7 @@ enum Command {
     SetColor(Color),
     BeginStroke(LayerId, StrokeMode),
     AddLayer(LayerId, usize),
+    DuplicateLayer(LayerId, LayerId),
     RemoveLayer(LayerId),
     MoveLayer(LayerId, usize),
     SetLayerProps(LayerId, LayerProps, bool),
@@ -263,6 +264,21 @@ impl Canvas {
     pub fn add_layer(&self, index: usize) -> LayerId {
         let id = self.next_layer.fetch_add(1, Ordering::Relaxed);
         self.send(Command::AddLayer(id, index));
+        id
+    }
+
+    /// Adds a copy of a layer, with its pixels, properties and name (plus
+    /// " copy"), just above it, and returns the copy's id at once. Undoable.
+    pub fn duplicate_layer(&self, layer: LayerId) -> LayerId {
+        let id = self.next_layer.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut names) = self.shared.names.lock() {
+            let name = names
+                .get(&layer)
+                .cloned()
+                .unwrap_or_else(|| format!("Layer {layer}"));
+            names.insert(id, format!("{name} copy"));
+        }
+        self.send(Command::DuplicateLayer(layer, id));
         id
     }
 
@@ -650,6 +666,7 @@ impl Worker {
                 | Command::EndStroke
                 | Command::Redo
                 | Command::AddLayer(..)
+                | Command::DuplicateLayer(..)
                 | Command::RemoveLayer(..)
                 | Command::MoveLayer(..)
                 | Command::SetLayerProps(..)
@@ -707,6 +724,10 @@ impl Worker {
             }
             Command::SetHistoryLimit(n) => self.gpu.set_history_limit(n),
             Command::AddLayer(id, index) => self.dirty |= self.gpu.insert_layer(id, index),
+            Command::DuplicateLayer(source, id) => {
+                self.stroke = None;
+                self.dirty |= self.gpu.duplicate_layer(&self.ctx, source, id);
+            }
             Command::RemoveLayer(id) => {
                 if self.gpu.remove_layer(id) {
                     self.stroke = self.stroke.take().filter(|_| self.gpu.is_stroking());

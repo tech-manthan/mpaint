@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 12. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 13. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -118,6 +118,8 @@ void mpaint_canvas_end_transform(const MpCanvas *canvas, bool apply);
 void mpaint_canvas_select_lasso(const MpCanvas *canvas, const float *xy, size_t count, uint32_t mode);
 void mpaint_canvas_select(const MpCanvas *canvas, uint32_t op);
 bool mpaint_canvas_selection_bounds(const MpCanvas *canvas, uint32_t *out4);
+/* Copies a layer (pixels, properties, name) just above it; returns the copy's id or 0. Undoable. */
+uint64_t mpaint_canvas_duplicate_layer(const MpCanvas *canvas, uint64_t layer);
 /* Clears what is selected on a layer, or all of it with no selection. Undoable. */
 void mpaint_canvas_clear_selected(const MpCanvas *canvas, uint64_t layer);
 /* Bucket fill with the current colour; tolerance 0..255. Undoable. */

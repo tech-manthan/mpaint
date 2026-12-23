@@ -49,6 +49,9 @@ API; every change is listed here.
   select, selection bounds and clear selected; Flutter adds `selectLasso`,
   `selectAll`, `invertSelection`, `deselect`, `selectionBounds`,
   `clearSelected`, and `MPaintCanvasView.onLasso` and `selectionOutlines`.
+- Duplicate layer: `Canvas::duplicate_layer` copies a layer's tiles,
+  properties and name just above it, as one undo step. C API version 13
+  adds `mpaint_canvas_duplicate_layer`; Flutter adds `duplicateLayer`.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mpaint::wgpu;
 use mpaint::{
-    Brush, BrushPreset, CanvasSpec, Color, Engine, EngineConfig, PenSample, Target, ViewTransform,
+    Brush, BrushPreset, CanvasSpec, Color, Engine, EngineConfig, LayerProps, PenSample, Target,
+    ViewTransform,
 };
 
 /// One GPU device for the whole test binary (see mpaint-gpu's tests).
@@ -513,4 +514,49 @@ fn selection_through_the_queue() {
     canvas.invert_selection();
     let _ = canvas.snapshot().unwrap();
     assert!(canvas.selection().is_none());
+}
+
+#[test]
+fn duplicate_layer_copies_pixels_and_undoes() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(300, 200)).unwrap();
+    canvas.set_brush(Brush::preset(BrushPreset::Ink));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..40)
+            .map(|i| PenSample::new(20.0 + i as f32 * 6.0, 100.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let before = canvas.snapshot().unwrap();
+    canvas.set_layer_props(
+        1,
+        LayerProps {
+            opacity: 0.5,
+            ..LayerProps::default()
+        },
+        true,
+    );
+    let copy = canvas.duplicate_layer(1);
+    canvas.set_layer_props(
+        1,
+        LayerProps {
+            visible: false,
+            ..LayerProps::default()
+        },
+        true,
+    );
+    let shown = canvas.snapshot().unwrap();
+    let layers = canvas.layers();
+    assert_eq!(layers.last().unwrap().id, copy, "the copy is on top");
+    assert!((layers.last().unwrap().props.opacity - 0.5).abs() < 1e-6);
+    assert_eq!(canvas.layer_name(copy), "Layer 1 copy");
+    // Only the half-opacity copy shows: lighter than the original line.
+    let at = |px: &[u8]| px[(100 * 300 + 120) * 4];
+    assert!(at(&shown) > at(&before) && at(&shown) < 255);
+    canvas.undo();
+    canvas.undo();
+    canvas.undo();
+    assert!(canvas.snapshot().unwrap() == before);
+    assert_eq!(canvas.layers().len(), 1);
 }
