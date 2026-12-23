@@ -76,6 +76,44 @@ impl BlendMode {
     pub fn as_u32(self) -> u32 {
         self as u32
     }
+
+    /// A stable lower-case name, used in files. Never changes.
+    pub fn key(self) -> &'static str {
+        match self {
+            BlendMode::Normal => "normal",
+            BlendMode::Multiply => "multiply",
+            BlendMode::Screen => "screen",
+            BlendMode::Overlay => "overlay",
+            BlendMode::Darken => "darken",
+            BlendMode::Lighten => "lighten",
+            BlendMode::ColorDodge => "color-dodge",
+            BlendMode::ColorBurn => "color-burn",
+            BlendMode::HardLight => "hard-light",
+            BlendMode::SoftLight => "soft-light",
+            BlendMode::Difference => "difference",
+            BlendMode::Exclusion => "exclusion",
+            BlendMode::Hue => "hue",
+            BlendMode::Saturation => "saturation",
+            BlendMode::Color => "color",
+            BlendMode::Luminosity => "luminosity",
+            BlendMode::Add => "add",
+            BlendMode::Subtract => "subtract",
+            BlendMode::Divide => "divide",
+            BlendMode::LinearBurn => "linear-burn",
+            BlendMode::LinearDodge => "linear-dodge",
+            BlendMode::LinearLight => "linear-light",
+            BlendMode::VividLight => "vivid-light",
+            BlendMode::PinLight => "pin-light",
+            BlendMode::HardMix => "hard-mix",
+            BlendMode::DarkerColor => "darker-color",
+            BlendMode::LighterColor => "lighter-color",
+        }
+    }
+
+    /// The mode for a name from [`BlendMode::key`].
+    pub fn from_key(key: &str) -> Option<BlendMode> {
+        BlendMode::ALL.iter().copied().find(|m| m.key() == key)
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +125,7 @@ mod tests {
         for (i, m) in BlendMode::ALL.iter().enumerate() {
             assert_eq!(m.as_u32() as usize, i);
             assert_eq!(BlendMode::from_u32(i as u32), Some(*m));
+            assert_eq!(BlendMode::from_key(m.key()), Some(*m));
         }
         assert_eq!(BlendMode::from_u32(27), None);
     }

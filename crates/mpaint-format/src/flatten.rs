@@ -1,0 +1,125 @@
+//! Flattening layers into one picture, and encoding it.
+
+use std::io::Cursor;
+
+use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
+use mpaint_core::{TILE_SIZE, TileCoord, blend};
+
+use crate::{Document, FormatError};
+
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Composites every visible layer, bottom to top, into one straight-alpha
+/// RGBA8 image of the canvas size. With `transparent`, the background colour
+/// is left out, so unpainted areas stay see-through.
+///
+/// Uses the same maths as the CPU reference renderer, so it matches what
+/// the GPU shows to within rounding.
+pub fn flatten(doc: &Document, transparent: bool) -> Vec<u8> {
+    let (w, h) = (doc.width as usize, doc.height as usize);
+    let mut out = vec![0u8; w * h * 4];
+    let bg = if transparent {
+        [0.0; 4]
+    } else {
+        doc.background.sanitized().premultiplied()
+    };
+    let (gw, gh) = doc.grid();
+    let ts = TILE_SIZE as usize;
+    let mut acc = vec![[0f32; 4]; ts * ts];
+    for ty in 0..gh {
+        for tx in 0..gw {
+            let tc = TileCoord::new(tx as i32, ty as i32);
+            acc.fill(bg);
+            for layer in doc.layers.iter().filter(|l| l.visible && l.opacity > 0.0) {
+                // A layer with no tile here changes nothing.
+                let Some(tile) = layer.tiles.get(&tc) else {
+                    continue;
+                };
+                for (a, px) in acc.iter_mut().zip(tile.as_chunks::<4>().0) {
+                    if px[3] == 0 {
+                        continue;
+                    }
+                    let src = px.map(|v| f32::from(v) / 255.0);
+                    *a = blend::composite(layer.blend, *a, src, layer.opacity);
+                }
+            }
+            let x0 = tx as usize * ts;
+            let y0 = ty as usize * ts;
+            for row in 0..ts.min(h - y0) {
+                let cols = ts.min(w - x0);
+                let o = ((y0 + row) * w + x0) * 4;
+                let Some(dst) = out.get_mut(o..o + cols * 4) else {
+                    continue;
+                };
+                let src = acc.get(row * ts..row * ts + cols).unwrap_or(&[]);
+                for (d, p) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                    let a = p[3];
+                    if a <= 0.0 {
+                        d.fill(0);
+                        continue;
+                    }
+                    d.copy_from_slice(&[
+                        to_u8(p[0] / a),
+                        to_u8(p[1] / a),
+                        to_u8(p[2] / a),
+                        to_u8(a),
+                    ]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Encodes straight-alpha RGBA8 as PNG.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, FormatError> {
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out).write_image(rgba, width, height, ExtendedColorType::Rgba8)?;
+    Ok(out)
+}
+
+/// Encodes straight-alpha RGBA8 as JPEG at `quality` (1 to 100). JPEG has
+/// no transparency, so see-through pixels are laid over white.
+pub fn encode_jpeg(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    quality: u8,
+) -> Result<Vec<u8>, FormatError> {
+    let rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            let a = u16::from(p[3]);
+            let over = |c: u8| ((u16::from(c) * a + 255 * (255 - a) + 127) / 255) as u8;
+            [over(p[0]), over(p[1]), over(p[2])]
+        })
+        .collect();
+    let mut out = Cursor::new(Vec::new());
+    JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100)).write_image(
+        &rgb,
+        width,
+        height,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(out.into_inner())
+}
+
+/// Shrinks straight RGBA8 to fit inside `max` x `max`, keeping its shape.
+/// Returns the new size and pixels; images already small enough are copied.
+pub fn thumbnail(width: u32, height: u32, rgba: &[u8], max: u32) -> (u32, u32, Vec<u8>) {
+    let scale = (max as f32 / width.max(height) as f32).min(1.0);
+    let tw = ((width as f32 * scale).round() as u32).max(1);
+    let th = ((height as f32 * scale).round() as u32).max(1);
+    match image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
+        Some(img) if (tw, th) != (width, height) => {
+            let small = image::imageops::thumbnail(&img, tw, th);
+            (tw, th, small.into_raw())
+        }
+        Some(img) => (width, height, img.into_raw()),
+        None => (1, 1, vec![0; 4]),
+    }
+}

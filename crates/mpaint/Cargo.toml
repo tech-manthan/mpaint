@@ -15,12 +15,13 @@ categories = ["graphics", "multimedia::images"]
 [dependencies]
 mpaint-core.workspace = true
 mpaint-gpu.workspace = true
+mpaint-format.workspace = true
+image.workspace = true
 crossbeam-channel.workspace = true
 log.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-image.workspace = true
 
 [lints]
 workspace = true

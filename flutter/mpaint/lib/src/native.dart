@@ -1,8 +1,10 @@
 // Hand-written bindings to the C API in mpaint-ffi (include/mpaint.h).
 // ignore_for_file: non_constant_identifier_names
 
+import 'dart:convert' show utf8;
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -193,7 +195,32 @@ class Native {
             Bool Function(Pointer<Void>, Pointer<Uint8>, Size),
             bool Function(Pointer<Void>, Pointer<Uint8>, int)
           >('mpaint_canvas_snapshot_rgba'),
-      detach = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_detach');
+      detach = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_detach'),
+      canvasOpen = lib
+          .lookupFunction<
+            Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Size),
+            Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, int)
+          >('mpaint_canvas_open'),
+      canvasSave = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Pointer<Utf8>, Size, Bool),
+            bool Function(Pointer<Void>, Pointer<Utf8>, int, bool)
+          >('mpaint_canvas_save'),
+      canvasSize = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>),
+            bool Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>)
+          >('mpaint_canvas_size'),
+      layerName = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Uint64, Pointer<Utf8>, Size),
+            int Function(Pointer<Void>, int, Pointer<Utf8>, int)
+          >('mpaint_canvas_layer_name'),
+      setLayerName = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Pointer<Utf8>, Size),
+            void Function(Pointer<Void>, int, Pointer<Utf8>, int)
+          >('mpaint_canvas_set_layer_name');
 
   static Native? _instance;
   static Native get instance => _instance ??= Native._(_open());
@@ -246,6 +273,39 @@ class Native {
   final bool Function(Pointer<Void>, Pointer<MpStats>) stats;
   final bool Function(Pointer<Void>, Pointer<Uint8>, int) snapshot;
   final void Function(Pointer<Void>) detach;
+  final Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, int) canvasOpen;
+  final bool Function(Pointer<Void>, Pointer<Utf8>, int, bool) canvasSave;
+  final bool Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>) canvasSize;
+  final int Function(Pointer<Void>, int, Pointer<Utf8>, int) layerName;
+  final void Function(Pointer<Void>, int, Pointer<Utf8>, int) setLayerName;
+
+  /// Calls [f] with [s] as UTF-8 bytes in native memory and its length.
+  T withUtf8<T>(String s, T Function(Pointer<Utf8> p, int len) f) {
+    final units = utf8Encode(s);
+    final p = calloc<Uint8>(units.length + 1);
+    try {
+      p.asTypedList(units.length).setAll(0, units);
+      return f(p.cast(), units.length);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  /// Reads a string of any length from a C call that copies it into a
+  /// buffer and returns its full length.
+  String readLong(int Function(Pointer<Utf8>, int) f) {
+    var size = 256;
+    while (true) {
+      final buf = calloc<Uint8>(size);
+      try {
+        final n = f(buf.cast(), size);
+        if (n < size) return buf.cast<Utf8>().toDartString(length: n);
+        size = n + 1;
+      } finally {
+        calloc.free(buf);
+      }
+    }
+  }
 
   String readString(int Function(Pointer<Utf8>, int) f) {
     final buf = calloc<Uint8>(512);
@@ -259,3 +319,5 @@ class Native {
 
   String get error => readString(lastError);
 }
+
+Uint8List utf8Encode(String s) => Uint8List.fromList(utf8.encode(s));

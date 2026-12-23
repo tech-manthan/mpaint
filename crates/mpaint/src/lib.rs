@@ -28,8 +28,11 @@ pub use mpaint_core::{
     BlendMode, Brush, BrushPreset, Color, Dab, PenSample, Point, PointerKind, PressureCurve, Rect,
     ViewTransform,
 };
+pub use mpaint_format::{self as format, Document, FileKind, FormatError, LayerData};
 pub use mpaint_gpu::{GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};
 
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use mpaint_gpu::GpuContext;
@@ -43,6 +46,12 @@ pub enum Error {
     CanvasGone,
     #[error("could not start the canvas thread: {0}")]
     Thread(String),
+    #[error(transparent)]
+    File(#[from] FormatError),
+    #[error("unknown file type: {0}")]
+    UnknownFileType(String),
+    #[error("canvas size {0}x{1} does not match the drawing ({2}x{3})")]
+    SizeMismatch(u32, u32, u32, u32),
 }
 
 /// Engine settings.
@@ -77,6 +86,81 @@ impl Engine {
     }
 
     pub fn new_canvas(&self, spec: CanvasSpec) -> Result<Canvas, Error> {
-        Canvas::spawn(Arc::clone(&self.ctx), spec)
+        Canvas::spawn(Arc::clone(&self.ctx), spec, None)
     }
+
+    /// A canvas showing `doc`, with a fresh undo history.
+    pub fn open_document(&self, doc: Document) -> Result<Canvas, Error> {
+        let spec = CanvasSpec::new(doc.width, doc.height).background(doc.background);
+        Canvas::spawn(Arc::clone(&self.ctx), spec, Some(doc))
+    }
+
+    /// Opens a drawing: an `.mpaint` project, an OpenRaster `.ora`, or a
+    /// PNG or JPEG as a one-layer drawing. Slow for big files; call it off
+    /// the UI thread.
+    pub fn open(&self, path: impl AsRef<Path>) -> Result<Canvas, Error> {
+        self.open_document(read_document(path.as_ref())?)
+    }
+}
+
+/// Reads a drawing from a file, by its extension. See [`Engine::open`].
+pub fn read_document(path: &Path) -> Result<Document, Error> {
+    let kind = FileKind::from_path(path)
+        .ok_or_else(|| Error::UnknownFileType(path.display().to_string()))?;
+    let file = std::io::BufReader::new(std::fs::File::open(path).map_err(FormatError::from)?);
+    Ok(match kind {
+        FileKind::Project => mpaint_format::load_project(file)?,
+        FileKind::OpenRaster => mpaint_format::load_openraster(file)?,
+        FileKind::Png | FileKind::Jpeg => {
+            let mut reader = image::ImageReader::new(file)
+                .with_guessed_format()
+                .map_err(FormatError::from)?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(mpaint_format::MAX_SIDE);
+            limits.max_image_height = Some(mpaint_format::MAX_SIDE);
+            limits.max_alloc = Some(2 << 30);
+            reader.limits(limits);
+            let img = reader.decode().map_err(FormatError::from)?.to_rgba8();
+            Document::from_image(img.width(), img.height(), img.as_raw(), Color::WHITE)?
+        }
+    })
+}
+
+/// Writes `doc` to a file, by its extension, through a temporary file so a
+/// crash never leaves half a file behind. PNG and JPEG get the flattened
+/// picture (PNG see-through where unpainted when `transparent`).
+pub fn write_document(doc: &Document, path: &Path, transparent: bool) -> Result<(), Error> {
+    let kind = FileKind::from_path(path)
+        .ok_or_else(|| Error::UnknownFileType(path.display().to_string()))?;
+    let mut tmp_name = path.as_os_str().to_owned();
+    tmp_name.push(".partial");
+    let tmp = std::path::PathBuf::from(tmp_name);
+    let result = (|| -> Result<(), Error> {
+        let mut file =
+            std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(FormatError::from)?);
+        match kind {
+            FileKind::Project => mpaint_format::save_project(doc, &mut file)?,
+            FileKind::OpenRaster => mpaint_format::save_openraster(doc, &mut file)?,
+            FileKind::Png => {
+                let px = mpaint_format::flatten(doc, transparent);
+                file.write_all(&mpaint_format::encode_png(doc.width, doc.height, &px)?)
+                    .map_err(FormatError::from)?;
+            }
+            FileKind::Jpeg => {
+                let px = mpaint_format::flatten(doc, false);
+                file.write_all(&mpaint_format::encode_jpeg(doc.width, doc.height, &px, 92)?)
+                    .map_err(FormatError::from)?;
+            }
+        }
+        let file = file
+            .into_inner()
+            .map_err(|e| FormatError::from(e.into_error()))?;
+        file.sync_all().map_err(FormatError::from)?;
+        std::fs::rename(&tmp, path).map_err(FormatError::from)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }

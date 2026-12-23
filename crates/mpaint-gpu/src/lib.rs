@@ -28,7 +28,9 @@ mod context;
 mod pipelines;
 mod pool;
 
-pub use canvas::{GpuCanvas, GpuStats, LayerId, LayerInfo, LayerProps, RenderTarget};
+pub use canvas::{
+    GpuCanvas, GpuStats, LayerId, LayerInfo, LayerProps, LayerTiles, RenderTarget, TILE_BYTES,
+};
 pub use context::{GpuContext, GpuOptions};
 pub use wgpu;
 
@@ -45,4 +47,6 @@ pub enum GpuError {
     Readback(String),
     #[error("canvas size {0}x{1} is not supported (max {2})")]
     CanvasSize(u32, u32, u32),
+    #[error("out of GPU memory for tiles")]
+    OutOfTiles,
 }

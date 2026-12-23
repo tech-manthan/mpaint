@@ -105,6 +105,21 @@ pub struct LayerInfo {
     pub tiles: u32,
 }
 
+/// One layer's pixels read back from the GPU, for saving: each painted
+/// tile as [`TILE_BYTES`] of premultiplied RGBA8, row by row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerTiles {
+    pub id: LayerId,
+    pub props: LayerProps,
+    pub tiles: Vec<(TileCoord, Vec<u8>)>,
+}
+
+/// Bytes in one layer tile.
+pub const TILE_BYTES: usize = (TILE_SIZE * TILE_SIZE * 4) as usize;
+
+/// Tiles read back per GPU round trip (32 MB).
+const READ_CHUNK: usize = 128;
+
 /// One undo step. Applying an entry makes the change and turns the entry
 /// into its own inverse, so undo and redo are the same operation.
 enum HistoryEntry {
@@ -895,7 +910,7 @@ impl GpuCanvas {
         };
         enc.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &sp._texture,
+                texture: &sp.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: 0,
@@ -905,7 +920,7 @@ impl GpuCanvas {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
-                texture: &dp._texture,
+                texture: &dp.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: 0,
@@ -1270,6 +1285,204 @@ impl GpuCanvas {
                 true
             }
         }
+    }
+
+    /// Reads every layer's tiles back, bottom layer first, for saving. A
+    /// stroke in progress is not included. Tiles erased to nothing are left
+    /// out.
+    pub fn read_layers(&self, ctx: &GpuContext) -> Result<Vec<LayerTiles>, GpuError> {
+        let mut jobs: Vec<(usize, TileCoord, Slot)> = Vec::new();
+        for (li, l) in self.layers.iter().enumerate() {
+            let mut coords: Vec<_> = l.tiles.iter().map(|(c, s)| (*c, *s)).collect();
+            coords.sort_by_key(|(c, _)| (c.y, c.x));
+            jobs.extend(coords.into_iter().map(|(c, s)| (li, c, s)));
+        }
+        let mut out: Vec<LayerTiles> = self
+            .layers
+            .iter()
+            .map(|l| LayerTiles {
+                id: l.id,
+                props: l.props,
+                tiles: Vec::new(),
+            })
+            .collect();
+        for chunk in jobs.chunks(READ_CHUNK) {
+            let slots: Vec<Slot> = chunk.iter().map(|(_, _, s)| *s).collect();
+            let data = self.read_slots(ctx, &slots)?;
+            for ((li, c, _), px) in chunk.iter().zip(data) {
+                if px.iter().any(|&b| b != 0)
+                    && let Some(l) = out.get_mut(*li)
+                {
+                    l.tiles.push((*c, px));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_slots(&self, ctx: &GpuContext, slots: &[Slot]) -> Result<Vec<Vec<u8>>, GpuError> {
+        let tile = TILE_BYTES as u64;
+        let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mpaint tile readback"),
+            size: tile * slots.len().max(1) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        for (i, slot) in slots.iter().enumerate() {
+            let Some(page) = self.layer_pool.page(slot.page) else {
+                continue;
+            };
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &page.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: slot.layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: i as u64 * tile,
+                        bytes_per_row: Some(TILE_SIZE * 4),
+                        rows_per_image: Some(TILE_SIZE),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: TILE_SIZE,
+                    height: TILE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        ctx.queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        ctx.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        rx.recv()
+            .map_err(|e| GpuError::Readback(e.to_string()))?
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        let data = buffer
+            .get_mapped_range(..)
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        Ok(data
+            .chunks_exact(TILE_BYTES)
+            .take(slots.len())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// Replaces every layer with `layers` (bottom first), as when a file is
+    /// opened, and forgets the undo history. Each tile is [`TILE_BYTES`] of
+    /// premultiplied RGBA8; tiles of the wrong size or off the canvas are
+    /// skipped. The ids given are ignored: returns the new layers' ids. With no layers given, the
+    /// canvas gets one empty layer.
+    pub fn load_layers(
+        &mut self,
+        ctx: &GpuContext,
+        layers: Vec<LayerTiles>,
+    ) -> Result<Vec<LayerId>, GpuError> {
+        self.cancel_stroke();
+        let history: Vec<HistoryEntry> = self.undo.drain(..).chain(self.redo.drain(..)).collect();
+        for e in history {
+            self.release_entry(e);
+        }
+        for l in std::mem::take(&mut self.layers) {
+            for (_, s) in l.tiles {
+                self.layer_pool.release(s);
+            }
+        }
+        let (gw, gh) = TileCoord::grid_size(self.width, self.height);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut writes: Vec<(Slot, Vec<u8>)> = Vec::new();
+        let mut ids = Vec::new();
+        let mut failed = false;
+        for LayerTiles { props, tiles, .. } in layers {
+            let id = self.next_layer_id;
+            self.next_layer_id += 1;
+            let mut map = HashMap::new();
+            for (c, px) in tiles {
+                if c.x < 0
+                    || c.y < 0
+                    || c.x as u32 >= gw
+                    || c.y as u32 >= gh
+                    || px.len() != TILE_BYTES
+                {
+                    continue;
+                }
+                let Some(slot) = self.layer_pool.alloc(&ctx.device, &mut enc) else {
+                    failed = true;
+                    break;
+                };
+                if let Some(old) = map.insert(c, slot) {
+                    self.layer_pool.release(old);
+                }
+                writes.push((slot, px));
+            }
+            self.layers.push(GpuLayer {
+                id,
+                tiles: map,
+                props: props.sanitized(),
+            });
+            ids.push(id);
+            if failed {
+                break;
+            }
+        }
+        // The clears recorded by alloc must land before the pixels.
+        ctx.queue.submit([enc.finish()]);
+        for (slot, px) in &writes {
+            if let Some(page) = self.layer_pool.page(slot.page) {
+                ctx.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &page.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: slot.layer,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    px,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(TILE_SIZE * 4),
+                        rows_per_image: Some(TILE_SIZE),
+                    },
+                    wgpu::Extent3d {
+                        width: TILE_SIZE,
+                        height: TILE_SIZE,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        if self.layers.is_empty() {
+            ids.push(self.add_layer());
+        }
+        self.invalidate();
+        if failed {
+            return Err(GpuError::OutOfTiles);
+        }
+        Ok(ids)
+    }
+
+    /// Changes the background colour (not undoable; for opening files).
+    pub fn set_background(&mut self, c: Color) {
+        self.background = c.sanitized();
+        self.invalidate();
     }
 
     /// Reads the whole canvas back as straight RGBA8, row by row. Slow; for

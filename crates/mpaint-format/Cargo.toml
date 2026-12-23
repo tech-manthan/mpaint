@@ -1,0 +1,32 @@
+[package]
+name = "mpaint-format"
+description = "Files for MPaint: the .mpaint project file, OpenRaster (.ora) read and write, and PNG and JPEG export."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+keywords = ["painting", "openraster", "drawing", "graphics"]
+categories = ["graphics", "multimedia::images", "encoding"]
+
+[dependencies]
+mpaint-core.workspace = true
+image.workspace = true
+zip.workspace = true
+lz4_flex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+quick-xml.workspace = true
+png.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+zip.workspace = true
+serde_json.workspace = true
+lz4_flex.workspace = true
+
+[lints]
+workspace = true

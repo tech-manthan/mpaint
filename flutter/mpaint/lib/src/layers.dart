@@ -40,7 +40,11 @@ class MPaintLayer {
     required this.visible,
     required this.blend,
     required this.tiles,
+    this.name = '',
   });
+
+  /// The layer's name, as the person typed it or a file gave it.
+  final String name;
 
   /// Stable id; never changes when layers move.
   final int id;
@@ -58,8 +62,9 @@ class MPaintLayer {
       other.opacity == opacity &&
       other.visible == visible &&
       other.blend == blend &&
-      other.tiles == tiles;
+      other.tiles == tiles &&
+      other.name == name;
 
   @override
-  int get hashCode => Object.hash(id, opacity, visible, blend, tiles);
+  int get hashCode => Object.hash(id, opacity, visible, blend, tiles, name);
 }

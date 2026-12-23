@@ -26,6 +26,7 @@ It has not yet been run on a real phone or tablet. The API will change.
 | `mpaint-core` | Pen samples, smoothing, brush model, dabs, tiles, view transform. No GPU. |
 | `mpaint-cpu` | Tiled CPU renderer, the reference for tests. |
 | `mpaint-gpu` | wgpu renderer: tile pool, stroke buffer, compositing, display. |
+| `mpaint-format` | Files: the `.mpaint` project, OpenRaster `.ora`, PNG and JPEG export. No GPU. |
 | `mpaint` | The engine: `Engine`, `Canvas` and its render thread. |
 | `mpaint-ffi` | The C API (`include/mpaint.h`) used by Flutter and other languages. |
 
@@ -40,11 +41,26 @@ use mpaint::{Engine, EngineConfig, CanvasSpec, Brush, BrushPreset, Color, PenSam
 let engine = Engine::new(EngineConfig::default())?;
 let canvas = engine.new_canvas(CanvasSpec::new(2048, 2048).background(Color::WHITE))?;
 canvas.set_brush(Brush::preset(BrushPreset::Ink));
-canvas.begin_stroke(0);
+let layer = canvas.layers()[0].id;
+canvas.begin_stroke(layer);
 canvas.push_samples(vec![PenSample::new(10.0, 10.0, 0.5), PenSample::new(200.0, 80.0, 1.0)]);
 canvas.end_stroke();
 let rgba = canvas.snapshot()?;
+
+// Files: the type comes from the extension.
+canvas.save("drawing.mpaint")?;   // layers, names, blend modes
+canvas.save("drawing.ora")?;      // OpenRaster, opens in Krita and MyPaint
+canvas.save("drawing.png")?;      // flattened
+let again = engine.open("drawing.mpaint")?;
 ```
+
+### The project file
+
+A `.mpaint` file is a zip anyone can read: `manifest.json` (version, size,
+background, layers), one LZ4-compressed tile per painted 256 x 256 square in
+`tiles/<layer>/<x>_<y>.lz4` (premultiplied RGBA8), and `preview.png` and
+`thumb.png`. Saves go to a temporary file first, so a crash never leaves half
+a file. Readers check every size and count before trusting it.
 
 ## Flutter
 
@@ -55,6 +71,10 @@ canvas.setBrushPreset(BrushPreset.ink);
 
 // In your widget tree:
 MPaintCanvasView(canvas: canvas)
+
+// Files are written and read on a background isolate.
+await canvas.save('${dir.path}/drawing.mpaint');
+final opened = await engine.openCanvas('${dir.path}/drawing.mpaint');
 ```
 
 Build the native library first: `tool/build_android.sh` (needs the Android NDK

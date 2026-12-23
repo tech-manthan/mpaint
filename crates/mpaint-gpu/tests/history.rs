@@ -379,3 +379,56 @@ fn small_changes_recomposite_only_their_tiles() {
         "an idle frame rebuilds nothing"
     );
 }
+
+#[test]
+fn layers_read_back_and_load_into_a_new_canvas() {
+    use mpaint_core::BlendMode;
+    use mpaint_gpu::LayerProps;
+    let Some(ctx) = context() else { return };
+    let mut c = GpuCanvas::new(ctx, 700, 400, Color::WHITE).unwrap();
+    paint(ctx, &mut c, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
+    let top = c.add_layer();
+    c.begin_stroke(top, 0.8);
+    c.stamp(
+        ctx,
+        &dabs(
+            BrushPreset::Airbrush,
+            300.0,
+            Color::rgba(0.1, 0.3, 0.9, 1.0),
+        ),
+    );
+    c.end_stroke(ctx);
+    let props = LayerProps {
+        opacity: 0.6,
+        visible: true,
+        blend: BlendMode::Multiply,
+    };
+    c.set_layer_props(top, props, true);
+    let picture = c.read_pixels(ctx).unwrap();
+    let layers = c.read_layers(ctx).unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[1].props, props);
+    assert!(layers.iter().all(|l| !l.tiles.is_empty()));
+    assert!(
+        layers
+            .iter()
+            .flat_map(|l| &l.tiles)
+            .all(|(_, t)| t.len() == mpaint_gpu::TILE_BYTES)
+    );
+
+    let mut d = GpuCanvas::new(ctx, 700, 400, Color::WHITE).unwrap();
+    paint(ctx, &mut d, &dabs(BrushPreset::Pencil, 50.0, Color::BLACK));
+    let ids = d.load_layers(ctx, layers.clone()).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(!d.undo(), "opening a file starts a fresh history");
+    assert_eq!(d.read_pixels(ctx).unwrap(), picture);
+    let again = d.read_layers(ctx).unwrap();
+    for (a, b) in again.iter().zip(&layers) {
+        assert_eq!(a.props, b.props);
+        assert_eq!(a.tiles, b.tiles);
+    }
+    // Loading nothing leaves one empty layer.
+    d.load_layers(ctx, Vec::new()).unwrap();
+    assert_eq!(d.layer_count(), 1);
+    assert_eq!(d.stats().layer_tiles, 0);
+}

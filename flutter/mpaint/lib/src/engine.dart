@@ -1,4 +1,5 @@
 import 'dart:ffi';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' show Color;
 
@@ -44,6 +45,30 @@ class MPaintEngine {
     final p = n.canvasNew(_ptr, width, height, background.toARGB32());
     if (p == nullptr) throw MPaintException(n.error);
     return MPaintCanvas._(p, width, height);
+  }
+
+  /// Opens a drawing: an `.mpaint` project, an OpenRaster `.ora`, or a PNG
+  /// or JPEG as a one-layer drawing. Reads the file on a background isolate,
+  /// so the UI keeps running. Throws [MPaintException] if it can't be read.
+  Future<MPaintCanvas> openCanvas(String path) async {
+    _check();
+    final engine = _ptr.address;
+    final address = await Isolate.run(() {
+      final n = Native.instance;
+      final p = n.withUtf8(path, (s, len) => n.canvasOpen(Pointer<Void>.fromAddress(engine), s, len));
+      if (p == nullptr) throw MPaintException(n.error);
+      return p.address;
+    });
+    return MPaintCanvas._fromHandle(Pointer<Void>.fromAddress(address));
+  }
+
+  /// Like [openCanvas], but blocks the calling isolate.
+  MPaintCanvas openCanvasSync(String path) {
+    _check();
+    final n = Native.instance;
+    final p = n.withUtf8(path, (s, len) => n.canvasOpen(_ptr, s, len));
+    if (p == nullptr) throw MPaintException(n.error);
+    return MPaintCanvas._fromHandle(p);
   }
 
   void dispose() {
@@ -93,6 +118,16 @@ class MPaintStats {
 class MPaintCanvas {
   MPaintCanvas._(this.handle, this.width, this.height) {
     _samples = calloc<Float>(_capacity * sampleStride);
+  }
+
+  factory MPaintCanvas._fromHandle(Pointer<Void> handle) {
+    final w = calloc<Uint32>(2);
+    try {
+      Native.instance.canvasSize(handle, w, w + 1);
+      return MPaintCanvas._(handle, w[0], w[1]);
+    } finally {
+      calloc.free(w);
+    }
   }
 
   /// The native canvas pointer, for the platform plugin.
@@ -152,12 +187,52 @@ class MPaintCanvas {
               visible: out.ref.visible,
               blend: MPaintBlendMode.fromId(out.ref.blend),
               tiles: out.ref.tiles,
+              name: _layerName(out.ref.id),
             ),
       ];
     } finally {
       calloc.free(out);
     }
   }
+
+  String _layerName(int id) => _n.readLong((b, l) => _n.layerName(handle, id, b, l));
+
+  /// Renames a layer. Not undoable.
+  void renameLayer(int id, String name) {
+    _check();
+    _n.withUtf8(name, (s, len) => _n.setLayerName(handle, id, s, len));
+  }
+
+  /// Saves the drawing; the file type comes from the extension: `.mpaint`
+  /// (project, keeps layers), `.ora` (OpenRaster, for Krita and others),
+  /// `.png` or `.jpg` (flattened). With [transparent], a PNG leaves out the
+  /// background colour. The file is written on a background isolate and
+  /// replaces any old file only once complete. Throws [MPaintException].
+  Future<void> save(String path, {bool transparent = false}) async {
+    _check();
+    final address = handle.address;
+    _saving++;
+    try {
+      await Isolate.run(() {
+        final n = Native.instance;
+        final ok = n.withUtf8(path, (s, len) => n.canvasSave(Pointer<Void>.fromAddress(address), s, len, transparent));
+        if (!ok) throw MPaintException(n.error);
+      });
+    } finally {
+      _saving--;
+      if (_saving == 0 && _disposeWhenSaved) _free();
+    }
+  }
+
+  /// Like [save], but blocks the calling isolate.
+  void saveSync(String path, {bool transparent = false}) {
+    _check();
+    final ok = _n.withUtf8(path, (s, len) => _n.canvasSave(handle, s, len, transparent));
+    if (!ok) throw MPaintException(_n.error);
+  }
+
+  int _saving = 0;
+  bool _disposeWhenSaved = false;
 
   /// Adds an empty layer at [index] (0 is the bottom; past the end means on
   /// top) and returns its id. Undoable.
@@ -319,9 +394,18 @@ class MPaintCanvas {
     }
   }
 
+  /// Frees the canvas. A save still running finishes first.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    if (_saving > 0) {
+      _disposeWhenSaved = true;
+    } else {
+      _free();
+    }
+  }
+
+  void _free() {
     _n.canvasFree(handle);
     calloc.free(_samples);
   }

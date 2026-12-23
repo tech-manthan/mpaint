@@ -13,7 +13,7 @@ pub(crate) struct Slot {
 }
 
 pub(crate) struct Page {
-    pub _texture: wgpu::Texture,
+    pub texture: wgpu::Texture,
     /// The whole array, for sampling.
     pub array_view: wgpu::TextureView,
     /// One view per layer, for drawing into.
@@ -101,7 +101,7 @@ impl TilePool {
             })
             .collect();
         self.pages.push(Page {
-            _texture: texture,
+            texture,
             array_view,
             layer_views,
         });

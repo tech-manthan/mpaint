@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::{Brush, Color, PenSample, StrokeBuilder, StrokeOptions, ViewTransform};
-use mpaint_gpu::{GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, RenderTarget};
+use std::collections::HashMap;
+use std::path::Path;
+
+use mpaint_format::{Document, LayerData};
+use mpaint_gpu::{GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, LayerTiles, RenderTarget};
 
 use crate::Error;
 
@@ -96,6 +100,7 @@ enum Command {
     SetDesk(Color),
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
+    ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
     Shutdown,
 }
 
@@ -103,6 +108,7 @@ struct Shared {
     stats: Mutex<CanvasStats>,
     layers: Mutex<Vec<LayerInfo>>,
     on_frame: Mutex<Option<Arc<FrameCallback>>>,
+    names: Mutex<HashMap<LayerId, String>>,
 }
 
 /// A canvas. Cheap calls that queue work for the canvas's render thread.
@@ -111,18 +117,51 @@ pub struct Canvas {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     size: (u32, u32),
+    background: Color,
     next_layer: AtomicU64,
 }
 
 impl Canvas {
-    pub(crate) fn spawn(ctx: Arc<GpuContext>, spec: CanvasSpec) -> Result<Canvas, Error> {
+    pub(crate) fn spawn(
+        ctx: Arc<GpuContext>,
+        spec: CanvasSpec,
+        doc: Option<Document>,
+    ) -> Result<Canvas, Error> {
         // Made here so size errors reach the caller.
-        let gpu = GpuCanvas::new(&ctx, spec.width, spec.height, spec.background)?;
+        let mut gpu = GpuCanvas::new(&ctx, spec.width, spec.height, spec.background)?;
+        let mut names = HashMap::new();
+        if let Some(doc) = doc {
+            let (w, h) = (doc.width, doc.height);
+            if (w, h) != (spec.width, spec.height) {
+                return Err(Error::SizeMismatch(spec.width, spec.height, w, h));
+            }
+            let (tiles, layer_names): (Vec<LayerTiles>, Vec<String>) = doc
+                .layers
+                .into_iter()
+                .map(|l| {
+                    (
+                        LayerTiles {
+                            id: 0,
+                            props: LayerProps {
+                                opacity: l.opacity,
+                                visible: l.visible,
+                                blend: l.blend,
+                            },
+                            tiles: l.tiles.into_iter().collect(),
+                        },
+                        l.name,
+                    )
+                })
+                .unzip();
+            let ids = gpu.load_layers(&ctx, tiles)?;
+            names.extend(ids.into_iter().zip(layer_names));
+        }
         let (tx, rx) = crossbeam_channel::unbounded();
         let shared = Arc::new(Shared {
             stats: Mutex::new(CanvasStats::default()),
             layers: Mutex::new(gpu.layers()),
             on_frame: Mutex::new(None),
+            names: Mutex::new(names),
         });
         let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
@@ -150,6 +189,7 @@ impl Canvas {
             shared,
             thread: Some(thread),
             size: (spec.width, spec.height),
+            background: spec.background.sanitized(),
             next_layer,
         })
     }
@@ -297,6 +337,70 @@ impl Canvas {
 
     pub fn stats(&self) -> CanvasStats {
         self.shared.stats.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    /// A layer's name. Layers that were never named are called "Layer"
+    /// and their id.
+    pub fn layer_name(&self, id: LayerId) -> String {
+        self.shared
+            .names
+            .lock()
+            .ok()
+            .and_then(|n| n.get(&id).cloned())
+            .unwrap_or_else(|| format!("Layer {id}"))
+    }
+
+    /// Renames a layer (not undoable). Names are cut to 256 characters.
+    pub fn set_layer_name(&self, id: LayerId, name: &str) {
+        let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
+        if let Ok(mut n) = self.shared.names.lock() {
+            n.insert(id, name);
+        }
+        if let Ok(mut s) = self.shared.stats.lock() {
+            s.layers_revision += 1;
+        }
+    }
+
+    /// The drawing as a [`Document`], waiting for queued work first. A
+    /// stroke still in progress is left out. Reads every tile back from the
+    /// GPU, so it takes a moment on big canvases.
+    pub fn document(&self) -> Result<Document, Error> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::ReadLayers(tx));
+        let layers = rx.recv().map_err(|_| Error::CanvasGone)??;
+        Ok(Document {
+            width: self.size.0,
+            height: self.size.1,
+            background: self.background,
+            layers: layers
+                .into_iter()
+                .map(|l| LayerData {
+                    name: self.layer_name(l.id),
+                    opacity: l.props.opacity,
+                    visible: l.props.visible,
+                    blend: l.props.blend,
+                    tiles: l.tiles.into_iter().collect(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Saves the drawing by the path's extension: `.mpaint`, `.ora`, `.png`
+    /// or `.jpg`. The render thread is busy only while tiles are read back;
+    /// compressing and writing happen on the calling thread, so call this
+    /// off the UI thread.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), Error> {
+        self.save_with(path, false)
+    }
+
+    /// Like [`Canvas::save`]; with `transparent`, a PNG leaves out the
+    /// background colour.
+    pub fn save_with(&self, path: impl AsRef<Path>, transparent: bool) -> Result<(), Error> {
+        let path = path.as_ref();
+        // Check the name before the slow read-back.
+        mpaint_format::FileKind::from_path(path)
+            .ok_or_else(|| Error::UnknownFileType(path.display().to_string()))?;
+        crate::write_document(&self.document()?, path, transparent)
     }
 
     /// The whole canvas as straight RGBA8, waiting for queued work first.
@@ -528,6 +632,10 @@ impl Worker {
                 // and stats() once it returns.
                 self.publish_counters();
                 let _ = reply.send(self.gpu.read_pixels(&self.ctx).map_err(Error::from));
+            }
+            Command::ReadLayers(reply) => {
+                self.publish_counters();
+                let _ = reply.send(self.gpu.read_layers(&self.ctx).map_err(Error::from));
             }
             Command::Shutdown => return false,
         }

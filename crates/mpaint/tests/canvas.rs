@@ -13,9 +13,11 @@ use mpaint::{
     Brush, BrushPreset, CanvasSpec, Color, Engine, EngineConfig, PenSample, Target, ViewTransform,
 };
 
+/// One GPU device for the whole test binary (see mpaint-gpu's tests).
 fn engine() -> Option<Engine> {
-    match Engine::new(EngineConfig::default()) {
-        Ok(e) => Some(e),
+    static ENGINE: std::sync::OnceLock<Result<Engine, String>> = std::sync::OnceLock::new();
+    match ENGINE.get_or_init(|| Engine::new(EngineConfig::default()).map_err(|e| e.to_string())) {
+        Ok(e) => Some(e.clone()),
         Err(e) => {
             assert!(
                 std::env::var_os("MPAINT_REQUIRE_GPU").is_none(),
@@ -191,4 +193,120 @@ fn layers_through_the_queue() {
         canvas.layers().iter().map(|l| l.id).collect::<Vec<_>>(),
         vec![base, top]
     );
+}
+
+fn max_diff(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("mpaint-test-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn painted_canvas(engine: &Engine) -> mpaint::Canvas {
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(600, 300).background(Color::rgba(0.95, 0.9, 0.8, 1.0)))
+        .unwrap();
+    canvas.set_brush(Brush::preset(BrushPreset::Ink));
+    canvas.set_color(Color::rgba(0.7, 0.1, 0.1, 1.0));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..80)
+            .map(|i| {
+                PenSample::new(
+                    20.0 + i as f32 * 7.0,
+                    150.0 + (i as f32 * 0.2).sin() * 60.0,
+                    0.9,
+                )
+            })
+            .collect(),
+    );
+    canvas.end_stroke();
+    let top = canvas.add_layer(1);
+    canvas.set_layer_name(top, "Ink & colour");
+    canvas.set_layer_props(
+        top,
+        mpaint::LayerProps {
+            opacity: 0.7,
+            visible: true,
+            blend: mpaint::BlendMode::Multiply,
+        },
+        false,
+    );
+    canvas.set_brush(Brush::preset(BrushPreset::Airbrush));
+    canvas.set_color(Color::rgba(0.1, 0.4, 0.9, 1.0));
+    canvas.begin_stroke(top);
+    canvas.push_samples(
+        (0..40)
+            .map(|i| PenSample::new(300.0, 20.0 + i as f32 * 6.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    canvas
+}
+
+#[test]
+fn save_and_open_every_file_type() {
+    let Some(engine) = engine() else { return };
+    let canvas = painted_canvas(&engine);
+    let picture = canvas.snapshot().unwrap();
+    let dir = temp_dir("files");
+
+    // The project file gives back the same pixels, names and history-free canvas.
+    let project = dir.join("drawing.mpaint");
+    canvas.save(&project).unwrap();
+    assert!(!dir.join("drawing.mpaint.partial").exists());
+    let opened = engine.open(&project).unwrap();
+    assert_eq!(opened.size(), (600, 300));
+    assert!(
+        opened.snapshot().unwrap() == picture,
+        "project reopens pixel for pixel"
+    );
+    let layers = opened.layers();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(opened.layer_name(layers[1].id), "Ink & colour");
+    assert_eq!(layers[1].props.blend, mpaint::BlendMode::Multiply);
+    assert_eq!(opened.stats().undo_steps, 0);
+    // New layers after opening get fresh ids.
+    let new = opened.add_layer(2);
+    assert!(layers.iter().all(|l| l.id != new));
+
+    // OpenRaster: same within a level of rounding.
+    let ora = dir.join("drawing.ora");
+    canvas.save(&ora).unwrap();
+    let from_ora = engine.open(&ora).unwrap().snapshot().unwrap();
+    let worst = max_diff(&from_ora, &picture);
+    assert!(worst <= 2, "ORA differs by {worst}");
+
+    // PNG and JPEG open as one layer.
+    for name in ["flat.png", "flat.jpg"] {
+        let p = dir.join(name);
+        canvas.save(&p).unwrap();
+        let c = engine.open(&p).unwrap();
+        assert_eq!(c.size(), (600, 300));
+        assert_eq!(c.layers().len(), 1);
+    }
+    let png = image::open(dir.join("flat.png")).unwrap().to_rgba8();
+    let worst = max_diff(png.as_raw(), &picture);
+    assert!(worst <= 2, "PNG export differs from the screen by {worst}");
+    canvas.save_with(dir.join("clear.png"), true).unwrap();
+    let clear = image::open(dir.join("clear.png")).unwrap().to_rgba8();
+    assert_eq!(clear.get_pixel(5, 5)[3], 0, "unpainted area is see-through");
+
+    // Bad names and files fail cleanly.
+    assert!(matches!(
+        canvas.save(dir.join("drawing.psd")),
+        Err(mpaint::Error::UnknownFileType(_))
+    ));
+    std::fs::write(dir.join("broken.mpaint"), b"not a zip").unwrap();
+    assert!(engine.open(dir.join("broken.mpaint")).is_err());
+    assert!(engine.open(dir.join("missing.ora")).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }

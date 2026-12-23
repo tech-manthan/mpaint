@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    5
+    6
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -165,17 +165,143 @@ pub unsafe extern "C" fn mpaint_canvas_new(
             return std::ptr::null_mut();
         };
         let spec = CanvasSpec::new(width, height).background(Color::from_argb32(background));
-        match e.engine.new_canvas(spec) {
-            Ok(canvas) => Box::into_raw(Box::new(MpCanvas {
-                canvas,
-                engine: e.engine.clone(),
-                #[cfg(target_os = "android")]
-                window: Mutex::new(None),
-            })),
-            Err(err) => {
-                set_error(err.to_string());
-                std::ptr::null_mut()
+        wrap_canvas(e, e.engine.new_canvas(spec))
+    })
+}
+
+fn wrap_canvas(e: &MpEngine, made: Result<Canvas, mpaint::Error>) -> *mut MpCanvas {
+    match made {
+        Ok(canvas) => Box::into_raw(Box::new(MpCanvas {
+            canvas,
+            engine: e.engine.clone(),
+            #[cfg(target_os = "android")]
+            window: Mutex::new(None),
+        })),
+        Err(err) => {
+            set_error(err.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Reads `len` bytes of UTF-8 at `ptr`. None for null or bad UTF-8.
+unsafe fn utf8<'a>(ptr: *const c_char, len: usize) -> Option<&'a str> {
+    if ptr.is_null() || len > 1 << 20 {
+        return None;
+    }
+    // SAFETY: the caller gives `len` readable bytes at `ptr`.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+    std::str::from_utf8(bytes).ok()
+}
+
+/// Opens a drawing file (`.mpaint`, `.ora`, `.png`, `.jpg`) as a new canvas.
+/// `path` is UTF-8, `len` bytes, no NUL needed. Slow for big files: call it
+/// off the UI thread. Returns null on failure (see `mpaint_last_error`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_open(
+    engine: *const MpEngine,
+    path: *const c_char,
+    len: usize,
+) -> *mut MpCanvas {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: pointer from mpaint_engine_new or null.
+        let Some(e) = (unsafe { engine.as_ref() }) else {
+            set_error("no engine");
+            return std::ptr::null_mut();
+        };
+        // SAFETY: as documented.
+        let Some(path) = (unsafe { utf8(path, len) }) else {
+            set_error("bad path");
+            return std::ptr::null_mut();
+        };
+        wrap_canvas(e, e.engine.open(path))
+    })
+}
+
+/// Saves the drawing by the path's extension (`.mpaint`, `.ora`, `.png`,
+/// `.jpg`). With `transparent`, a PNG leaves out the background colour.
+/// Blocks while tiles are read back and the file is written: call it off
+/// the UI thread. Returns false on failure (see `mpaint_last_error`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_save(
+    canvas: *const MpCanvas,
+    path: *const c_char,
+    len: usize,
+    transparent: bool,
+) -> bool {
+    guard(false, || {
+        // SAFETY: as documented.
+        let (Some(c), Some(path)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(path, len) })
+        else {
+            set_error("no canvas or bad path");
+            return false;
+        };
+        match c.canvas.save_with(path, transparent) {
+            Ok(()) => true,
+            Err(e) => {
+                set_error(e.to_string());
+                false
             }
+        }
+    })
+}
+
+/// The canvas size in pixels. False for a null canvas.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_size(
+    canvas: *const MpCanvas,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let (w, h) = c.canvas.size();
+        // SAFETY: the caller gives writable pointers or null.
+        unsafe {
+            if let Some(o) = width.as_mut() {
+                *o = w;
+            }
+            if let Some(o) = height.as_mut() {
+                *o = h;
+            }
+        }
+        true
+    })
+}
+
+/// Copies a layer's name (UTF-8, NUL-terminated, cut to `len`) and returns
+/// its full length in bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_layer_name(
+    canvas: *const MpCanvas,
+    layer: u64,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        match unsafe { canvas_ref(canvas) } {
+            Some(c) => copy_str(&c.canvas.layer_name(layer), buf, len),
+            None => 0,
+        }
+    })
+}
+
+/// Renames a layer. `name` is UTF-8, `len` bytes. Not undoable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_layer_name(
+    canvas: *const MpCanvas,
+    layer: u64,
+    name: *const c_char,
+    len: usize,
+) {
+    guard((), || {
+        // SAFETY: as documented.
+        if let (Some(c), Some(name)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(name, len) }) {
+            c.canvas.set_layer_name(layer, name);
         }
     })
 }
@@ -630,7 +756,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 33] = [
+    let list: [*const c_void; 38] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -664,6 +790,11 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_move_layer as *const c_void,
         mpaint_canvas_set_layer_props as *const c_void,
         mpaint_canvas_record_layer_props as *const c_void,
+        mpaint_canvas_open as *const c_void,
+        mpaint_canvas_save as *const c_void,
+        mpaint_canvas_size as *const c_void,
+        mpaint_canvas_layer_name as *const c_void,
+        mpaint_canvas_set_layer_name as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -733,6 +864,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 33);
+        assert_eq!(mpaint_symbols(), 38);
     }
 }

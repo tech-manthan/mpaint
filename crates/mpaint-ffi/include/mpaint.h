@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 5. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 6. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -58,6 +58,12 @@ size_t mpaint_engine_adapter_name(const MpEngine *engine, char *buf, size_t len)
 
 MpCanvas *mpaint_canvas_new(const MpEngine *engine, uint32_t width, uint32_t height, uint32_t background);
 void mpaint_canvas_free(MpCanvas *canvas);
+bool mpaint_canvas_size(const MpCanvas *canvas, uint32_t *width, uint32_t *height);
+
+/* Files: .mpaint (project), .ora (OpenRaster), .png, .jpg. Paths are UTF-8,
+   len bytes, no NUL needed. Both calls block; run them off the UI thread. */
+MpCanvas *mpaint_canvas_open(const MpEngine *engine, const char *path, size_t len);
+bool mpaint_canvas_save(const MpCanvas *canvas, const char *path, size_t len, bool transparent);
 
 bool mpaint_canvas_set_brush_preset(const MpCanvas *canvas, uint32_t preset);
 void mpaint_canvas_set_brush(const MpCanvas *canvas, float radius, float hardness, float flow, float opacity,
@@ -87,6 +93,9 @@ void mpaint_canvas_set_layer_props(const MpCanvas *canvas, uint64_t layer, float
                                    bool record);
 void mpaint_canvas_record_layer_props(const MpCanvas *canvas, uint64_t layer, float opacity, bool visible,
                                       uint32_t blend);
+/* Layer names are UTF-8. layer_name returns the full length in bytes. */
+size_t mpaint_canvas_layer_name(const MpCanvas *canvas, uint64_t layer, char *buf, size_t len);
+void mpaint_canvas_set_layer_name(const MpCanvas *canvas, uint64_t layer, const char *name, size_t len);
 
 /* vx = a*x + c*y + tx, vy = b*x + d*y + ty, in target pixels. */
 void mpaint_canvas_set_view(const MpCanvas *canvas, float a, float b, float c, float d, float tx, float ty);

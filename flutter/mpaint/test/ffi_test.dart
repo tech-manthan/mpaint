@@ -57,4 +57,47 @@ void main() {
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('saves and opens drawings', () async {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 300, height: 120, background: const Color(0xFFEEDDCC));
+    canvas.setBrushPreset(BrushPreset.ink);
+    canvas.beginStroke();
+    final v = Float32List(sampleStride * 40);
+    for (var i = 0; i < 40; i++) {
+      v.setAll(i * sampleStride, [20.0 + i * 6, 60, 1, 0, 0, i * 4.0, 0]);
+    }
+    canvas.pushSamples(v);
+    canvas.endStroke();
+    final top = canvas.addLayer();
+    canvas.renameLayer(top, 'Ink ✍️');
+    final picture = canvas.snapshot();
+    final dir = Directory.systemTemp.createTempSync('mpaint_dart');
+    try {
+      final path = '${dir.path}/drawing.mpaint';
+      await canvas.save(path);
+      final opened = await engine.openCanvas(path);
+      expect([opened.width, opened.height], [300, 120]);
+      expect(opened.layers.map((l) => l.name).last, 'Ink ✍️');
+      expect(opened.snapshot(), picture);
+      expect(opened.stats.canUndo, isFalse);
+      opened.dispose();
+
+      canvas.saveSync('${dir.path}/flat.png');
+      final png = engine.openCanvasSync('${dir.path}/flat.png');
+      expect(png.layers.length, 1);
+      png.dispose();
+
+      await expectLater(canvas.save('${dir.path}/x.psd'), throwsA(isA<MPaintException>()));
+      await expectLater(engine.openCanvas('${dir.path}/missing.ora'), throwsA(isA<MPaintException>()));
+      // Dispose while a save runs: the save still finishes.
+      final pending = canvas.save('${dir.path}/late.ora');
+      canvas.dispose();
+      await pending;
+      expect(File('${dir.path}/late.ora').existsSync(), isTrue);
+    } finally {
+      dir.deleteSync(recursive: true);
+      engine.dispose();
+    }
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

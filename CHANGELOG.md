@@ -12,5 +12,10 @@ API; every change is listed here.
   display pass with zoom and rotation; tested against the CPU renderer.
 - mpaint: engine, canvas and render thread with a command queue.
 - mpaint-ffi: C API, Android Surface and iOS IOSurface targets.
+- mpaint-format: `.mpaint` project file (zip of LZ4 tiles and a JSON
+  manifest), OpenRaster read and write, PNG and JPEG export, with checks
+  against damaged files.
+- mpaint: `Canvas::save`, `Engine::open`, `Canvas::document`, layer names.
+- mpaint-ffi: C API version 6 adds open, save, canvas size and layer names.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.
