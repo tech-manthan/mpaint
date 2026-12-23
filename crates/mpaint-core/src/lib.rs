@@ -26,6 +26,7 @@ pub mod brush;
 pub mod color;
 pub mod dab;
 pub mod geom;
+pub mod grain;
 pub mod input;
 pub mod smoothing;
 pub mod stroke;

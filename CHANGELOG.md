@@ -17,5 +17,10 @@ API; every change is listed here.
   against damaged files.
 - mpaint: `Canvas::save`, `Engine::open`, `Canvas::document`, layer names.
 - mpaint-ffi: C API version 6 adds open, save, canvas size and layer names.
+- Paper grain: a tiling grain texture made from fixed integer maths
+  (`mpaint_core::grain`), applied per stroke on the GPU and CPU alike.
+  Brushes gain `grain` and `grain_scale`; the pencil shows a little grain and
+  the new Charcoal preset a lot. C API version 7 adds both to `set_brush`.
+- The CPU eraser now uses the tip shape too, as the GPU one does.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

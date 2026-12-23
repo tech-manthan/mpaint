@@ -5,13 +5,16 @@
 struct CompositeUniform {
     // layer array index (-1 none), stroke array index (-1 none), mode, first
     idx: vec4<i32>,
-    // layer opacity, stroke opacity
+    // layer opacity, stroke opacity, stroke grain strength, grain scale
     f: vec4<f32>,
     // background, premultiplied (used when `first` is 1)
     bg: vec4<f32>,
+    // tile origin in canvas pixels
+    origin: vec4<f32>,
 };
 
 @group(0) @binding(0) var below_tex: texture_2d<f32>;
+@group(0) @binding(1) var grain_tex: texture_2d<f32>;
 @group(1) @binding(0) var layer_tiles: texture_2d_array<f32>;
 @group(2) @binding(0) var stroke_tiles: texture_2d_array<f32>;
 @group(3) @binding(0) var<uniform> u: CompositeUniform;
@@ -138,7 +141,11 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let below = select(textureLoad(below_tex, p, 0), u.bg, u.idx.w == 1);
     let layer_texel = textureLoad(layer_tiles, p, max(u.idx.x, 0), 0);
     var src = select(vec4<f32>(0.0), layer_texel, u.idx.x >= 0);
-    let stroke_texel = textureLoad(stroke_tiles, p, max(u.idx.y, 0), 0) * u.f.y;
+    // Paper grain on the live stroke, as fs_merge applies it when merging.
+    let gi = vec2<i32>(floor((u.origin.xy + pos.xy) / max(u.f.w, 0.5)));
+    let g = textureLoad(grain_tex, ((gi % 256) + 256) % 256, 0).r;
+    let grain = 1.0 - u.f.z * (1.0 - g);
+    let stroke_texel = textureLoad(stroke_tiles, p, max(u.idx.y, 0), 0) * (u.f.y * grain);
     src = select(src, stroke_texel + src * (1.0 - stroke_texel.a), u.idx.y >= 0);
     return composite(u.idx.z, below, src, u.f.x);
 }

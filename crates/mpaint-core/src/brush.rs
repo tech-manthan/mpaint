@@ -68,6 +68,10 @@ pub struct Brush {
     /// How much pen tilt flattens the tip along the tilt, 0 (none) to 1, as
     /// when shading with the side of a pencil.
     pub tilt_shape: f32,
+    /// How much paper grain shows in the stroke, 0 (none) to 1.
+    pub grain: f32,
+    /// Size of the grain: pixels per grain texel, 0.5 to 16.
+    pub grain_scale: f32,
 }
 
 /// The brushes that ship with the library as examples.
@@ -77,6 +81,7 @@ pub enum BrushPreset {
     Pencil = 0,
     Ink = 1,
     Airbrush = 2,
+    Charcoal = 3,
 }
 
 impl BrushPreset {
@@ -85,6 +90,7 @@ impl BrushPreset {
             0 => Some(BrushPreset::Pencil),
             1 => Some(BrushPreset::Ink),
             2 => Some(BrushPreset::Airbrush),
+            3 => Some(BrushPreset::Charcoal),
             _ => None,
         }
     }
@@ -106,6 +112,8 @@ impl Brush {
                 angle: 0.0,
                 roundness: 1.0,
                 tilt_shape: 0.6,
+                grain: 0.45,
+                grain_scale: 1.0,
             },
             BrushPreset::Ink => Brush {
                 name: "Ink".into(),
@@ -120,6 +128,8 @@ impl Brush {
                 angle: 0.0,
                 roundness: 1.0,
                 tilt_shape: 0.0,
+                grain: 0.0,
+                grain_scale: 1.0,
             },
             BrushPreset::Airbrush => Brush {
                 name: "Airbrush".into(),
@@ -134,6 +144,24 @@ impl Brush {
                 angle: 0.0,
                 roundness: 1.0,
                 tilt_shape: 0.0,
+                grain: 0.0,
+                grain_scale: 1.0,
+            },
+            BrushPreset::Charcoal => Brush {
+                name: "Charcoal".into(),
+                radius: 14.0,
+                hardness: 0.55,
+                flow: 0.55,
+                opacity: 1.0,
+                spacing: 0.1,
+                size_pressure: PressureCurve::new(0.5, 1.0),
+                flow_pressure: PressureCurve::new(0.15, 1.2),
+                smoothing: 0.1,
+                angle: 0.0,
+                roundness: 0.7,
+                tilt_shape: 0.5,
+                grain: 0.9,
+                grain_scale: 1.5,
             },
         }
     }
@@ -161,6 +189,8 @@ impl Brush {
         };
         self.roundness = fix(self.roundness, 0.05, 1.0, 1.0);
         self.tilt_shape = fix(self.tilt_shape, 0.0, 1.0, 0.0);
+        self.grain = fix(self.grain, 0.0, 1.0, 0.0);
+        self.grain_scale = fix(self.grain_scale, 0.5, 16.0, 1.0);
         self
     }
 

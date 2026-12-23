@@ -95,6 +95,19 @@ fn uniform_entry(
     }
 }
 
+pub(crate) fn texture_2d_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 fn array_texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -167,6 +180,7 @@ impl Pipelines {
             entries: &[
                 array_texture_entry(0, false),
                 uniform_entry(1, true, wgpu::ShaderStages::FRAGMENT),
+                texture_2d_entry(2),
             ],
         });
         let merge_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

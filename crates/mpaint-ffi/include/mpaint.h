@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 6. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 7. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -47,7 +47,7 @@ typedef struct MpLayer {
  * (0 pen, 1 finger, 2 mouse, 3 eraser). x and y are canvas pixels. */
 #define MPAINT_SAMPLE_STRIDE 7
 
-enum { MPAINT_BRUSH_PENCIL = 0, MPAINT_BRUSH_INK = 1, MPAINT_BRUSH_AIRBRUSH = 2 };
+enum { MPAINT_BRUSH_PENCIL = 0, MPAINT_BRUSH_INK = 1, MPAINT_BRUSH_AIRBRUSH = 2, MPAINT_BRUSH_CHARCOAL = 3 };
 
 uint32_t mpaint_api_version(void);
 size_t mpaint_last_error(char *buf, size_t len);
@@ -68,7 +68,8 @@ bool mpaint_canvas_save(const MpCanvas *canvas, const char *path, size_t len, bo
 bool mpaint_canvas_set_brush_preset(const MpCanvas *canvas, uint32_t preset);
 void mpaint_canvas_set_brush(const MpCanvas *canvas, float radius, float hardness, float flow, float opacity,
                              float spacing, float size_min, float size_gamma, float flow_min, float flow_gamma,
-                             float smoothing, float angle, float roundness, float tilt_shape);
+                             float smoothing, float angle, float roundness, float tilt_shape, float grain,
+                             float grain_scale);
 void mpaint_canvas_set_color(const MpCanvas *canvas, uint32_t argb);
 
 void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint64_t layer);

@@ -17,13 +17,16 @@ struct CompositeUniform {
     idx: [i32; 4],
     f: [f32; 4],
     bg: [f32; 4],
+    origin: [f32; 4],
 }
 
 /// One layer's part in a tile.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LayerPass {
     pub layer: Option<Slot>,
-    pub stroke: Option<(Slot, f32)>,
+    /// The live stroke on this layer: its tile, opacity and grain
+    /// (strength, scale).
+    pub stroke: Option<(Slot, f32, (f32, f32))>,
     pub mode: u32,
     pub opacity: f32,
 }
@@ -31,6 +34,8 @@ pub(crate) struct LayerPass {
 /// Rebuild one composite tile from its layers.
 pub(crate) struct TileJob {
     pub target: Slot,
+    /// Top-left of the tile in canvas pixels.
+    pub origin: [f32; 2],
     pub passes: Vec<LayerPass>,
 }
 
@@ -63,14 +68,17 @@ fn texture_entry(binding: u32, dim: wgpu::TextureViewDimension) -> wgpu::BindGro
 }
 
 impl Compositor {
-    pub fn new(device: &wgpu::Device, align: u64) -> Self {
+    pub fn new(device: &wgpu::Device, align: u64, grain: &wgpu::TextureView) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mpaint composite.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
         });
         let below_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint composite below"),
-            entries: &[texture_entry(0, wgpu::TextureViewDimension::D2)],
+            entries: &[
+                texture_entry(0, wgpu::TextureViewDimension::D2),
+                texture_entry(1, wgpu::TextureViewDimension::D2),
+            ],
         });
         let array_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint composite tiles"),
@@ -150,10 +158,16 @@ impl Compositor {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mpaint composite below"),
                 layout: &below_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(v),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(v),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(grain),
+                    },
+                ],
             })
         };
         let below_groups = [below(&s0), below(&s1)];
@@ -268,12 +282,18 @@ impl Compositor {
                 let u = CompositeUniform {
                     idx: [
                         p.layer.map_or(-1, |s| s.layer as i32),
-                        p.stroke.map_or(-1, |(s, _)| s.layer as i32),
+                        p.stroke.map_or(-1, |(s, _, _)| s.layer as i32),
                         p.mode as i32,
                         i32::from(i == 0),
                     ],
-                    f: [p.opacity, p.stroke.map_or(0.0, |(_, o)| o), 0.0, 0.0],
+                    f: [
+                        p.opacity,
+                        p.stroke.map_or(0.0, |(_, o, _)| o),
+                        p.stroke.map_or(0.0, |(_, _, g)| g.0),
+                        p.stroke.map_or(1.0, |(_, _, g)| g.1),
+                    ],
                     bg: background,
+                    origin: [job.origin[0], job.origin[1], 0.0, 0.0],
                 };
                 bytes.extend_from_slice(bytemuck::bytes_of(&u));
                 bytes.resize(bytes.len().next_multiple_of(self.align as usize), 0);
@@ -337,7 +357,7 @@ impl Compositor {
                 pass.set_bind_group(1, layer_group, &[]);
                 let stroke_group = p
                     .stroke
-                    .and_then(|(s, _)| self.stroke_groups.get(s.page as usize))
+                    .and_then(|(s, _, _)| self.stroke_groups.get(s.page as usize))
                     .unwrap_or(&self.dummy_stroke_group);
                 pass.set_bind_group(2, stroke_group, &[]);
                 pass.set_bind_group(3, &self.uniform_group, &[offset]);

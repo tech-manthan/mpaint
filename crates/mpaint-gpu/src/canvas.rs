@@ -263,6 +263,8 @@ pub struct GpuCanvas {
     stroke_layer: Option<LayerId>,
     next_layer_id: LayerId,
     stroke_opacity: f32,
+    /// Paper grain of the stroke in progress: strength and scale.
+    stroke_grain: (f32, f32),
     /// The stroke in progress removes paint straight from the layer.
     erasing: bool,
     /// Layer tiles as they were before the erase stroke touched them.
@@ -279,6 +281,8 @@ pub struct GpuCanvas {
     view_uniform: wgpu::Buffer,
     view_bind_group: wgpu::BindGroup,
     stamp_bind_group: Option<(u64, wgpu::BindGroup)>,
+    /// Paper grain for textured brushes.
+    grain_view: wgpu::TextureView,
     display_page_groups: Vec<wgpu::BindGroup>,
     composite_pool: TilePool,
     composite: HashMap<TileCoord, Slot>,
@@ -318,6 +322,7 @@ impl GpuCanvas {
                 resource: view_uniform.as_entire_binding(),
             }],
         });
+        let grain_view = grain_texture(ctx);
         let mut canvas = Self {
             width,
             height,
@@ -331,6 +336,7 @@ impl GpuCanvas {
             stroke_layer: None,
             next_layer_id: 1,
             stroke_opacity: 1.0,
+            stroke_grain: (0.0, 1.0),
             erasing: false,
             erase_before: HashMap::new(),
             undo: Vec::new(),
@@ -362,11 +368,12 @@ impl GpuCanvas {
             view_uniform,
             view_bind_group,
             stamp_bind_group: None,
+            compositor: Compositor::new(device, align, &grain_view),
+            grain_view,
             display_page_groups: Vec::new(),
             composite_pool: TilePool::new("mpaint composite tiles", LAYER_FORMAT, grid),
             composite: HashMap::new(),
             dirty: HashSet::new(),
-            compositor: Compositor::new(device, align),
             stats: GpuStats::default(),
         };
         // One page up front, so the display pass always has a texture to bind.
@@ -577,7 +584,18 @@ impl GpuCanvas {
             } else {
                 1.0
             };
+            self.stroke_grain = (0.0, 1.0);
         }
+    }
+
+    /// Sets the paper grain for the stroke in progress: `strength` 0..=1
+    /// and `scale` pixels per grain texel. Grain shows on the live stroke
+    /// and is kept when it merges; see `mpaint_core::grain`.
+    pub fn set_stroke_grain(&mut self, strength: f32, scale: f32) {
+        let fix =
+            |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        self.stroke_grain = (fix(strength, 0.0, 1.0, 0.0), fix(scale, 0.5, 16.0, 1.0));
+        self.dirty.extend(self.stroke.keys().copied());
     }
 
     /// Starts an eraser stroke on `layer`: dabs remove paint straight from
@@ -588,6 +606,7 @@ impl GpuCanvas {
             self.stroke_layer = Some(layer);
             self.erasing = true;
             self.stroke_opacity = 1.0;
+            self.stroke_grain = (0.0, 1.0);
         }
     }
 
@@ -819,9 +838,15 @@ impl GpuCanvas {
                 },
             };
             let offset = uniforms.len() as u32;
+            let (ox, oy) = tc.origin();
             let u = MergeUniform {
-                layer: [src.layer, 0, 0, 0],
-                opacity: [self.stroke_opacity, 0.0, 0.0, 0.0],
+                layer: [src.layer, ox as u32, oy as u32, 0],
+                opacity: [
+                    self.stroke_opacity,
+                    self.stroke_grain.0,
+                    self.stroke_grain.1,
+                    0.0,
+                ],
             };
             uniforms.extend_from_slice(bytemuck::bytes_of(&u));
             uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
@@ -852,6 +877,10 @@ impl GpuCanvas {
                                     std::mem::size_of::<MergeUniform>() as u64
                                 ),
                             }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&self.grain_view),
                         },
                     ],
                 })
@@ -1109,7 +1138,9 @@ impl GpuCanvas {
                 .filter_map(|l| {
                     let layer = l.tiles.get(&tc).copied();
                     let stroke = if self.stroke_layer == Some(l.id) {
-                        self.stroke.get(&tc).map(|s| (*s, self.stroke_opacity))
+                        self.stroke
+                            .get(&tc)
+                            .map(|s| (*s, self.stroke_opacity, self.stroke_grain))
                     } else {
                         None
                     };
@@ -1137,7 +1168,12 @@ impl GpuCanvas {
                     None => continue,
                 },
             };
-            jobs.push(TileJob { target, passes });
+            let (ox, oy) = tc.origin();
+            jobs.push(TileJob {
+                target,
+                origin: [ox as f32, oy as f32],
+                passes,
+            });
         }
         self.stats.composited_tiles = jobs.len() as u32;
         self.stats.composite_passes = jobs.iter().map(|j| j.passes.len() as u32).sum();
@@ -1567,6 +1603,43 @@ impl GpuCanvas {
         }
         Ok(out)
     }
+}
+
+/// Uploads the paper grain texture from mpaint-core.
+fn grain_texture(ctx: &GpuContext) -> wgpu::TextureView {
+    use mpaint_core::grain::{GRAIN_SIZE, grain_texture as bytes};
+    let size = wgpu::Extent3d {
+        width: GRAIN_SIZE,
+        height: GRAIN_SIZE,
+        depth_or_array_layers: 1,
+    };
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mpaint grain"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    ctx.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(GRAIN_SIZE),
+            rows_per_image: Some(GRAIN_SIZE),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
 }
 
 impl TileDraw {

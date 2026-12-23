@@ -102,9 +102,13 @@ class Native {
               Float,
               Float,
               Float,
+              Float,
+              Float,
             ),
             void Function(
               Pointer<Void>,
+              double,
+              double,
               double,
               double,
               double,
@@ -235,6 +239,8 @@ class Native {
   final bool Function(Pointer<Void>, int) setBrushPreset;
   final void Function(
     Pointer<Void>,
+    double,
+    double,
     double,
     double,
     double,

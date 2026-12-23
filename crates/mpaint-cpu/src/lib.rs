@@ -18,7 +18,6 @@
 
 use std::collections::HashMap;
 
-use mpaint_core::dab::coverage;
 use mpaint_core::{BlendMode, Color, Dab, Rect, TILE_SIZE, TileCoord};
 
 const TILE_PIXELS: usize = (TILE_SIZE * TILE_SIZE) as usize;
@@ -31,6 +30,9 @@ fn to_u8(v: f32) -> u8 {
 #[derive(Default, Clone)]
 pub struct StrokeBuffer {
     tiles: HashMap<TileCoord, Vec<[f32; 4]>>,
+    /// Paper grain strength and scale, applied when the stroke is shown or
+    /// merged (see `mpaint_core::grain`).
+    grain: (f32, f32),
 }
 
 impl StrokeBuffer {
@@ -40,6 +42,26 @@ impl StrokeBuffer {
 
     pub fn clear(&mut self) {
         self.tiles.clear();
+    }
+
+    /// Sets the paper grain for this stroke: strength 0..=1 and pixels per
+    /// grain texel.
+    pub fn set_grain(&mut self, strength: f32, scale: f32) {
+        self.grain = (strength.clamp(0.0, 1.0), scale.clamp(0.5, 16.0));
+    }
+
+    /// How much of the stroke shows at the pixel centre (`x`, `y`) after grain.
+    pub fn grain_factor(&self, x: f32, y: f32) -> f32 {
+        let (strength, scale) = self.grain;
+        if strength <= 0.0 {
+            1.0
+        } else {
+            mpaint_core::grain::apply_grain(
+                1.0,
+                strength,
+                mpaint_core::grain::grain_at(x, y, scale),
+            )
+        }
     }
 
     pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Vec<[f32; 4]>)> {
@@ -145,13 +167,20 @@ impl Layer {
     /// Merges a finished stroke into the layer with premultiplied "over" at
     /// `opacity`, the same maths as the GPU's fixed-function blend.
     pub fn merge_stroke(&mut self, stroke: &StrokeBuffer, opacity: f32) {
-        let op = opacity.clamp(0.0, 1.0);
+        let base = opacity.clamp(0.0, 1.0);
+        let s = TILE_SIZE as usize;
         for (tc, st) in stroke.tiles() {
+            let (ox, oy) = tc.origin();
             let tile = self
                 .tiles
                 .entry(*tc)
                 .or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
-            for (dst, src) in tile.iter_mut().zip(st.iter()) {
+            for (i, (dst, src)) in tile.iter_mut().zip(st.iter()).enumerate() {
+                let op = base
+                    * stroke.grain_factor(
+                        (ox + (i % s) as i64) as f32 + 0.5,
+                        (oy + (i / s) as i64) as f32 + 0.5,
+                    );
                 let sa = src[3] * op;
                 if sa <= 0.0 {
                     continue;
@@ -186,9 +215,9 @@ impl Layer {
                 let y1 = (r.max.y.ceil() as i64 - oy).clamp(0, s);
                 for ly in y0..y1 {
                     for lx in x0..x1 {
-                        let d =
-                            ((ox + lx) as f32 + 0.5 - dab.x).hypot((oy + ly) as f32 + 0.5 - dab.y);
-                        let k = 1.0 - coverage(d, dab.radius, dab.hardness) * dab.color[3];
+                        // Same tip shape and grain as painting.
+                        let c = dab.coverage_at((ox + lx) as f32 + 0.5, (oy + ly) as f32 + 0.5);
+                        let k = 1.0 - c * dab.color[3];
                         if let Some(px) = tile.get_mut((ly * s + lx) as usize) {
                             for v in px.iter_mut() {
                                 *v = to_u8(f32::from(*v) / 255.0 * k);
@@ -224,7 +253,8 @@ pub fn composite(
                 if let Some((idx, stroke, op)) = live
                     && idx == li
                 {
-                    let st = stroke.pixel(x, y).map(|v| v * op);
+                    let g = stroke.grain_factor(x as f32 + 0.5, y as f32 + 0.5);
+                    let st = stroke.pixel(x, y).map(|v| v * op * g);
                     let k = 1.0 - st[3];
                     src = [
                         st[0] + src[0] * k,

@@ -30,6 +30,14 @@ void main() {
     expect(canvas.stats.dabs, greaterThan(10));
     expect(canvas.stats.canUndo, isTrue);
 
+    // Every brush value crosses the C API, grain included.
+    canvas.setBrush(BrushSettings.preset(BrushPreset.charcoal).copyWith(radius: 20));
+    canvas.beginStroke();
+    canvas.pushSamples(v);
+    canvas.endStroke();
+    canvas.undo();
+    canvas.setBrushPreset(BrushPreset.ink);
+
     canvas.beginStroke(erase: true);
     canvas.pushSamples(v);
     canvas.endStroke();
@@ -37,6 +45,7 @@ void main() {
     canvas.undo();
     expect(canvas.snapshot()[(50 * 200 + 100) * 4], lessThan(40));
     expect(canvas.stats.redoSteps, 1);
+    expect(BrushPreset.values.map((p) => p.id), [0, 1, 2, 3]);
 
     final base = canvas.layers.single.id;
     final top = canvas.addLayer();

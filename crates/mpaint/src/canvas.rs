@@ -522,6 +522,8 @@ impl Worker {
                     self.gpu.begin_erase(layer);
                 } else {
                     self.gpu.begin_stroke(layer, self.brush.opacity);
+                    self.gpu
+                        .set_stroke_grain(self.brush.grain, self.brush.grain_scale);
                 }
                 self.stroke = self.gpu.is_stroking().then(|| {
                     StrokeBuilder::new(

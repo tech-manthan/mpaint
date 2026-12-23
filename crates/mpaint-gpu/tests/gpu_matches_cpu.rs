@@ -99,6 +99,7 @@ fn paint_both(
             ..Brush::preset(*preset)
         };
         let opacity = brush.opacity;
+        let grain = (brush.grain, brush.grain_scale);
         let mut b = StrokeBuilder::new(
             brush,
             StrokeOptions {
@@ -107,7 +108,9 @@ fn paint_both(
             },
         );
         gpu.begin_stroke(1, opacity);
+        gpu.set_stroke_grain(grain.0, grain.1);
         let mut cpu = StrokeBuffer::new();
+        cpu.set_grain(grain.0, grain.1);
         // Feed in small batches, as the input thread does.
         for chunk in samples.chunks(5) {
             let dabs = b.push(chunk);
@@ -169,6 +172,12 @@ fn strokes() -> Vec<(BrushPreset, Color, Vec<PenSample>)> {
                     p
                 })
                 .collect(),
+        ),
+        // Charcoal: heavy paper grain across a tile border.
+        (
+            BrushPreset::Charcoal,
+            Color::rgba(0.25, 0.2, 0.15, 1.0),
+            wave(160, 180.0, 380.0, 25.0),
         ),
         // Crosses tile borders at x=256 and y=256 diagonally.
         (
@@ -381,4 +390,48 @@ fn every_blend_mode_matches_cpu() {
         );
     }
     eprintln!("worst blend difference {} ({:?})", worst.0, worst.1);
+}
+
+#[test]
+fn grain_breaks_up_charcoal() {
+    // Charcoal over a flat area: with grain the pixels vary a lot, without
+    // it they are nearly the same.
+    let Some(ctx) = context() else { return };
+    let spread = |grain: f32| {
+        let mut c = GpuCanvas::new(ctx, 300, 120, Color::WHITE).unwrap();
+        let brush = Brush {
+            smoothing: 0.0,
+            radius: 40.0,
+            hardness: 1.0,
+            flow: 1.0,
+            grain,
+            ..Brush::preset(BrushPreset::Charcoal)
+        };
+        let mut b = StrokeBuilder::new(
+            brush,
+            StrokeOptions {
+                color: Color::BLACK,
+                ..Default::default()
+            },
+        );
+        c.begin_stroke(1, 1.0);
+        c.set_stroke_grain(grain, 1.5);
+        let samples: Vec<_> = (0..50)
+            .map(|i| PenSample::new(40.0 + i as f32 * 4.0, 60.0, 1.0))
+            .collect();
+        let dabs = b.push(&samples);
+        c.stamp(ctx, &dabs);
+        c.stamp(ctx, &b.finish());
+        c.end_stroke(ctx);
+        let px = c.read_pixels(ctx).unwrap();
+        // Red channel in the middle of the stroke.
+        let vals: Vec<f32> = (100..200)
+            .map(|x| f32::from(px[(60 * 300 + x) * 4]))
+            .collect();
+        let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+        (vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / vals.len() as f32).sqrt()
+    };
+    let (rough, smooth) = (spread(0.9), spread(0.0));
+    assert!(rough > 20.0, "grain spread {rough}");
+    assert!(smooth < 2.0, "plain spread {smooth}");
 }

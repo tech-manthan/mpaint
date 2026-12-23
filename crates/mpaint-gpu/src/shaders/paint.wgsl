@@ -30,7 +30,7 @@ struct StampOut {
     @location(0) center: vec2<f32>,
     @location(1) radius_hardness: vec2<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) shape: vec2<f32>,
+    @location(3) shape: vec4<f32>,
 };
 
 fn corner(vi: u32) -> vec2<f32> {
@@ -47,7 +47,7 @@ fn vs_stamp(@builtin(vertex_index) vi: u32, dab: DabIn) -> StampOut {
     out.center = dab.geom.xy;
     out.radius_hardness = dab.geom.zw;
     out.color = dab.color;
-    out.shape = dab.shape.xy;
+    out.shape = dab.shape;
     return out;
 }
 
@@ -78,12 +78,24 @@ fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
 // ---------------------------------------------------------------- merge ----
 
 struct MergeUniform {
+    // stroke array layer, tile origin x, tile origin y, unused
     layer: vec4<u32>,
+    // opacity, grain strength, grain scale, unused
     opacity: vec4<f32>,
 };
 
 @group(0) @binding(0) var stroke_tiles: texture_2d_array<f32>;
 @group(0) @binding(1) var<uniform> merge: MergeUniform;
+// Paper grain, 256 x 256, made by mpaint_core::grain.
+@group(0) @binding(2) var grain_tex: texture_2d<f32>;
+
+// Same as mpaint_core::grain::grain_at and apply_grain.
+fn grain_factor(p: vec2<f32>, strength: f32, scale: f32) -> f32 {
+    let i = vec2<i32>(floor(p / max(scale, 0.5)));
+    let m = ((i % 256) + 256) % 256;
+    let g = textureLoad(grain_tex, m, 0).r;
+    return 1.0 - strength * (1.0 - g);
+}
 
 @vertex
 fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -94,7 +106,8 @@ fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_merge(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(stroke_tiles, vec2<i32>(pos.xy), i32(merge.layer.x), 0);
-    return texel * merge.opacity.x;
+    let canvas = vec2<f32>(f32(merge.layer.y), f32(merge.layer.z)) + pos.xy;
+    return texel * merge.opacity.x * grain_factor(canvas, merge.opacity.y, merge.opacity.z);
 }
 
 // -------------------------------------------------------------- display ----

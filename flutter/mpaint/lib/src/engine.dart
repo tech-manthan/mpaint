@@ -164,6 +164,8 @@ class MPaintCanvas {
       b.angle,
       b.roundness,
       b.tiltShape,
+      b.grain,
+      b.grainScale,
     );
   }
 

@@ -3,7 +3,8 @@
 enum BrushPreset {
   pencil(0),
   ink(1),
-  airbrush(2);
+  airbrush(2),
+  charcoal(3);
 
   const BrushPreset(this.id);
   final int id;
@@ -25,6 +26,8 @@ class BrushSettings {
     this.angle = 0,
     this.roundness = 1,
     this.tiltShape = 0,
+    this.grain = 0,
+    this.grainScale = 1,
   });
 
   /// Dab radius in canvas pixels at full pressure.
@@ -62,6 +65,12 @@ class BrushSettings {
   /// How much pen tilt flattens the tip, 0 to 1 (shading with a pencil's side).
   final double tiltShape;
 
+  /// How much paper grain shows in strokes, 0 (none) to 1.
+  final double grain;
+
+  /// Size of the grain: canvas pixels per grain texel, 0.5 to 16.
+  final double grainScale;
+
   /// The same values as the engine's presets, as a starting point to edit.
   factory BrushSettings.preset(BrushPreset preset) => switch (preset) {
     BrushPreset.pencil => const BrushSettings(
@@ -74,6 +83,7 @@ class BrushSettings {
       flowGamma: 1.3,
       smoothing: 0.15,
       tiltShape: 0.6,
+      grain: 0.45,
     ),
     BrushPreset.ink => const BrushSettings(
       radius: 6,
@@ -94,9 +104,30 @@ class BrushSettings {
       flowGamma: 1.5,
       smoothing: 0.25,
     ),
+    BrushPreset.charcoal => const BrushSettings(
+      radius: 14,
+      hardness: 0.55,
+      flow: 0.55,
+      spacing: 0.1,
+      sizeMin: 0.5,
+      flowMin: 0.15,
+      flowGamma: 1.2,
+      smoothing: 0.1,
+      roundness: 0.7,
+      tiltShape: 0.5,
+      grain: 0.9,
+      grainScale: 1.5,
+    ),
   };
 
-  BrushSettings copyWith({double? radius, double? opacity, double? hardness, double? smoothing}) => BrushSettings(
+  BrushSettings copyWith({
+    double? radius,
+    double? opacity,
+    double? hardness,
+    double? smoothing,
+    double? grain,
+    double? grainScale,
+  }) => BrushSettings(
     radius: radius ?? this.radius,
     hardness: hardness ?? this.hardness,
     flow: flow,
@@ -110,5 +141,7 @@ class BrushSettings {
     angle: angle,
     roundness: roundness,
     tiltShape: tiltShape,
+    grain: grain ?? this.grain,
+    grainScale: grainScale ?? this.grainScale,
   );
 }
