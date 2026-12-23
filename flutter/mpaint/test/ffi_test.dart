@@ -72,6 +72,27 @@ void main() {
     Directory(dir).deleteSync(recursive: true);
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 
+  test('guide assist keeps strokes straight', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 300, height: 120);
+    canvas.setBrush(BrushSettings.preset(BrushPreset.technicalPen).copyWith(smoothing: 0));
+    canvas.guides = const MPaintGuides(MPaintGuideKind.grid, size: 30, assist: true);
+    expect(canvas.guides.assist, isTrue);
+    canvas.beginStroke();
+    final v = Float32List(sampleStride * 40);
+    for (var i = 0; i < 40; i++) {
+      v.setAll(i * sampleStride, [20.0 + i * 6, 60.0 + (i % 4) * 3 - i * 0.2, 1, 0, 0, i * 4.0, 0]);
+    }
+    canvas.pushSamples(v);
+    canvas.endStroke();
+    expect(canvas.pickColor(const Offset(150, 60))!.toARGB32() & 0xFF, lessThan(80));
+    expect(canvas.pickColor(const Offset(150, 52))!.toARGB32(), 0xFFFFFFFF);
+    expect(canvas.pickColor(const Offset(150, 68))!.toARGB32(), 0xFFFFFFFF);
+    expect(const MPaintGuides(MPaintGuideKind.grid, size: 30).lines(const Size(300, 120)).length, 9 + 3);
+    canvas.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
   test('paints a stroke through the C API', () {
     final engine = MPaintEngine.init();
     expect(engine.adapterName, isNotEmpty);

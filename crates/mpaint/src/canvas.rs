@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
 use mpaint_core::{
-    Brush, Color, PenSample, Shape, StrokeBuilder, StrokeOptions, Symmetry, ViewTransform,
+    Assist, Brush, Color, Guides, PenSample, Shape, StrokeBuilder, StrokeOptions, Symmetry,
+    ViewTransform,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -137,6 +138,7 @@ enum Command {
     SetMemoryBudget(u64),
     SnapShape(Sender<u32>),
     SetSymmetry(Symmetry),
+    SetGuides(Guides),
     Timelapse(
         Option<(std::path::PathBuf, u32)>,
         Sender<Result<u32, Error>>,
@@ -259,6 +261,8 @@ impl Canvas {
             symmetry: Symmetry::default(),
             timelapse: None,
             frame_due: false,
+            guides: Guides::default(),
+            assist: None,
             pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
@@ -406,6 +410,14 @@ impl Canvas {
     /// (see [`Symmetry`]). Painting and erasing repeat; smudging doesn't.
     pub fn set_symmetry(&self, symmetry: Symmetry) {
         self.send(Command::SetSymmetry(symmetry));
+    }
+
+    /// Shows nothing itself (apps draw the guide lines), but with
+    /// `assist` on, each following stroke runs straight along the guide
+    /// direction it starts closest to: grid lines, isometric lines, or
+    /// lines to a vanishing point.
+    pub fn set_guides(&self, guides: Guides) {
+        self.send(Command::SetGuides(guides));
     }
 
     /// Records a timelapse: after each finished change (a stroke, a fill,
@@ -699,6 +711,9 @@ struct Worker {
     shape: Option<(Shape, f32)>,
     symmetry: Symmetry,
     timelapse: Option<Recorder>,
+    guides: Guides,
+    /// Keeps the stroke in progress on a guide line.
+    assist: Option<Assist>,
     /// The picture changed since the last timelapse frame.
     frame_due: bool,
 }
@@ -787,6 +802,7 @@ impl Worker {
     /// Starts a stroke on the GPU and its dab builder.
     fn start_stroke(&mut self, layer: LayerId, mode: StrokeMode) {
         self.stroke = None;
+        self.assist = Assist::new(self.guides);
         let erase = mode != StrokeMode::Paint;
         match mode {
             StrokeMode::Erase => self.gpu.begin_erase(layer),
@@ -1014,7 +1030,15 @@ impl Worker {
                             self.draw_shape();
                         }
                     } else if let Some(b) = self.stroke.as_mut() {
-                        self.pending_dabs.extend(b.push(&samples));
+                        let snapped;
+                        let samples = match self.assist.as_mut() {
+                            Some(a) => {
+                                snapped = a.push(&samples);
+                                &snapped
+                            }
+                            None => &samples,
+                        };
+                        self.pending_dabs.extend(b.push(samples));
                     }
                 }
             }
@@ -1023,7 +1047,11 @@ impl Worker {
                 self.stroke_samples.clear();
                 self.shape = None;
                 if let Some(mut b) = self.stroke.take() {
-                    let dabs = b.finish();
+                    let mut dabs = match self.assist.take() {
+                        Some(mut a) => b.push(&a.finish()),
+                        None => Vec::new(),
+                    };
+                    dabs.extend(b.finish());
                     let dabs = if mode == Some(StrokeMode::Smudge) {
                         dabs
                     } else {
@@ -1091,6 +1119,7 @@ impl Worker {
             }
             Command::SetMemoryBudget(bytes) => self.gpu.set_memory_budget(bytes),
             Command::SetSymmetry(sym) => self.symmetry = sym,
+            Command::SetGuides(g) => self.guides = g,
             Command::Timelapse(spec, reply) => {
                 // A change queued just before this still gets its frame.
                 self.timelapse_frame();

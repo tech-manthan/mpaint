@@ -239,6 +239,11 @@ class Native {
             Size Function(Uint32, Pointer<MpBrush>, Pointer<Uint32>, Pointer<Utf8>, Size),
             int Function(int, Pointer<MpBrush>, Pointer<Uint32>, Pointer<Utf8>, int)
           >('mpaint_brush_preset'),
+      setGuides = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint32, Float, Float, Float, Float, Bool),
+            void Function(Pointer<Void>, int, double, double, double, double, bool)
+          >('mpaint_canvas_set_guides'),
       setLayerFlags = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint64, Bool, Bool),
@@ -421,6 +426,7 @@ class Native {
   final int Function(Pointer<Void>) snapShape;
   final void Function(Pointer<Void>, int, int, double, double) setSymmetry;
   final void Function(Pointer<Void>, int, bool, bool) setLayerFlags;
+  final void Function(Pointer<Void>, int, double, double, double, double, bool) setGuides;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, int) startTimelapse;
   final int Function(Pointer<Void>) stopTimelapse;
   final void Function(Pointer<Void>, Pointer<MpBrush>) setBrushValues;

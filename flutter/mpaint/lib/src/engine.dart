@@ -232,6 +232,119 @@ class MPaintSymmetry {
   int get hashCode => Object.hash(kind, center, count);
 }
 
+/// Which drawing guide is shown; numbers match the C API.
+enum MPaintGuideKind { off, grid, isometric, onePoint, twoPoint }
+
+/// A grid, isometric grid or perspective guide, in canvas pixels. With
+/// [assist], strokes run straight along the guide direction they start
+/// closest to.
+class MPaintGuides {
+  const MPaintGuides(
+    this.kind, {
+    this.size = 64,
+    this.left = Offset.zero,
+    this.right = Offset.zero,
+    this.assist = false,
+  });
+
+  static const off = MPaintGuides(MPaintGuideKind.off);
+
+  final MPaintGuideKind kind;
+
+  /// Grid and isometric spacing.
+  final double size;
+
+  /// The vanishing point (one-point), or the left one (two-point).
+  final Offset left;
+
+  /// The right vanishing point (two-point).
+  final Offset right;
+  final bool assist;
+
+  bool get isOff => kind == MPaintGuideKind.off;
+
+  /// Perspective guides on a canvas: the horizon a little above the middle,
+  /// and two points well apart.
+  factory MPaintGuides.forCanvas(MPaintGuideKind kind, Size canvas, {bool assist = true}) {
+    final y = canvas.height * 0.42;
+    return switch (kind) {
+      MPaintGuideKind.onePoint => MPaintGuides(kind, left: Offset(canvas.width / 2, y), assist: assist),
+      MPaintGuideKind.twoPoint => MPaintGuides(
+        kind,
+        left: Offset(canvas.width * 0.05, y),
+        right: Offset(canvas.width * 0.95, y),
+        assist: assist,
+      ),
+      _ => MPaintGuides(kind, size: (canvas.shortestSide / 16).roundToDouble().clamp(8, 512), assist: assist),
+    };
+  }
+
+  MPaintGuides copyWith({MPaintGuideKind? kind, double? size, Offset? left, Offset? right, bool? assist}) =>
+      MPaintGuides(
+        kind ?? this.kind,
+        size: size ?? this.size,
+        left: left ?? this.left,
+        right: right ?? this.right,
+        assist: assist ?? this.assist,
+      );
+
+  /// The lines to draw, in canvas pixels, and the vanishing points.
+  List<(Offset, Offset)> lines(Size canvas) {
+    final w = canvas.width, h = canvas.height;
+    final out = <(Offset, Offset)>[];
+    final s = size.clamp(4.0, 4096.0);
+    switch (kind) {
+      case MPaintGuideKind.off:
+        break;
+      case MPaintGuideKind.grid:
+        for (var x = s; x < w; x += s) {
+          out.add((Offset(x, 0), Offset(x, h)));
+        }
+        for (var y = s; y < h; y += s) {
+          out.add((Offset(0, y), Offset(w, y)));
+        }
+      case MPaintGuideKind.isometric:
+        for (var x = s; x < w; x += s) {
+          out.add((Offset(x, 0), Offset(x, h)));
+        }
+        // Lines at 30° and 150°, spaced `s` apart across the canvas.
+        final k = math.tan(math.pi / 6);
+        final step = s / math.cos(math.pi / 6);
+        for (var c = -w * k; c < h + w * k; c += step) {
+          out.add((Offset(0, c), Offset(w, c + w * k)));
+          out.add((Offset(0, c + w * k), Offset(w, c)));
+        }
+      case MPaintGuideKind.onePoint || MPaintGuideKind.twoPoint:
+        final points = kind == MPaintGuideKind.onePoint ? [left] : [left, right];
+        out.add((Offset(0, left.dy), Offset(w, left.dy)));
+        final reach = canvas.longestSide * 3;
+        for (final p in points) {
+          for (var i = 0; i < 24; i++) {
+            out.add((p, p + Offset.fromDirection(i * math.pi / 12, reach)));
+          }
+        }
+        if (kind == MPaintGuideKind.twoPoint) {
+          for (var x = s * 2; x < w; x += s * 2) {
+            out.add((Offset(x, 0), Offset(x, h)));
+          }
+        }
+    }
+    return out;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is MPaintGuides &&
+      other.kind == kind &&
+      other.size == size &&
+      other.left == left &&
+      other.right == right &&
+      other.assist == assist;
+
+  @override
+  int get hashCode => Object.hash(kind, size, left, right, assist);
+}
+
 /// What a stroke snapped to; see [MPaintCanvas.snapShape].
 enum MPaintShape { line, ellipse, box }
 
@@ -659,6 +772,24 @@ class MPaintCanvas {
   }
 
   MPaintSymmetry _symmetry = MPaintSymmetry.off;
+  MPaintGuides _guides = MPaintGuides.off;
+
+  /// The drawing guide; with its assist on, strokes run straight along it.
+  MPaintGuides get guides => _guides;
+
+  set guides(MPaintGuides g) {
+    _check();
+    _guides = g;
+    _n.setGuides(
+      handle,
+      g.kind.index,
+      g.kind.index <= 2 ? g.size : g.left.dx,
+      g.kind.index <= 2 ? 0 : g.left.dy,
+      g.right.dx,
+      g.right.dy,
+      g.assist,
+    );
+  }
 
   /// Repeats the following strokes mirrored or turned; painting and erasing
   /// repeat, smudging doesn't.

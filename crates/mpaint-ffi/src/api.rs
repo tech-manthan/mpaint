@@ -3,8 +3,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 use mpaint::{
-    BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, LayerProps,
-    PenSample, PressureCurve, SelectMode, ViewTransform,
+    BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, GuideKind,
+    Guides, LayerProps, PenSample, Point, PressureCurve, SelectMode, ViewTransform,
 };
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -111,7 +111,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    20
+    21
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -295,6 +295,48 @@ pub unsafe extern "C" fn mpaint_canvas_stop_timelapse(canvas: *const MpCanvas) -
                 -1
             }
         }
+    })
+}
+
+/// Drawing guides (API 21): kind 0 off, 1 grid and 2 isometric (`a` is
+/// the spacing), 3 one-point perspective (`a`, `b` the vanishing point),
+/// 4 two-point (`a`, `b` left and `c`, `d` right point), in canvas pixels.
+/// With `assist`, strokes run straight along the guides.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_guides(
+    canvas: *const MpCanvas,
+    kind: u32,
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    assist: bool,
+) {
+    guard((), || {
+        let Some(cv) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        let fin = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let size = |v: f32| {
+            if v.is_finite() {
+                v.clamp(4.0, 4096.0)
+            } else {
+                64.0
+            }
+        };
+        let kind = match kind {
+            1 => GuideKind::Grid { size: size(a) },
+            2 => GuideKind::Isometric { size: size(a) },
+            3 => GuideKind::OnePoint {
+                vp: Point::new(fin(a), fin(b)),
+            },
+            4 => GuideKind::TwoPoint {
+                left: Point::new(fin(a), fin(b)),
+                right: Point::new(fin(c), fin(d)),
+            },
+            _ => GuideKind::Off,
+        };
+        cv.canvas.set_guides(Guides::new(kind, assist));
     })
 }
 
@@ -1304,7 +1346,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 62] = [
+    let list: [*const c_void; 63] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1344,6 +1386,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_brush_preset as *const c_void,
         mpaint_canvas_start_timelapse as *const c_void,
         mpaint_canvas_stop_timelapse as *const c_void,
+        mpaint_canvas_set_guides as *const c_void,
         mpaint_canvas_open as *const c_void,
         mpaint_canvas_save as *const c_void,
         mpaint_canvas_size as *const c_void,
@@ -1436,7 +1479,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 62);
+        assert_eq!(mpaint_symbols(), 63);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

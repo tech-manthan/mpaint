@@ -47,6 +47,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onFourFingerTap,
     this.onShapeSnapped,
     this.symmetry = MPaintSymmetry.off,
+    this.guides = MPaintGuides.off,
     this.panWithMouse = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
@@ -106,6 +107,9 @@ class MPaintCanvasView extends StatefulWidget {
   /// Draws faint lines where [MPaintCanvas.symmetry] repeats strokes. Pass
   /// the same value as the canvas's.
   final MPaintSymmetry symmetry;
+
+  /// Draws the drawing guide's lines. Pass the same value as the canvas's.
+  final MPaintGuides guides;
 
   /// QuickShape: when set, holding the pen still for half a second at the
   /// end of a stroke turns it into the line, ellipse or box it looks like,
@@ -271,7 +275,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   @override
   void didUpdateWidget(MPaintCanvasView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.selectionOutlines, widget.selectionOutlines) || oldWidget.symmetry != widget.symmetry) {
+    if (!identical(oldWidget.selectionOutlines, widget.selectionOutlines) ||
+        oldWidget.symmetry != widget.symmetry ||
+        oldWidget.guides != widget.guides) {
       _overlay.value++;
     }
     if (oldWidget.onLasso != null && widget.onLasso == null && _lasso != null) {
@@ -697,6 +703,26 @@ class _OutlinePainter extends CustomPainter {
     final dpr = state._dpr;
     final view = state._view;
     final sym = state.widget.symmetry;
+    final guides = state.widget.guides;
+    if (!guides.isOff) {
+      final c = state.widget.canvas;
+      final size = Size(c.width.toDouble(), c.height.toDouble());
+      final line = Paint()
+        ..color = const Color(0x4D6E6E78)
+        ..strokeWidth = 1;
+      final corners = [Offset.zero, Offset(size.width, 0), Offset(size.width, size.height), Offset(0, size.height)];
+      canvas.save();
+      canvas.clipPath(Path()..addPolygon([for (final p in corners) view.apply(p) / dpr], true));
+      for (final (a, b) in guides.lines(size)) {
+        canvas.drawLine(view.apply(a) / dpr, view.apply(b) / dpr, line);
+      }
+      canvas.restore();
+      if (guides.kind == MPaintGuideKind.onePoint || guides.kind == MPaintGuideKind.twoPoint) {
+        final dot = Paint()..color = const Color(0xCC1E6FD9);
+        canvas.drawCircle(view.apply(guides.left) / dpr, 5, dot);
+        if (guides.kind == MPaintGuideKind.twoPoint) canvas.drawCircle(view.apply(guides.right) / dpr, 5, dot);
+      }
+    }
     if (!sym.isOff) {
       final c = state.widget.canvas;
       final guide = Paint()

@@ -820,3 +820,39 @@ fn timelapse_records_a_frame_per_change() {
     assert_eq!(canvas.stop_timelapse().unwrap(), 6);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn guide_assist_straightens_strokes() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(400, 200).background(Color::WHITE))
+        .unwrap();
+    canvas.set_brush(Brush {
+        radius: 2.0,
+        smoothing: 0.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::BLACK);
+    canvas.set_guides(mpaint::Guides::new(
+        mpaint::GuideKind::Grid { size: 40.0 },
+        true,
+    ));
+    canvas.begin_stroke(1);
+    // A wobbly, slightly rising line: with assist it lands flat on y = 100.
+    canvas.push_samples(
+        (0..60)
+            .map(|i| {
+                let t = i as f32;
+                PenSample::new(50.0 + t * 5.0, 100.0 - t * 0.3 + (t * 0.8).sin() * 6.0, 1.0)
+            })
+            .collect(),
+    );
+    canvas.end_stroke();
+    let px = canvas.snapshot().unwrap();
+    let at = |x: usize, y: usize| px[(y * 400 + x) * 4];
+    for x in [80, 200, 320] {
+        assert!(at(x, 100) < 60, "on the line at x {x}");
+        assert_eq!(at(x, 90), 255, "nothing above at x {x}");
+        assert_eq!(at(x, 110), 255, "nothing below at x {x}");
+    }
+}

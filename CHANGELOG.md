@@ -148,3 +148,11 @@ API; every change is listed here.
   system's encoder on Android (MediaCodec) and iOS/macOS (AVAssetWriter);
   `pickFrames` thins a long timelapse to a set length. The video encoders
   are built in CI but have not run on a device yet.
+- Drawing guides and assist: `Guides` with `GuideKind` grid, isometric,
+  one-point or two-point perspective. With `assist`, `Assist` holds a
+  stroke's first samples until the pen has moved 14 px, picks the guide
+  direction closest to that motion (grid lines, 30/90/150 degrees, or the
+  line to a vanishing point) and moves every sample onto that line through
+  the start. `Canvas::set_guides`; C API version 21 adds
+  `mpaint_canvas_set_guides`. Flutter adds `MPaintGuides` (with `lines()`
+  for drawing them), `canvas.guides` and `MPaintCanvasView.guides`.

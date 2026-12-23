@@ -113,6 +113,10 @@ uint32_t mpaint_canvas_layer_count(const MpCanvas *canvas);
    count, or -1 (see mpaint_last_error). */
 int64_t mpaint_canvas_start_timelapse(const MpCanvas *canvas, const char *dir, size_t len, uint32_t max_side);
 int64_t mpaint_canvas_stop_timelapse(const MpCanvas *canvas);
+/* Drawing guides (API 21): kind 0 off, 1 grid, 2 isometric (a = spacing),
+   3 one-point (a, b = vanishing point), 4 two-point (a, b and c, d). With
+   assist, strokes run straight along the guides. */
+void mpaint_canvas_set_guides(const MpCanvas *canvas, uint32_t kind, float a, float b, float c, float d, bool assist);
 bool mpaint_canvas_layer_at(const MpCanvas *canvas, uint32_t index, MpLayer *out);
 uint64_t mpaint_canvas_add_layer(const MpCanvas *canvas, uint32_t index);
 void mpaint_canvas_remove_layer(const MpCanvas *canvas, uint64_t layer);
