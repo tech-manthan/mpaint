@@ -6,6 +6,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
+use mpaint_core::selection::Selection;
 use mpaint_core::{Brush, Color, PenSample, StrokeBuilder, StrokeOptions, ViewTransform};
 use std::collections::HashMap;
 use std::path::Path;
@@ -113,7 +114,29 @@ enum Command {
     BeginTransform(LayerId),
     SetTransform(ViewTransform),
     EndTransform(bool),
+    Select(SelectOp),
+    ClearSelected(LayerId),
     Shutdown,
+}
+
+/// How a new lasso combines with the selection already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SelectMode {
+    /// The lasso becomes the selection.
+    #[default]
+    Replace,
+    /// The lasso is added to it.
+    Add,
+    /// The lasso is taken away from it.
+    Subtract,
+}
+
+#[derive(Debug)]
+enum SelectOp {
+    Set(Option<Arc<Selection>>),
+    Lasso(Vec<[f32; 2]>, SelectMode),
+    All,
+    Invert,
 }
 
 struct Shared {
@@ -121,6 +144,7 @@ struct Shared {
     layers: Mutex<Vec<LayerInfo>>,
     on_frame: Mutex<Option<Arc<FrameCallback>>>,
     names: Mutex<HashMap<LayerId, String>>,
+    selection: Mutex<Option<Arc<Selection>>>,
 }
 
 /// A canvas. Cheap calls that queue work for the canvas's render thread.
@@ -174,6 +198,7 @@ impl Canvas {
             layers: Mutex::new(gpu.layers()),
             on_frame: Mutex::new(None),
             names: Mutex::new(names),
+            selection: Mutex::new(None),
         });
         let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
@@ -442,6 +467,46 @@ impl Canvas {
         self.send(Command::EndTransform(apply));
     }
 
+    /// Selects the area inside a closed outline of canvas points, or adds it
+    /// to or takes it from the selection. While something is selected,
+    /// painting, erasing, smudging, filling and [`Canvas::clear_selected`]
+    /// work only inside it, and a transform moves only what is selected.
+    /// Selections are not undo steps.
+    pub fn select_lasso(&self, points: &[[f32; 2]], mode: SelectMode) {
+        self.send(Command::Select(SelectOp::Lasso(points.to_vec(), mode)));
+    }
+
+    pub fn select_all(&self) {
+        self.send(Command::Select(SelectOp::All));
+    }
+
+    /// Selects what was not selected (everything when nothing was).
+    pub fn invert_selection(&self) {
+        self.send(Command::Select(SelectOp::Invert));
+    }
+
+    /// Drops the selection: everything can be painted again.
+    pub fn deselect(&self) {
+        self.send(Command::Select(SelectOp::Set(None)));
+    }
+
+    /// Sets the selection directly. Ignored when its size is not the
+    /// canvas size.
+    pub fn set_selection(&self, selection: Option<Selection>) {
+        self.send(Command::Select(SelectOp::Set(selection.map(Arc::new))));
+    }
+
+    /// The selection, as of the last command the render thread finished.
+    pub fn selection(&self) -> Option<Arc<Selection>> {
+        self.shared.selection.lock().ok().and_then(|s| s.clone())
+    }
+
+    /// Clears what is selected on `layer`, or all of it with no selection.
+    /// Undoable.
+    pub fn clear_selected(&self, layer: LayerId) {
+        self.send(Command::ClearSelected(layer));
+    }
+
     /// Bucket fill on `layer` at canvas position (`x`, `y`) with the current
     /// colour. The area is found in that layer, or in everything shown when
     /// `all_layers`, among colours within `tolerance` (0 to 255) of the
@@ -562,6 +627,12 @@ impl Worker {
         }
     }
 
+    fn publish_selection(&self) {
+        if let Ok(mut s) = self.shared.selection.lock() {
+            *s = self.gpu.selection().cloned();
+        }
+    }
+
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
         if self.gpu.is_transforming() {
@@ -585,8 +656,11 @@ impl Worker {
                 | Command::RecordLayerProps(..)
                 | Command::ClearLayer(..)
                 | Command::Fill(..)
+                | Command::Select(..)
+                | Command::ClearSelected(..)
                 | Command::ReadLayers(..) => {
                     self.gpu.end_transform(&self.ctx, true);
+                    self.publish_selection();
                     self.dirty = true;
                 }
                 _ => {}
@@ -732,7 +806,53 @@ impl Worker {
             }
             Command::EndTransform(apply) => {
                 self.gpu.end_transform(&self.ctx, apply);
+                self.publish_selection();
                 self.dirty = true;
+            }
+            Command::Select(op) => {
+                self.stroke = None;
+                let (w, h) = self.gpu.size();
+                let now = self.gpu.selection().cloned();
+                let next = match op {
+                    SelectOp::Set(s) => s,
+                    SelectOp::All => Some(Arc::new(Selection::all(w, h))),
+                    SelectOp::Invert => {
+                        let mut s = now.map_or_else(|| Selection::none(w, h), |s| (*s).clone());
+                        s.invert();
+                        Some(Arc::new(s))
+                    }
+                    SelectOp::Lasso(points, mode) => {
+                        let lasso = Selection::lasso(w, h, &points);
+                        match (mode, now) {
+                            (SelectMode::Add, Some(s)) => {
+                                let mut s = (*s).clone();
+                                s.add(&lasso);
+                                Some(Arc::new(s))
+                            }
+                            (SelectMode::Subtract, Some(s)) => {
+                                let mut s = (*s).clone();
+                                s.subtract(&lasso);
+                                Some(Arc::new(s))
+                            }
+                            (SelectMode::Subtract, None) => None,
+                            _ => Some(Arc::new(lasso)),
+                        }
+                    }
+                };
+                // An empty selection selects nothing at all; drop it instead
+                // of blocking every brush.
+                let next = next.filter(|s| !s.is_empty());
+                if !self.gpu.set_selection(&self.ctx, next) {
+                    log::warn!("mpaint: selection does not fit this canvas");
+                }
+                self.publish_selection();
+            }
+            Command::ClearSelected(layer) => {
+                self.stroke = None;
+                match self.gpu.clear_selected(&self.ctx, layer) {
+                    Ok(changed) => self.dirty |= changed,
+                    Err(e) => log::warn!("mpaint: clear failed: {e}"),
+                }
             }
             Command::Fill(layer, x, y, tolerance, all) => {
                 self.stroke = None;

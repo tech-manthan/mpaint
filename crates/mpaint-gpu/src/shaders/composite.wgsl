@@ -13,7 +13,8 @@ struct CompositeUniform {
     origin: vec4<f32>,
     // a layer being transformed: map from canvas to source pixels
     xf_m: vec4<f32>,
-    // tx, ty, 1 when the layer is transformed, unused
+    // tx, ty, 1 when the layer is transformed, 1 when the transformed part
+    // is a lifted selection shown over what is left of the layer
     xf_t: vec4<f32>,
 };
 
@@ -173,7 +174,9 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let below = select(textureLoad(below_tex, p, 0), u.bg, u.idx.w == 1);
     let layer_texel = textureLoad(layer_tiles, p, max(u.idx.x, 0), 0);
     var src = select(vec4<f32>(0.0), layer_texel, u.idx.x >= 0);
-    src = select(src, transformed_texel(u.origin.xy + pos.xy), u.xf_t.z > 0.5);
+    let moved = transformed_texel(u.origin.xy + pos.xy);
+    let lifted = moved + src * (1.0 - moved.a);
+    src = select(src, select(moved, lifted, u.xf_t.w > 0.5), u.xf_t.z > 0.5);
     // Paper grain on the live stroke, as fs_merge applies it when merging.
     let gi = vec2<i32>(floor((u.origin.xy + pos.xy) / max(u.f.w, 0.5)));
     let g = textureLoad(grain_tex, ((gi % 256) + 256) % 256, 0).r;

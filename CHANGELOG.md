@@ -40,5 +40,14 @@ API; every change is listed here.
   cancels it. C API version 11 adds begin, set and end transform; Flutter
   adds `beginTransform`, `layerTransform`, `endTransform` and
   `MPaintCanvasView.transformLayer` (drag to move, pinch to turn and resize).
+- Selection: `mpaint_core::selection::Selection`, a soft-edged mask from a
+  lasso (even-odd, four lines per pixel), with add, subtract, invert and
+  select all. Painting, erasing, smudging and filling stay inside it on the
+  GPU and CPU alike, `Canvas::clear_selected` empties it, and a transform
+  lifts only what is selected, puts it down over the rest as one undo step
+  and moves the selection with it. C API version 12 adds select lasso,
+  select, selection bounds and clear selected; Flutter adds `selectLasso`,
+  `selectAll`, `invertSelection`, `deselect`, `selectionBounds`,
+  `clearSelected`, and `MPaintCanvasView.onLasso` and `selectionOutlines`.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

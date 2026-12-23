@@ -43,6 +43,16 @@ void main() {
     expect(canvas.pickColor(const Offset(100, 50))!.toARGB32(), 0xFFFFFFFF);
     canvas.undo();
     expect(canvas.pickColor(const Offset(100, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
+    // Select the left part and clear it: only that part of the line goes.
+    canvas.selectLasso(const [Offset(0, 0), Offset(60, 0), Offset(60, 100), Offset(0, 100)]);
+    canvas.clearSelected();
+    expect(canvas.pickColor(const Offset(40, 50))!.toARGB32(), 0xFFFFFFFF);
+    expect(canvas.pickColor(const Offset(100, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
+    expect(canvas.selectionBounds, const Rect.fromLTRB(0, 0, 60, 100));
+    canvas.undo();
+    canvas.deselect();
+    expect(canvas.pickColor(const Offset(40, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
+    expect(canvas.selectionBounds, isNull);
     expect(px[(50 * 200 + 100) * 4], lessThan(40));
     expect(px[(5 * 200 + 100) * 4], 255);
     expect(canvas.stats.dabs, greaterThan(10));

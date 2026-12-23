@@ -154,6 +154,21 @@ class Native {
       endTransform = lib.lookupFunction<Void Function(Pointer<Void>, Bool), void Function(Pointer<Void>, bool)>(
         'mpaint_canvas_end_transform',
       ),
+      selectLasso = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Pointer<Float>, Size, Uint32),
+            void Function(Pointer<Void>, Pointer<Float>, int, int)
+          >('mpaint_canvas_select_lasso'),
+      select = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_select',
+      ),
+      selectionBounds = lib
+          .lookupFunction<Bool Function(Pointer<Void>, Pointer<Uint32>), bool Function(Pointer<Void>, Pointer<Uint32>)>(
+            'mpaint_canvas_selection_bounds',
+          ),
+      clearSelected = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_clear_selected',
+      ),
       fill = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool),
@@ -289,6 +304,10 @@ class Native {
   final void Function(Pointer<Void>, int) beginTransform;
   final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;
   final void Function(Pointer<Void>, bool) endTransform;
+  final void Function(Pointer<Void>, Pointer<Float>, int, int) selectLasso;
+  final void Function(Pointer<Void>, int) select;
+  final bool Function(Pointer<Void>, Pointer<Uint32>) selectionBounds;
+  final void Function(Pointer<Void>, int) clearSelected;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;
   final void Function(Pointer<Void>) redo;

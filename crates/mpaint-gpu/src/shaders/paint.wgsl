@@ -11,10 +11,23 @@ const TILE: f32 = 256.0;
 
 struct TileUniform {
     origin: vec2<f32>,
-    _pad: vec2<f32>,
+    // x: 1 when the selection below limits the dabs
+    mask: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> tile: TileUniform;
+// The selection, one value per canvas pixel (1 x 1 when there is none).
+@group(0) @binding(1) var stamp_sel: texture_2d<f32>;
+
+// Same as mpaint_core::selection::Selection::amount: the pixel holding the
+// point, 0 outside the canvas, 1 everywhere when `on` is 0.
+fn sel_amount(t: texture_2d<f32>, canvas: vec2<f32>, on: f32) -> f32 {
+    let size = vec2<i32>(textureDimensions(t));
+    let i = vec2<i32>(floor(canvas));
+    let inside = all(i >= vec2<i32>(0, 0)) && all(i < size);
+    let v = textureLoad(t, clamp(i, vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0).r;
+    return select(1.0, select(0.0, v, inside), on > 0.5);
+}
 
 struct DabIn {
     // x, y, radius, hardness
@@ -71,7 +84,8 @@ fn coverage(dist: f32, radius: f32, hardness: f32) -> f32 {
 fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
     let canvas = tile.origin + in.pos.xy;
     let d = tip_distance(canvas - in.center, in.shape.x, in.shape.y);
-    let c = coverage(d, in.radius_hardness.x, in.radius_hardness.y);
+    let c = coverage(d, in.radius_hardness.x, in.radius_hardness.y)
+        * sel_amount(stamp_sel, canvas, tile.mask.x);
     return in.color * c;
 }
 
@@ -85,10 +99,13 @@ struct SmudgeUniform {
     origins: vec4<f32>,
     // delta x, delta y, window width, window height
     delta_size: vec4<f32>,
+    // x: 1 when the selection limits the smudge
+    mask: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sm: SmudgeUniform;
 @group(0) @binding(1) var window_tex: texture_2d<f32>;
+@group(0) @binding(2) var smudge_sel: texture_2d<f32>;
 
 @vertex
 fn vs_smudge(@builtin(vertex_index) vi: u32, dab: DabIn) -> StampOut {
@@ -123,7 +140,8 @@ fn window_bilinear(p: vec2<f32>) -> vec4<f32> {
 fn fs_smudge(in: StampOut) -> @location(0) vec4<f32> {
     let canvas = sm.origins.xy + in.pos.xy;
     let d = tip_distance(canvas - in.center, in.shape.x, in.shape.y);
-    let k = coverage(d, in.radius_hardness.x, in.radius_hardness.y) * in.color.a;
+    let k = coverage(d, in.radius_hardness.x, in.radius_hardness.y) * in.color.a
+        * sel_amount(smudge_sel, canvas, sm.mask.x);
     let local = canvas - sm.origins.zw;
     let here = window_texel(vec2<i32>(floor(local)));
     let there = window_bilinear(local - sm.delta_size.xy);

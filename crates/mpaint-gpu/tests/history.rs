@@ -640,3 +640,201 @@ fn transform_matches_cpu_previews_and_undoes() {
     assert_eq!(g.stats().undo_steps, steps);
     assert!(!g.begin_transform(ctx, 999), "no such layer");
 }
+
+#[test]
+fn selection_limits_paint_erase_smudge_fill_and_clear() {
+    use mpaint_core::selection::Selection;
+    use std::sync::Arc;
+    let Some(ctx) = context() else { return };
+    let (w, h) = (600, 300);
+    let mut g = GpuCanvas::new(ctx, w, h, Color::WHITE).unwrap();
+    let mut layer = Layer::new();
+    // A slanted lasso across the tile border at x = 256, soft at its edges.
+    let sel = Arc::new(Selection::lasso(
+        w,
+        h,
+        &[[120.0, 40.0], [430.0, 70.5], [470.0, 250.0], [90.0, 230.25]],
+    ));
+    assert!(g.set_selection(ctx, Some(sel.clone())));
+    let mut stroke = StrokeBuffer::new();
+    stroke.set_selection(Some(sel.clone()));
+    // Paint across the whole canvas: only the inside takes it.
+    for (y, c) in [
+        (80.0, Color::rgba(0.9, 0.2, 0.1, 1.0)),
+        (180.0, Color::rgba(0.1, 0.3, 0.9, 0.8)),
+    ] {
+        let d = dabs(BrushPreset::Ink, y, c);
+        paint(ctx, &mut g, &d);
+        stroke.clear();
+        stroke.stamp(&d);
+        layer.merge_stroke(&stroke, 1.0);
+    }
+    // Erase and smudge across the edge too.
+    let line = |y: f32| -> Vec<Dab> {
+        (0..90)
+            .map(|i| Dab {
+                x: 40.0 + i as f32 * 6.0,
+                y: y + (i as f32 * 0.4).sin() * 8.0,
+                radius: 18.0,
+                hardness: 0.6,
+                color: [0.0, 0.0, 0.0, 0.7],
+                angle: 0.0,
+                roundness: 1.0,
+                _pad: [0.0; 2],
+            })
+            .collect()
+    };
+    let erase = line(120.0);
+    g.begin_erase(1);
+    g.stamp(ctx, &erase);
+    g.end_stroke(ctx);
+    layer.erase_in(&erase, Some(&sel));
+    let smear = line(200.0);
+    g.begin_smudge(1);
+    for chunk in smear.chunks(7) {
+        g.stamp(ctx, chunk);
+    }
+    g.end_stroke(ctx);
+    let mut prev = None;
+    layer.smudge_in(&smear, w, h, &mut prev, Some(&sel));
+    let gpu = g.read_pixels(ctx).unwrap();
+    let cpu = composite(w, h, Color::WHITE, &[&layer], None);
+    let mut worst = 0u8;
+    for (a, b) in gpu.iter().zip(&cpu) {
+        worst = worst.max(a.abs_diff(*b));
+    }
+    eprintln!("selection: worst {worst}");
+    assert!(
+        worst <= 6,
+        "GPU and CPU differ by {worst} under a selection"
+    );
+    // Nothing outside the lasso changed.
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            if sel.at(x, y) == 0 {
+                let i = (y as usize * w as usize + x as usize) * 4;
+                assert!(
+                    gpu[i..i + 4] == [255, 255, 255, 255],
+                    "paint outside the selection at {x},{y}"
+                );
+            }
+        }
+    }
+    // A fill from inside covers only the selected white.
+    let painted = gpu;
+    let green = Color::rgba(0.1, 0.8, 0.2, 1.0);
+    assert!(g.fill(ctx, 1, 300.0, 230.0, green, 32, true).unwrap());
+    let filled = g.read_pixels(ctx).unwrap();
+    let at = |px: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let i = (y * w as usize + x) * 4;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    };
+    assert_eq!(at(&filled, 300, 225)[..3], [26, 204, 51]);
+    assert_eq!(at(&filled, 300, 280), [255, 255, 255, 255]);
+    assert_eq!(at(&filled, 20, 20), [255, 255, 255, 255]);
+    assert!(g.undo());
+    assert!(
+        g.read_pixels(ctx).unwrap() == painted,
+        "undo removes the fill"
+    );
+    // Clearing the selection empties the inside.
+    assert!(g.clear_selected(ctx, 1).unwrap());
+    let cleared = g.read_pixels(ctx).unwrap();
+    for y in (0..h as i64).step_by(7) {
+        for x in (0..w as i64).step_by(7) {
+            let i = (y as usize * w as usize + x as usize) * 4;
+            if sel.at(x, y) == 255 {
+                assert!(cleared[i..i + 4] == [255, 255, 255, 255], "{x},{y} cleared");
+            }
+        }
+    }
+    assert!(g.undo());
+    assert!(g.read_pixels(ctx).unwrap() == painted, "undo puts it back");
+    // Dropping the selection lets paint everywhere again.
+    assert!(g.set_selection(ctx, None));
+    paint(ctx, &mut g, &dabs(BrushPreset::Ink, 280.0, Color::BLACK));
+    let free = g.read_pixels(ctx).unwrap();
+    let outside_painted = (250..300)
+        .flat_map(|y| (0..w as usize).map(move |x| (x, y)))
+        .any(|(x, y)| sel.at(x as i64, y as i64) == 0 && at(&free, x, y)[0] < 100);
+    assert!(
+        outside_painted,
+        "paint reaches outside once the selection is gone"
+    );
+    // A selection of the wrong size is refused.
+    assert!(!g.set_selection(ctx, Some(Arc::new(Selection::all(10, 10)))));
+    assert!(g.selection().is_none());
+}
+
+#[test]
+fn moving_a_selection_lifts_only_it_and_undoes() {
+    use mpaint_core::ViewTransform;
+    use mpaint_core::selection::Selection;
+    use std::sync::Arc;
+    let Some(ctx) = context() else { return };
+    let (w, h) = (500, 350);
+    let mut g = GpuCanvas::new(ctx, w, h, Color::WHITE).unwrap();
+    let mut layer = Layer::new();
+    for (y, c) in [
+        (100.0, Color::rgba(0.1, 0.3, 0.8, 1.0)),
+        (230.0, Color::rgba(0.8, 0.2, 0.1, 0.9)),
+    ] {
+        let d = dabs(BrushPreset::Ink, y, c);
+        paint(ctx, &mut g, &d);
+        let mut s = StrokeBuffer::new();
+        s.stamp(&d);
+        layer.merge_stroke(&s, 1.0);
+    }
+    let before = g.read_pixels(ctx).unwrap();
+    // The left part of both lines, soft-edged, across the tile border.
+    let sel = Arc::new(Selection::lasso(
+        w,
+        h,
+        &[[0.0, 40.0], [270.5, 60.0], [250.0, 300.0], [0.0, 290.0]],
+    ));
+    assert!(g.set_selection(ctx, Some(sel.clone())));
+    let m = ViewTransform {
+        tx: 140.0,
+        ty: 25.0,
+        ..ViewTransform::new(0.9, 0.2, 0.0, 0.0)
+    };
+    assert!(g.begin_transform(ctx, 1));
+    g.set_transform(m);
+    let preview = g.read_pixels(ctx).unwrap();
+    assert!(g.end_transform(ctx, true));
+    let applied = g.read_pixels(ctx).unwrap();
+    let worst = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+    assert!(
+        worst(&preview, &applied) <= 1,
+        "preview {}",
+        worst(&preview, &applied)
+    );
+    let (mut kept, lifted) = layer.split(&sel);
+    kept.put_over(&lifted.transformed(&m.inverse().unwrap(), w, h));
+    let cpu = composite(w, h, Color::WHITE, &[&kept], None);
+    let diff = worst(&applied, &cpu);
+    eprintln!("lifted move: worst {diff}");
+    assert!(diff <= 2, "GPU and CPU differ by {diff}");
+    // The right ends of the lines stayed where they were.
+    let at = |px: &[u8], x: usize, y: usize| px[(y * w as usize + x) * 4];
+    let right_end = (60..300).find(|y| at(&before, 470, *y) < 128).unwrap();
+    assert_eq!(at(&applied, 470, right_end), at(&before, 470, right_end));
+    // The selection moved with the paint.
+    let moved = g.selection().unwrap();
+    assert_eq!(moved.at(20, 150), 0);
+    assert_eq!(moved.at(200, 200), 255);
+    assert!(g.undo());
+    assert!(
+        g.read_pixels(ctx).unwrap() == before,
+        "undo puts it all back"
+    );
+    assert!(g.redo());
+    assert!(g.read_pixels(ctx).unwrap() == applied);
+    // Cancelling a lift changes nothing.
+    assert!(g.begin_transform(ctx, 1));
+    g.set_transform(ViewTransform::new(1.0, 0.0, 50.0, 0.0));
+    assert!(!g.end_transform(ctx, false));
+    assert!(g.read_pixels(ctx).unwrap() == applied);
+    let used = g.stats();
+    eprintln!("tiles after cancel: {used:?}");
+}

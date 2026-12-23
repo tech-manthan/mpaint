@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 11. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 12. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -111,6 +111,15 @@ bool mpaint_canvas_stats(const MpCanvas *canvas, MpStats *out);
 void mpaint_canvas_begin_transform(const MpCanvas *canvas, uint64_t layer);
 void mpaint_canvas_set_transform(const MpCanvas *canvas, float a, float b, float c, float d, float tx, float ty);
 void mpaint_canvas_end_transform(const MpCanvas *canvas, bool apply);
+/* Selection. Painting, erasing, smudging, filling, clearing and moving then
+ * work only inside it. Lasso: count points as x, y pairs; mode 0 replace,
+ * 1 add, 2 subtract. select op: 0 deselect, 1 all, 2 invert. Bounds are
+ * x0, y0, x1, y1 as of the last finished command; false when none. */
+void mpaint_canvas_select_lasso(const MpCanvas *canvas, const float *xy, size_t count, uint32_t mode);
+void mpaint_canvas_select(const MpCanvas *canvas, uint32_t op);
+bool mpaint_canvas_selection_bounds(const MpCanvas *canvas, uint32_t *out4);
+/* Clears what is selected on a layer, or all of it with no selection. Undoable. */
+void mpaint_canvas_clear_selected(const MpCanvas *canvas, uint64_t layer);
 /* Bucket fill with the current colour; tolerance 0..255. Undoable. */
 void mpaint_canvas_fill(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance, bool all_layers);
 /* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */

@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 
+use mpaint_core::selection::Selection;
 use mpaint_core::{BlendMode, Color, Dab, Rect, TILE_SIZE, TileCoord};
 
 const TILE_PIXELS: usize = (TILE_SIZE * TILE_SIZE) as usize;
@@ -33,6 +34,8 @@ pub struct StrokeBuffer {
     /// Paper grain strength and scale, applied when the stroke is shown or
     /// merged (see `mpaint_core::grain`).
     grain: (f32, f32),
+    /// Painting happens only inside this, when set.
+    selection: Option<std::sync::Arc<Selection>>,
 }
 
 impl StrokeBuffer {
@@ -64,6 +67,11 @@ impl StrokeBuffer {
         }
     }
 
+    /// Limits the dabs stamped from now on to a selection.
+    pub fn set_selection(&mut self, selection: Option<std::sync::Arc<Selection>>) {
+        self.selection = selection;
+    }
+
     pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Vec<[f32; 4]>)> {
         self.tiles.iter()
     }
@@ -77,7 +85,7 @@ impl StrokeBuffer {
                     .tiles
                     .entry(tc)
                     .or_insert_with(|| vec![[0.0; 4]; TILE_PIXELS]);
-                stamp_into(tile, tc, dab);
+                stamp_into(tile, tc, dab, self.selection.as_deref());
             }
         }
     }
@@ -95,7 +103,7 @@ impl StrokeBuffer {
     }
 }
 
-fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab) {
+fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab, sel: Option<&Selection>) {
     let (ox, oy) = tc.origin();
     let r = dab.bounds().intersect(&tc.rect());
     if r.is_empty() {
@@ -110,7 +118,7 @@ fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab) {
         let cy = (oy + ly) as f32 + 0.5;
         for lx in x0..x1 {
             let cx = (ox + lx) as f32 + 0.5;
-            let c = dab.coverage_at(cx, cy);
+            let c = dab.coverage_at(cx, cy) * sel.map_or(1.0, |m| m.amount(cx, cy));
             if c <= 0.0 {
                 continue;
             }
@@ -164,6 +172,47 @@ impl Layer {
         self.tiles.clear();
     }
 
+    /// Splits the layer by a selection, as the GPU lifts one to move it:
+    /// (what is left behind, what is lifted), each channel times
+    /// `255 - s` or `s` over 255, rounded.
+    pub fn split(&self, sel: &Selection) -> (Layer, Layer) {
+        let mut kept = Layer::new();
+        let mut lifted = Layer::new();
+        let s = i64::from(TILE_SIZE);
+        for (tc, tile) in &self.tiles {
+            let (ox, oy) = tc.origin();
+            let mut k = tile.clone();
+            let mut l = tile.clone();
+            for (i, (kp, lp)) in k.iter_mut().zip(l.iter_mut()).enumerate() {
+                let m = u16::from(sel.at(ox + i as i64 % s, oy + i as i64 / s));
+                for (kv, lv) in kp.iter_mut().zip(lp.iter_mut()) {
+                    let v = u16::from(*lv);
+                    *lv = ((v * m + 127) / 255) as u8;
+                    *kv = ((v * (255 - m) + 127) / 255) as u8;
+                }
+            }
+            kept.tiles.insert(*tc, k);
+            lifted.tiles.insert(*tc, l);
+        }
+        (kept, lifted)
+    }
+
+    /// Puts `top` over this layer with premultiplied "over", pixel by pixel.
+    pub fn put_over(&mut self, top: &Layer) {
+        for (tc, src) in &top.tiles {
+            let dst = self
+                .tiles
+                .entry(*tc)
+                .or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
+            for (d, s) in dst.iter_mut().zip(src) {
+                let k = 1.0 - f32::from(s[3]) / 255.0;
+                for (dv, sv) in d.iter_mut().zip(s) {
+                    *dv = to_u8(f32::from(*sv) / 255.0 + f32::from(*dv) / 255.0 * k);
+                }
+            }
+        }
+    }
+
     /// Merges a finished stroke into the layer with premultiplied "over" at
     /// `opacity`, the same maths as the GPU's fixed-function blend.
     pub fn merge_stroke(&mut self, stroke: &StrokeBuffer, opacity: f32) {
@@ -201,6 +250,11 @@ impl Layer {
     /// Removes paint under each dab, one dab at a time, as the GPU eraser
     /// does: `dst * (1 - coverage * alpha)`, rounded to 8 bits after each dab.
     pub fn erase(&mut self, dabs: &[Dab]) {
+        self.erase_in(dabs, None);
+    }
+
+    /// [`Layer::erase`] limited to a selection.
+    pub fn erase_in(&mut self, dabs: &[Dab], sel: Option<&Selection>) {
         let s = i64::from(TILE_SIZE);
         for dab in dabs {
             for tc in TileCoord::covering(&dab.bounds()) {
@@ -216,7 +270,8 @@ impl Layer {
                 for ly in y0..y1 {
                     for lx in x0..x1 {
                         // Same tip shape and grain as painting.
-                        let c = dab.coverage_at((ox + lx) as f32 + 0.5, (oy + ly) as f32 + 0.5);
+                        let (cx, cy) = ((ox + lx) as f32 + 0.5, (oy + ly) as f32 + 0.5);
+                        let c = dab.coverage_at(cx, cy) * sel.map_or(1.0, |m| m.amount(cx, cy));
                         let k = 1.0 - c * dab.color[3];
                         if let Some(px) = tile.get_mut((ly * s + lx) as usize) {
                             for v in px.iter_mut() {
@@ -237,6 +292,18 @@ impl Layer {
     /// pixel behind is read bilinearly from the layer as it was before the
     /// dab, clamped to the `width` x `height` canvas.
     pub fn smudge(&mut self, dabs: &[Dab], width: u32, height: u32, prev: &mut Option<[f32; 2]>) {
+        self.smudge_in(dabs, width, height, prev, None);
+    }
+
+    /// [`Layer::smudge`] limited to a selection.
+    pub fn smudge_in(
+        &mut self,
+        dabs: &[Dab],
+        width: u32,
+        height: u32,
+        prev: &mut Option<[f32; 2]>,
+        sel: Option<&Selection>,
+    ) {
         let (w, h) = (i64::from(width), i64::from(height));
         let canvas = Rect::new(0.0, 0.0, width as f32, height as f32);
         for dab in dabs {
@@ -263,7 +330,9 @@ impl Layer {
             for y in y0.max(0)..y1.min(h) {
                 for x in x0.max(0)..x1.min(w) {
                     let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let k = dab.coverage_at(cx, cy) * dab.color[3];
+                    let k = dab.coverage_at(cx, cy)
+                        * dab.color[3]
+                        * sel.map_or(1.0, |m| m.amount(cx, cy));
                     if k <= 0.0 {
                         continue;
                     }

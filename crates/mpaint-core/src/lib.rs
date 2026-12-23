@@ -29,6 +29,7 @@ pub mod fill;
 pub mod geom;
 pub mod grain;
 pub mod input;
+pub mod selection;
 pub mod smoothing;
 pub mod stroke;
 pub mod tile;

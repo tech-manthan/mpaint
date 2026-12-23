@@ -1,7 +1,7 @@
 import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'dart:ui' show Color, Offset;
+import 'dart:ui' show Color, Offset, Rect;
 
 import 'package:ffi/ffi.dart';
 
@@ -407,6 +407,66 @@ class MPaintCanvas {
     _n.endTransform(handle, apply);
   }
 
+  /// Selects inside a closed outline of canvas points, or adds it to or
+  /// takes it from the selection. While something is selected, painting,
+  /// erasing, smudging, filling, [clearSelected] and [beginTransform] work
+  /// only inside it. Selections are not undo steps.
+  void selectLasso(List<Offset> outline, {SelectMode mode = SelectMode.replace}) {
+    _check();
+    if (outline.length < 3) {
+      if (mode == SelectMode.replace) deselect();
+      return;
+    }
+    final buf = calloc<Float>(outline.length * 2);
+    try {
+      for (var i = 0; i < outline.length; i++) {
+        buf[i * 2] = outline[i].dx;
+        buf[i * 2 + 1] = outline[i].dy;
+      }
+      _n.selectLasso(handle, buf, outline.length, mode.index);
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  void selectAll() {
+    _check();
+    _n.select(handle, 1);
+  }
+
+  /// Selects what was not selected.
+  void invertSelection() {
+    _check();
+    _n.select(handle, 2);
+  }
+
+  /// Drops the selection: everything can be painted again.
+  void deselect() {
+    _check();
+    _n.select(handle, 0);
+  }
+
+  /// The selected area's bounds in canvas pixels, or null when nothing is
+  /// selected. Reflects commands the render thread has finished, so it can
+  /// lag a call made just before.
+  Rect? get selectionBounds {
+    _check();
+    final out = calloc<Uint32>(4);
+    try {
+      if (!_n.selectionBounds(handle, out)) return null;
+      return Rect.fromLTRB(out[0].toDouble(), out[1].toDouble(), out[2].toDouble(), out[3].toDouble());
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// Clears what is selected on [layer] (null means the bottom layer), or
+  /// all of it with nothing selected. Undoable.
+  void clearSelected({int? layer}) {
+    _check();
+    _n.clearSelected(handle, layer ?? _firstLayerId());
+  }
+
   /// Bucket fill at canvas position [p] with the current colour, on [layer]
   /// (null means the bottom layer). The area is found in that layer, or in
   /// everything shown with [allLayers], among colours within [tolerance]
@@ -461,4 +521,16 @@ class MPaintCanvas {
   void _check() {
     if (_disposed) throw StateError('MPaintCanvas used after dispose');
   }
+}
+
+/// How a new lasso combines with the selection already there.
+enum SelectMode {
+  /// The lasso becomes the selection.
+  replace,
+
+  /// The lasso is added to it.
+  add,
+
+  /// The lasso is taken away from it.
+  subtract,
 }

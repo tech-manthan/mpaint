@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use mpaint::{
     BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, LayerProps,
-    PenSample, PressureCurve, ViewTransform,
+    PenSample, PressureCurve, SelectMode, ViewTransform,
 };
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    11
+    12
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -479,6 +479,87 @@ pub unsafe extern "C" fn mpaint_canvas_end_transform(canvas: *const MpCanvas, ap
         // SAFETY: pointer from mpaint_canvas_new or null.
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas.end_transform(apply);
+        }
+    })
+}
+
+/// Selects inside a closed outline of `count` canvas points given as x, y
+/// pairs (`2 * count` floats). `mode`: 0 replaces the selection, 1 adds to
+/// it, 2 takes away from it. Painting, erasing, smudging, filling, clearing
+/// and moving then work only inside the selection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_select_lasso(
+    canvas: *const MpCanvas,
+    xy: *const f32,
+    count: usize,
+    mode: u32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        if xy.is_null() || count == 0 || count > 1 << 22 {
+            return;
+        }
+        // SAFETY: the caller gives `2 * count` readable floats.
+        let flat = unsafe { std::slice::from_raw_parts(xy, count * 2) };
+        let points: Vec<[f32; 2]> = flat.as_chunks::<2>().0.to_vec();
+        let mode = match mode {
+            1 => SelectMode::Add,
+            2 => SelectMode::Subtract,
+            _ => SelectMode::Replace,
+        };
+        c.canvas.select_lasso(&points, mode);
+    })
+}
+
+/// `op`: 0 drops the selection, 1 selects all, 2 inverts it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_select(canvas: *const MpCanvas, op: u32) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            match op {
+                1 => c.canvas.select_all(),
+                2 => c.canvas.invert_selection(),
+                _ => c.canvas.deselect(),
+            }
+        }
+    })
+}
+
+/// The selected area's bounds `x0, y0, x1, y1` in canvas pixels, as of the
+/// last command the render thread finished. False when nothing is selected.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_selection_bounds(
+    canvas: *const MpCanvas,
+    out: *mut u32,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let Some(b) = c.canvas.selection().and_then(|s| s.bounds()) else {
+            return false;
+        };
+        if !out.is_null() {
+            // SAFETY: the caller gives four writable u32s.
+            unsafe { std::ptr::copy_nonoverlapping([b.x0, b.y0, b.x1, b.y1].as_ptr(), out, 4) };
+        }
+        true
+    })
+}
+
+/// Clears what is selected on a layer (all of it with no selection).
+/// Undoable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_clear_selected(canvas: *const MpCanvas, layer: u64) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.clear_selected(layer);
         }
     })
 }
@@ -871,7 +952,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 44] = [
+    let list: [*const c_void; 48] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -916,6 +997,10 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_begin_transform as *const c_void,
         mpaint_canvas_set_transform as *const c_void,
         mpaint_canvas_end_transform as *const c_void,
+        mpaint_canvas_select_lasso as *const c_void,
+        mpaint_canvas_select as *const c_void,
+        mpaint_canvas_selection_bounds as *const c_void,
+        mpaint_canvas_clear_selected as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -985,6 +1070,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 44);
+        assert_eq!(mpaint_symbols(), 48);
     }
 }

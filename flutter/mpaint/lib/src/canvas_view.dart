@@ -39,6 +39,8 @@ class MPaintCanvasView extends StatefulWidget {
     this.onTapCanvas,
     this.transformLayer = false,
     this.onLayerTransform,
+    this.onLasso,
+    this.selectionOutlines = const [],
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -74,6 +76,15 @@ class MPaintCanvasView extends StatefulWidget {
   /// each new map to [MPaintCanvas.layerTransform] and to [onLayerTransform].
   final bool transformLayer;
   final ValueChanged<ViewTransform>? onLayerTransform;
+
+  /// When set, the pen or finger draws a lasso instead of painting: the
+  /// closed outline, in canvas pixels, comes here when it lifts (pass it to
+  /// [MPaintCanvas.selectLasso]). Gestures still work.
+  final ValueChanged<List<Offset>>? onLasso;
+
+  /// Outlines in canvas pixels drawn over the canvas as a dashed line, to
+  /// show what is selected.
+  final List<List<Offset>> selectionOutlines;
   final bool tapGestures;
   final Color deskColor;
 
@@ -93,6 +104,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   Future<void>? _pending;
   ViewTransform _view = ViewTransform.identity;
   ViewTransform _toCanvas = ViewTransform.identity;
+
+  /// Bumped when the outlines drawn over the canvas need repainting.
+  final ValueNotifier<int> _overlay = ValueNotifier(0);
+  int? _lassoing;
+  List<Offset>? _lasso;
   bool _userMoved = false;
   double _dpr = 1;
 
@@ -145,6 +161,12 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   @override
   void didUpdateWidget(MPaintCanvasView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.selectionOutlines, widget.selectionOutlines)) _overlay.value++;
+    if (oldWidget.onLasso != null && widget.onLasso == null && _lasso != null) {
+      _lasso = null;
+      _lassoing = null;
+      _overlay.value++;
+    }
     if (oldWidget.transformLayer != widget.transformLayer) {
       _xf = ViewTransform.identity;
       _xfDrag = null;
@@ -163,12 +185,14 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         .catchError((Object _) {});
     _releasing[handle] = done;
     unawaited(done.whenComplete(() => _releasing.remove(handle)));
+    _overlay.dispose();
     super.dispose();
   }
 
   void _setView(ViewTransform t) {
     _view = t;
     _toCanvas = t.inverse() ?? ViewTransform.identity;
+    _overlay.value++;
     widget.canvas.view = t;
     widget.onViewChanged?.call(t);
   }
@@ -246,6 +270,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (e.kind == PointerDeviceKind.touch && touches.length == 2) {
       // A second finger right after the first turns a would-be stroke into
       // a gesture.
+      if (_lassoing != null) {
+        _lassoing = null;
+        _lasso = null;
+        _overlay.value++;
+      }
       if (_drawing != null && _drawingIsTouch) {
         final young = _strokeStart != null && e.timeStamp - _strokeStart! < const Duration(milliseconds: 250);
         if (young) {
@@ -271,6 +300,14 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         _xfDrag = e.pointer;
         _xfDragStart = _toCanvas.apply(pos);
         _xfStart = _xf;
+      }
+      return;
+    }
+    if (widget.onLasso != null) {
+      if (_drawing == null && _lassoing == null && _g1 == null && _mayDraw(e)) {
+        _lassoing = e.pointer;
+        _lasso = [_toCanvas.apply(pos)];
+        _overlay.value++;
       }
       return;
     }
@@ -337,6 +374,16 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _pick(e.localPosition);
       return;
     }
+    if (e.pointer == _lassoing) {
+      final p = _toCanvas.apply(e.localPosition * _dpr);
+      final pts = _lasso;
+      // A point every two screen pixels or so is plenty.
+      if (pts != null && (pts.isEmpty || (_view.apply(p) - _view.apply(pts.last)).distance >= 2 * _dpr)) {
+        pts.add(p);
+        _overlay.value++;
+      }
+      return;
+    }
     _active[e.pointer] = e.localPosition * _dpr;
     if (widget.transformLayer) {
       if (e.pointer == _xfDrag) {
@@ -377,6 +424,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       }
     }
     if (e.pointer == _xfDrag) _xfDrag = null;
+    if (e.pointer == _lassoing) {
+      final pts = _lasso;
+      _lassoing = null;
+      _lasso = null;
+      _overlay.value++;
+      if (!cancelled && pts != null && pts.length >= 3) widget.onLasso?.call(pts);
+    }
     if (e.pointer == _tapping) {
       _tapping = null;
       // Only a tap, not a drag or the start of a two-finger gesture.
@@ -426,10 +480,64 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
           child: _textureId == null
               ? ColoredBox(color: widget.deskColor, child: const SizedBox.expand())
               : SizedBox.expand(
-                  child: Texture(textureId: _textureId!, filterQuality: FilterQuality.none),
+                  child: CustomPaint(
+                    foregroundPainter: _OutlinePainter(this),
+                    child: Texture(textureId: _textureId!, filterQuality: FilterQuality.none),
+                  ),
                 ),
         );
       },
     );
   }
+}
+
+/// Draws the selection outlines and the lasso being drawn as a black and
+/// white dashed line, in canvas pixels mapped through the view.
+class _OutlinePainter extends CustomPainter {
+  _OutlinePainter(this.state) : super(repaint: state._overlay);
+
+  final MPaintCanvasViewState state;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final outlines = [...state.widget.selectionOutlines, if (state._lasso != null) state._lasso!];
+    if (outlines.isEmpty) return;
+    final dpr = state._dpr;
+    final view = state._view;
+    final black = Paint()
+      ..color = const Color(0xFF000000)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final white = Paint()
+      ..color = const Color(0xFFFFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    for (final pts in outlines) {
+      if (pts.length < 2) continue;
+      final screen = [for (final p in pts) view.apply(p) / dpr];
+      final closed = !identical(pts, state._lasso);
+      if (closed) screen.add(screen.first);
+      // Dashes of 6 logical pixels, white over black.
+      var along = 0.0;
+      for (var i = 0; i + 1 < screen.length; i++) {
+        final a = screen[i], b = screen[i + 1];
+        final len = (b - a).distance;
+        if (len <= 0) continue;
+        canvas.drawLine(a, b, black);
+        var t = 0.0;
+        while (t < len) {
+          final phase = (along + t) % 12;
+          final on = phase < 6;
+          final step = on ? 6 - phase : 12 - phase;
+          final end = (t + step).clamp(0.0, len);
+          if (on) canvas.drawLine(a + (b - a) * (t / len), a + (b - a) * (end / len), white);
+          t = end;
+        }
+        along += len;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_OutlinePainter old) => old.state != state;
 }

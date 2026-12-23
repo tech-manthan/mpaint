@@ -448,3 +448,69 @@ fn layer_transform_through_the_queue() {
     canvas.undo();
     assert!(canvas.snapshot().unwrap() == before);
 }
+
+#[test]
+fn selection_through_the_queue() {
+    use mpaint::SelectMode;
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(300, 200)).unwrap();
+    canvas.set_brush(Brush {
+        radius: 8.0,
+        hardness: 1.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    let line = |y: f32| -> Vec<PenSample> {
+        (0..60)
+            .map(|i| PenSample::new(10.0 + i as f32 * 5.0, y, 1.0))
+            .collect()
+    };
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 300 + x) * 4];
+    // Select the left half, take a strip away, then paint across.
+    let left = [[0.0, 0.0], [150.0, 0.0], [150.0, 200.0], [0.0, 200.0]];
+    canvas.select_lasso(&left, SelectMode::Replace);
+    canvas.select_lasso(
+        &[[0.0, 90.0], [300.0, 90.0], [300.0, 110.0], [0.0, 110.0]],
+        SelectMode::Subtract,
+    );
+    canvas.begin_stroke(1);
+    canvas.push_samples(line(50.0));
+    canvas.end_stroke();
+    canvas.begin_stroke(1);
+    canvas.push_samples(line(100.0));
+    canvas.end_stroke();
+    let px = canvas.snapshot().unwrap();
+    assert!(at(&px, 100, 50) < 30, "inside takes paint");
+    assert_eq!(at(&px, 200, 50), 255, "outside stays white");
+    assert_eq!(at(&px, 100, 100), 255, "the strip taken away stays white");
+    let sel = canvas.selection().unwrap();
+    assert_eq!(sel.at(10, 10), 255);
+    assert_eq!(sel.at(10, 100), 0);
+    // Invert, then clear what is selected: only the right side would go,
+    // and it is empty, so the left line stays.
+    canvas.invert_selection();
+    canvas.clear_selected(1);
+    assert!(at(&canvas.snapshot().unwrap(), 100, 50) < 30);
+    // Select the left again and move it: the line moves, the selection too.
+    canvas.select_lasso(&left, SelectMode::Replace);
+    canvas.begin_transform(1);
+    canvas.set_transform(ViewTransform::new(1.0, 0.0, 0.0, 60.0));
+    canvas.end_transform(true);
+    let moved = canvas.snapshot().unwrap();
+    assert_eq!(at(&moved, 100, 50), 255);
+    assert!(at(&moved, 100, 110) < 30);
+    assert_eq!(canvas.selection().unwrap().at(10, 10), 0);
+    assert_eq!(canvas.selection().unwrap().at(10, 70), 255);
+    // Deselect: paint goes anywhere again.
+    canvas.deselect();
+    canvas.begin_stroke(1);
+    canvas.push_samples(line(180.0));
+    canvas.end_stroke();
+    assert!(at(&canvas.snapshot().unwrap(), 250, 180) < 30);
+    assert!(canvas.selection().is_none());
+    // An empty lasso drops the selection rather than blocking all paint.
+    canvas.select_lasso(&[[1.0, 1.0], [2.0, 2.0]], SelectMode::Replace);
+    canvas.select_all();
+    canvas.invert_selection();
+    let _ = canvas.snapshot().unwrap();
+    assert!(canvas.selection().is_none());
+}

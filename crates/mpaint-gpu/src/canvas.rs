@@ -2,6 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use std::sync::Arc;
+
+use mpaint_core::selection::Selection;
 use mpaint_core::{BlendMode, Color, Dab, Point, Rect, TILE_SIZE, TileCoord, ViewTransform};
 
 use crate::GpuError;
@@ -148,6 +151,9 @@ enum HistoryEntry {
 
 /// A layer being moved, scaled or rotated: shown through `inverse` from a
 /// full-canvas copy until it is applied or cancelled.
+/// Tiles of a layer as they were: `None` where it had none.
+type TileVersions = Vec<(TileCoord, Option<Slot>)>;
+
 struct TransformState {
     layer: LayerId,
     texture: wgpu::Texture,
@@ -158,6 +164,10 @@ struct TransformState {
     inverse: ViewTransform,
     /// The layer's painted area in source pixels.
     content: Rect,
+    /// A selection was lifted out of the layer: the source holds only the
+    /// selected part, and the layer's tiles here were swapped for what is
+    /// left behind. These are the tiles as they were, for undo or cancel.
+    lifted: Option<TileVersions>,
 }
 
 struct GpuLayer {
@@ -307,7 +317,13 @@ pub struct GpuCanvas {
     draw_buf: GrowBuffer,
     view_uniform: wgpu::Buffer,
     view_bind_group: wgpu::BindGroup,
-    stamp_bind_group: Option<(u64, wgpu::BindGroup)>,
+    stamp_bind_group: Option<((u64, u64), wgpu::BindGroup)>,
+    /// The selection that limits painting, on the CPU and as an R8 texture
+    /// the size of the canvas; `sel_view` is a 1 x 1 stand-in without one.
+    selection: Option<Arc<Selection>>,
+    sel_texture: Option<wgpu::Texture>,
+    sel_view: wgpu::TextureView,
+    sel_generation: u64,
     /// Paper grain for textured brushes.
     grain_view: wgpu::TextureView,
     display_page_groups: Vec<wgpu::BindGroup>,
@@ -350,6 +366,7 @@ impl GpuCanvas {
             }],
         });
         let grain_view = grain_texture(ctx);
+        let (_, sel_view) = mask_texture(ctx, 1, 1, &[255]);
         let mut canvas = Self {
             width,
             height,
@@ -405,6 +422,10 @@ impl GpuCanvas {
             view_uniform,
             view_bind_group,
             stamp_bind_group: None,
+            selection: None,
+            sel_texture: None,
+            sel_view,
+            sel_generation: 0,
             compositor: Compositor::new(device, align, &grain_view),
             grain_view,
             display_page_groups: Vec::new(),
@@ -750,7 +771,7 @@ impl GpuCanvas {
             let (ox, oy) = tc.origin();
             let u = TileUniform {
                 origin: [ox as f32, oy as f32],
-                _pad: [0.0; 2],
+                mask: [self.mask_on(), 0.0],
             };
             uniforms.extend_from_slice(bytemuck::bytes_of(&u));
             uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
@@ -758,7 +779,7 @@ impl GpuCanvas {
         }
         self.dab_buf.write(ctx, &dab_bytes);
         self.tile_uniforms.write(ctx, &uniforms);
-        let generation = self.tile_uniforms.generation;
+        let generation = (self.tile_uniforms.generation, self.sel_generation);
         if self
             .stamp_bind_group
             .as_ref()
@@ -767,14 +788,20 @@ impl GpuCanvas {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mpaint stamp"),
                 layout: &self.pipelines.stamp_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.tile_uniforms.buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(std::mem::size_of::<TileUniform>() as u64),
-                    }),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.tile_uniforms.buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(std::mem::size_of::<TileUniform>() as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.sel_view),
+                    },
+                ],
             });
             self.stamp_bind_group = Some((generation, bg));
         }
@@ -977,13 +1004,12 @@ impl GpuCanvas {
         touched
     }
 
-    /// Copies a layer tile into a new slot, for history. `None` when the
-    /// layer has no tile there.
     /// Smudges dab by dab: each dab is drawn on its own from a fresh copy of
     /// the area under it, because it must see what the dab before it did.
     fn smudge(&mut self, ctx: &GpuContext, dabs: &[Dab]) -> usize {
         let device = &ctx.device;
         let layer_id = self.stroke_layer.unwrap_or(0);
+        let mask_on = self.mask_on();
         let canvas = self.canvas_rect();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mpaint smudge"),
@@ -1074,6 +1100,7 @@ impl GpuCanvas {
                 let u = SmudgeUniform {
                     origins: [ox as f32, oy as f32, wx0 as f32, wy0 as f32],
                     delta_size: [delta[0], delta[1], (wx1 - wx0) as f32, (wy1 - wy0) as f32],
+                    mask: [mask_on, 0.0, 0.0, 0.0],
                 };
                 uniforms.extend_from_slice(bytemuck::bytes_of(&u));
                 uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
@@ -1109,6 +1136,10 @@ impl GpuCanvas {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(window_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.sel_view),
                 },
             ],
         });
@@ -1211,6 +1242,8 @@ impl GpuCanvas {
         touched
     }
 
+    /// Copies a layer tile into a new slot, for history. `None` when the
+    /// layer has no tile there.
     fn snapshot_tile(
         &mut self,
         device: &wgpu::Device,
@@ -1434,15 +1467,17 @@ impl GpuCanvas {
                     } else {
                         None
                     };
-                    let transformed =
-                        self.transform
-                            .as_ref()
-                            .filter(|t| t.layer == l.id)
-                            .map(|t| {
-                                let m = t.inverse;
-                                [m.a, m.b, m.c, m.d, m.tx, m.ty]
-                            });
-                    let layer = if transformed.is_some() { None } else { layer };
+                    let xf = self.transform.as_ref().filter(|t| t.layer == l.id);
+                    let transformed = xf.map(|t| {
+                        let m = t.inverse;
+                        [m.a, m.b, m.c, m.d, m.tx, m.ty]
+                    });
+                    let lifted = xf.is_some_and(|t| t.lifted.is_some());
+                    let layer = if transformed.is_some() && !lifted {
+                        None
+                    } else {
+                        layer
+                    };
                     (layer.is_some() || stroke.is_some() || transformed.is_some()).then_some(
                         LayerPass {
                             layer,
@@ -1450,6 +1485,7 @@ impl GpuCanvas {
                             mode: l.props.blend.as_u32(),
                             opacity: l.props.opacity,
                             transformed,
+                            lifted,
                         },
                     )
                 })
@@ -1639,6 +1675,7 @@ impl GpuCanvas {
         let Some(l) = self.layer(layer) else {
             return false;
         };
+        let lifting = self.selection.is_some();
         if self.width > max || self.height > max {
             log::warn!("mpaint-gpu: canvas too big to transform a layer on this GPU");
             return false;
@@ -1679,7 +1716,13 @@ impl GpuCanvas {
             });
         }
         let mut content = Rect::EMPTY;
-        for (tc, slot) in &l.tiles {
+        // With a selection the source gets only the lifted part, below.
+        let copied: Vec<(&TileCoord, &Slot)> = if lifting {
+            Vec::new()
+        } else {
+            l.tiles.iter().collect()
+        };
+        for (tc, slot) in copied {
             let Some(page) = self.layer_pool.page(slot.page) else {
                 continue;
             };
@@ -1718,7 +1761,25 @@ impl GpuCanvas {
                 },
             );
         }
-        ctx.queue.submit([enc.finish()]);
+        let lifted = match self.selection.clone() {
+            None => {
+                ctx.queue.submit([enc.finish()]);
+                None
+            }
+            Some(sel) => {
+                ctx.queue.submit([enc.finish()]);
+                match self.lift(ctx, layer, &sel, &texture) {
+                    Ok((lifted, area)) => {
+                        content = area;
+                        Some(lifted)
+                    }
+                    Err(e) => {
+                        log::warn!("mpaint-gpu: could not lift the selection: {e}");
+                        return false;
+                    }
+                }
+            }
+        };
         self.compositor
             .set_transform_source(&ctx.device, Some(&view));
         self.transform = Some(TransformState {
@@ -1728,6 +1789,7 @@ impl GpuCanvas {
             forward: ViewTransform::IDENTITY,
             inverse: ViewTransform::IDENTITY,
             content,
+            lifted,
         });
         self.invalidate();
         true
@@ -1765,6 +1827,9 @@ impl GpuCanvas {
         };
         self.compositor.set_transform_source(&ctx.device, None);
         self.invalidate();
+        if let Some(before) = t.lifted.clone() {
+            return self.put_down(ctx, t, before, apply);
+        }
         if !apply || t.forward == ViewTransform::IDENTITY || self.layer(t.layer).is_none() {
             return false;
         }
@@ -1878,6 +1943,244 @@ impl GpuCanvas {
         true
     }
 
+    /// Lifts the selected part of `layer` into `source` (a cleared
+    /// full-canvas texture) and leaves the rest in the layer, in new tiles.
+    /// Returns the tiles as they were and the lifted area.
+    fn lift(
+        &mut self,
+        ctx: &GpuContext,
+        layer: LayerId,
+        sel: &Selection,
+        source: &wgpu::Texture,
+    ) -> Result<(TileVersions, Rect), GpuError> {
+        let Some(b) = sel.bounds() else {
+            return Ok((Vec::new(), Rect::EMPTY));
+        };
+        let area = Rect::new(b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32);
+        let existing: Vec<(TileCoord, Slot)> = TileCoord::covering(&area)
+            .filter_map(|tc| {
+                self.layer(layer)
+                    .and_then(|l| l.tiles.get(&tc))
+                    .map(|s| (tc, *s))
+            })
+            .collect();
+        let slots: Vec<Slot> = existing.iter().map(|(_, s)| *s).collect();
+        let data = self.read_slots(ctx, &slots)?;
+        let ts = TILE_SIZE as usize;
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut before = Vec::new();
+        let mut kept_writes = Vec::new();
+        let mut lifted_writes = Vec::new();
+        for ((tc, old), px) in existing.into_iter().zip(data) {
+            let (ox, oy) = tc.origin();
+            let mut kept = px.clone();
+            let mut lifted = px;
+            for (i, (k, l)) in kept
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(lifted.as_chunks_mut::<4>().0.iter_mut())
+                .enumerate()
+            {
+                let s = u16::from(sel.at(ox + (i % ts) as i64, oy + (i / ts) as i64));
+                for (kv, lv) in k.iter_mut().zip(l.iter_mut()) {
+                    let v = u16::from(*lv);
+                    *lv = ((v * s + 127) / 255) as u8;
+                    *kv = ((v * (255 - s) + 127) / 255) as u8;
+                }
+            }
+            let Some(slot) = self.layer_pool.alloc(&ctx.device, &mut enc) else {
+                log::warn!("mpaint-gpu: layer tile pool full");
+                break;
+            };
+            if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) {
+                l.tiles.insert(tc, slot);
+            }
+            before.push((tc, Some(old)));
+            kept_writes.push((slot, kept));
+            lifted_writes.push((tc, lifted));
+        }
+        ctx.queue.submit([enc.finish()]);
+        for (slot, data) in &kept_writes {
+            self.write_tile(ctx, *slot, data);
+        }
+        for (tc, data) in &lifted_writes {
+            let (ox, oy) = tc.origin();
+            let w = (i64::from(self.width) - ox).min(TILE_SIZE as i64);
+            let h = (i64::from(self.height) - oy).min(TILE_SIZE as i64);
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            ctx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: source,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: ox as u32,
+                        y: oy as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(TILE_SIZE * 4),
+                    rows_per_image: Some(TILE_SIZE),
+                },
+                wgpu::Extent3d {
+                    width: w as u32,
+                    height: h as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        for (tc, _) in &before {
+            self.dirty.insert(*tc);
+        }
+        Ok((before, area))
+    }
+
+    /// Ends a transform of a lifted selection: draws the moved part over
+    /// what was left (one undo step back to `before`), or puts the tiles
+    /// back as they were. The selection moves with it.
+    fn put_down(
+        &mut self,
+        ctx: &GpuContext,
+        t: TransformState,
+        before: TileVersions,
+        apply: bool,
+    ) -> bool {
+        let moved = apply && t.forward != ViewTransform::IDENTITY && !t.content.is_empty();
+        if !moved {
+            // Back as it was: the old tiles return, the left-behind ones go.
+            for (tc, old) in before {
+                let Some(l) = self.layers.iter_mut().find(|l| l.id == t.layer) else {
+                    break;
+                };
+                let now = match old {
+                    Some(s) => l.tiles.insert(tc, s),
+                    None => l.tiles.remove(&tc),
+                };
+                if let Some(s) = now {
+                    self.layer_pool.release(s);
+                }
+                self.dirty.insert(tc);
+            }
+            return false;
+        }
+        let corners = [
+            Point::new(t.content.min.x, t.content.min.y),
+            Point::new(t.content.max.x, t.content.min.y),
+            Point::new(t.content.min.x, t.content.max.y),
+            Point::new(t.content.max.x, t.content.max.y),
+        ]
+        .map(|p| t.forward.apply(p));
+        let mut dest = Rect::EMPTY;
+        for p in corners {
+            dest = dest.union(&Rect::around(p, 1.5));
+        }
+        let dest = dest.intersect(&self.canvas_rect());
+        let device = &ctx.device;
+        let mut enc = device.create_command_encoder(&Default::default());
+        let mut history: HashMap<TileCoord, Option<Slot>> = before.into_iter().collect();
+        let mut uniforms: Vec<u8> = Vec::new();
+        let mut jobs = Vec::new();
+        for tc in TileCoord::covering(&dest) {
+            let current = self.layer(t.layer).and_then(|l| l.tiles.get(&tc)).copied();
+            let target = match current {
+                // Left behind by the lift: draw on it, history has the old one.
+                Some(s) if history.contains_key(&tc) => s,
+                // Untouched until now: keep a copy for undo, draw on it.
+                Some(s) => {
+                    let copy = self.snapshot_tile(device, &mut enc, t.layer, tc);
+                    history.insert(tc, copy);
+                    s
+                }
+                None => {
+                    let Some(s) = self.layer_pool.alloc(device, &mut enc) else {
+                        log::warn!("mpaint-gpu: layer tile pool full");
+                        break;
+                    };
+                    if let Some(l) = self.layers.iter_mut().find(|l| l.id == t.layer) {
+                        l.tiles.insert(tc, s);
+                    }
+                    history.entry(tc).or_insert(None);
+                    s
+                }
+            };
+            let (ox, oy) = tc.origin();
+            let m = t.inverse;
+            let u = ResampleUniform {
+                origin: [ox as f32, oy as f32, 0.0, 0.0],
+                m: [m.a, m.b, m.c, m.d],
+                t: [m.tx, m.ty, 0.0, 0.0],
+            };
+            let offset = uniforms.len() as u32;
+            uniforms.extend_from_slice(bytemuck::bytes_of(&u));
+            uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
+            jobs.push((target, offset));
+            self.dirty.insert(tc);
+        }
+        if !uniforms.is_empty() {
+            self.merge_uniforms.write(ctx, &uniforms);
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mpaint resample over"),
+                layout: &self.pipelines.resample_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.merge_uniforms.buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(
+                                std::mem::size_of::<ResampleUniform>() as u64
+                            ),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&t.view),
+                    },
+                ],
+            });
+            for (slot, offset) in &jobs {
+                let Some(view) = self.layer_pool.view(*slot) else {
+                    continue;
+                };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mpaint resample over"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipelines.resample_over);
+                pass.set_bind_group(0, &bg, &[*offset]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        ctx.queue.submit([enc.finish()]);
+        let mut tiles: Vec<(TileCoord, Option<Slot>)> = history.into_iter().collect();
+        tiles.sort_by_key(|(tc, _)| *tc);
+        self.push_history(HistoryEntry::Tiles {
+            layer: t.layer,
+            tiles,
+        });
+        // The selection follows what was moved.
+        if let Some(sel) = self.selection.clone() {
+            let moved = transform_selection(&sel, &t.inverse);
+            self.set_selection(ctx, Some(Arc::new(moved)));
+        }
+        true
+    }
+
     /// Bucket fill on `layer` from canvas pixel (`x`, `y`) with `color`.
     /// The area is found in that layer alone, or in everything shown when
     /// `all_layers`, among pixels within `tolerance` (0 to 255 per channel)
@@ -1934,7 +2237,12 @@ impl GpuCanvas {
             }
             img
         };
-        let mask = mpaint_core::fill::flood_fill(w, h, &source, px, py, tolerance, 1);
+        let mut mask = mpaint_core::fill::flood_fill(w, h, &source, px, py, tolerance, 1);
+        if let Some(sel) = &self.selection {
+            for (m, s) in mask.iter_mut().zip(sel.mask()) {
+                *m = ((u16::from(*m) * u16::from(*s) + 127) / 255) as u8;
+            }
+        }
         // Tiles with something to fill.
         let (gw, gh) = TileCoord::grid_size(w, h);
         let mut touched = Vec::new();
@@ -1944,7 +2252,7 @@ impl GpuCanvas {
                 let any = (oy..(oy + ts).min(h as usize)).any(|yy| {
                     let a = yy * w as usize + ox;
                     let b = yy * w as usize + (ox + ts).min(w as usize);
-                    mask.get(a..b).is_some_and(|r| r.contains(&255))
+                    mask.get(a..b).is_some_and(|r| r.iter().any(|v| *v != 0))
                 });
                 if any {
                     touched.push(TileCoord::new(tx as i32, ty as i32));
@@ -1982,14 +2290,16 @@ impl GpuCanvas {
                     break;
                 }
                 for col in 0..ts.min(w as usize - ox) {
-                    if mask.get(cy * w as usize + ox + col) != Some(&255) {
+                    let amount = mask.get(cy * w as usize + ox + col).copied().unwrap_or(0);
+                    if amount == 0 {
                         continue;
                     }
+                    let a = f32::from(amount) / 255.0;
                     let i = (row * ts + col) * 4;
                     if let Some(p) = data.get_mut(i..i + 4) {
-                        let k = 1.0 - fill[3];
+                        let k = 1.0 - fill[3] * a;
                         for (c, v) in p.iter_mut().enumerate() {
-                            let src = fill.get(c).copied().unwrap_or(0.0);
+                            let src = fill.get(c).copied().unwrap_or(0.0) * a;
                             *v = ((src + f32::from(*v) / 255.0 * k).clamp(0.0, 1.0) * 255.0).round()
                                 as u8;
                         }
@@ -2016,6 +2326,97 @@ impl GpuCanvas {
             self.dirty.insert(tc);
         }
         // Snapshots and clears first, then the new pixels.
+        ctx.queue.submit([enc.finish()]);
+        for (slot, data) in &writes {
+            self.write_tile(ctx, *slot, data);
+        }
+        self.push_history(HistoryEntry::Tiles {
+            layer,
+            tiles: before,
+        });
+        Ok(true)
+    }
+
+    fn mask_on(&self) -> f32 {
+        if self.selection.is_some() { 1.0 } else { 0.0 }
+    }
+
+    /// The selection that limits painting, erasing, smudging, filling and
+    /// clearing, if any.
+    pub fn selection(&self) -> Option<&Arc<Selection>> {
+        self.selection.as_ref()
+    }
+
+    /// Sets or drops the selection. Returns false (and drops it) when its
+    /// size is not the canvas size or the GPU cannot hold a texture that big.
+    /// Selections are not undo steps.
+    pub fn set_selection(&mut self, ctx: &GpuContext, selection: Option<Arc<Selection>>) -> bool {
+        self.sel_generation += 1;
+        self.selection = None;
+        self.sel_texture = None;
+        let (_, dummy) = mask_texture(ctx, 1, 1, &[255]);
+        self.sel_view = dummy;
+        let Some(sel) = selection else {
+            return true;
+        };
+        let max = ctx.device.limits().max_texture_dimension_2d;
+        if sel.width() != self.width
+            || sel.height() != self.height
+            || self.width > max
+            || self.height > max
+        {
+            return false;
+        }
+        let (texture, view) = mask_texture(ctx, self.width, self.height, sel.mask());
+        self.sel_texture = Some(texture);
+        self.sel_view = view;
+        self.selection = Some(sel);
+        true
+    }
+
+    /// Clears what is selected on `layer` (all of it without a selection),
+    /// as one undo step. Returns true if anything was there.
+    pub fn clear_selected(&mut self, ctx: &GpuContext, layer: LayerId) -> Result<bool, GpuError> {
+        self.cancel_stroke();
+        let Some(sel) = self.selection.clone() else {
+            let had = self.layer(layer).is_some_and(|l| !l.tiles.is_empty());
+            self.clear_layer(layer);
+            return Ok(had);
+        };
+        let Some(b) = sel.bounds() else {
+            return Ok(false);
+        };
+        let rect = Rect::new(b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32);
+        let existing: Vec<(TileCoord, Slot)> = TileCoord::covering(&rect)
+            .filter_map(|tc| {
+                self.layer(layer)
+                    .and_then(|l| l.tiles.get(&tc))
+                    .map(|s| (tc, *s))
+            })
+            .collect();
+        if existing.is_empty() {
+            return Ok(false);
+        }
+        let slots: Vec<Slot> = existing.iter().map(|(_, s)| *s).collect();
+        let current = self.read_slots(ctx, &slots)?;
+        let ts = TILE_SIZE as usize;
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut before = Vec::new();
+        let mut writes = Vec::new();
+        for ((tc, slot), mut data) in existing.into_iter().zip(current) {
+            let (ox, oy) = tc.origin();
+            for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = ox + (i % ts) as i64;
+                let y = oy + (i / ts) as i64;
+                let k = 255 - u16::from(sel.at(x, y));
+                for v in px.iter_mut() {
+                    *v = ((u16::from(*v) * k + 127) / 255) as u8;
+                }
+            }
+            before.push((tc, self.snapshot_tile(&ctx.device, &mut enc, layer, tc)));
+            writes.push((slot, data));
+            self.dirty.insert(tc);
+        }
         ctx.queue.submit([enc.finish()]);
         for (slot, data) in &writes {
             self.write_tile(ctx, *slot, data);
@@ -2425,6 +2826,70 @@ impl GpuCanvas {
 }
 
 /// Uploads the paper grain texture from mpaint-core.
+/// A selection moved with a layer: each pixel reads the old mask at
+/// `inverse` of its centre, bilinearly, 0 outside, as the layer is resampled.
+fn transform_selection(sel: &Selection, inverse: &ViewTransform) -> Selection {
+    let (w, h) = (sel.width(), sel.height());
+    let mut mask = vec![0u8; w as usize * h as usize];
+    let texel = |x: i64, y: i64| f32::from(sel.at(x, y));
+    for (i, out) in mask.iter_mut().enumerate() {
+        let (x, y) = ((i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5);
+        let p = inverse.apply(Point::new(x, y));
+        let (qx, qy) = (p.x - 0.5, p.y - 0.5);
+        let (ix, iy) = (qx.floor() as i64, qy.floor() as i64);
+        let (fx, fy) = (qx - qx.floor(), qy - qy.floor());
+        let top = texel(ix, iy) + (texel(ix + 1, iy) - texel(ix, iy)) * fx;
+        let bottom = texel(ix, iy + 1) + (texel(ix + 1, iy + 1) - texel(ix, iy + 1)) * fx;
+        *out = (top + (bottom - top) * fy).round().clamp(0.0, 255.0) as u8;
+    }
+    Selection::from_mask(w, h, mask).unwrap_or_else(|| Selection::none(w, h))
+}
+
+/// An R8 texture holding a selection mask.
+fn mask_texture(
+    ctx: &GpuContext,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mpaint selection"),
+        texture_binding_view_dimension: None,
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    ctx.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&Default::default());
+    (texture, view)
+}
+
 fn grain_texture(ctx: &GpuContext) -> wgpu::TextureView {
     use mpaint_core::grain::{GRAIN_SIZE, grain_texture as bytes};
     let size = wgpu::Extent3d {

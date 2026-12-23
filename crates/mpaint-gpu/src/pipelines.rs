@@ -37,7 +37,8 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct TileUniform {
     pub origin: [f32; 2],
-    pub _pad: [f32; 2],
+    /// 1 when a selection limits the dabs, then unused.
+    pub mask: [f32; 2],
 }
 
 #[repr(C)]
@@ -53,6 +54,8 @@ pub(crate) struct ResampleUniform {
 pub(crate) struct SmudgeUniform {
     pub origins: [f32; 4],
     pub delta_size: [f32; 4],
+    /// 1 when a selection limits the smudge, then unused.
+    pub mask: [f32; 4],
 }
 
 #[repr(C)]
@@ -86,6 +89,9 @@ pub(crate) struct Pipelines {
     pub smudge: wgpu::RenderPipeline,
     pub smudge_bgl: wgpu::BindGroupLayout,
     pub resample: wgpu::RenderPipeline,
+    /// The same, drawn "over" what the tile holds (a lifted selection put
+    /// down on the rest of its layer).
+    pub resample_over: wgpu::RenderPipeline,
     pub resample_bgl: wgpu::BindGroupLayout,
     pub stamp_bgl: wgpu::BindGroupLayout,
     pub merge: wgpu::RenderPipeline,
@@ -149,7 +155,10 @@ impl Pipelines {
 
         let stamp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint stamp"),
-            entries: &[uniform_entry(0, true, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+            entries: &[
+                uniform_entry(0, true, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                texture_2d_entry(1),
+            ],
         });
         let stamp_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mpaint stamp"),
@@ -199,6 +208,7 @@ impl Pipelines {
             entries: &[
                 uniform_entry(0, true, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture_2d_entry(1),
+                texture_2d_entry(2),
             ],
         });
         let smudge_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -251,31 +261,35 @@ impl Pipelines {
             bind_group_layouts: &[Some(&resample_bgl)],
             immediate_size: 0,
         });
-        let resample = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mpaint resample"),
-            layout: Some(&resample_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_resample"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: LAYER_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let resample_pipeline = |label: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&resample_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_resample"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: LAYER_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let resample = resample_pipeline("mpaint resample", None);
+        let resample_over = resample_pipeline("mpaint resample over", Some(OVER));
 
         let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint merge"),
@@ -353,6 +367,7 @@ impl Pipelines {
             smudge,
             smudge_bgl,
             resample,
+            resample_over,
             resample_bgl,
             stamp_bgl,
             merge,

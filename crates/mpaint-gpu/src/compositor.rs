@@ -20,7 +20,8 @@ struct CompositeUniform {
     origin: [f32; 4],
     /// Inverse layer transform a, b, c, d (canvas to source).
     xf_m: [f32; 4],
-    /// tx, ty, 1 if the layer is shown transformed, unused.
+    /// tx, ty, 1 if the layer is shown transformed, 1 if that is a lifted
+    /// selection over the rest of the layer.
     xf_t: [f32; 4],
 }
 
@@ -36,6 +37,9 @@ pub(crate) struct LayerPass {
     /// The layer is being transformed: read it from the transform source
     /// through this map from canvas to source pixels (a, b, c, d, tx, ty).
     pub transformed: Option<[f32; 6]>,
+    /// The transformed part is a lifted selection, drawn over the layer's
+    /// own tiles (what was left behind).
+    pub lifted: bool,
 }
 
 /// Rebuild one composite tile from its layers.
@@ -358,7 +362,9 @@ impl Compositor {
                     xf_m: p
                         .transformed
                         .map_or([1.0, 0.0, 0.0, 1.0], |m| [m[0], m[1], m[2], m[3]]),
-                    xf_t: p.transformed.map_or([0.0; 4], |m| [m[4], m[5], 1.0, 0.0]),
+                    xf_t: p.transformed.map_or([0.0; 4], |m| {
+                        [m[4], m[5], 1.0, if p.lifted { 1.0 } else { 0.0 }]
+                    }),
                 };
                 bytes.extend_from_slice(bytemuck::bytes_of(&u));
                 bytes.resize(bytes.len().next_multiple_of(self.align as usize), 0);
