@@ -146,7 +146,7 @@ pub fn save_openraster<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Fo
             (x0, y0, x1.min(doc.width), y1.min(doc.height))
         };
         let png = png_rows(x1 - x0, y1 - y0, |y, buf| {
-            for (x, d) in buf.chunks_exact_mut(4).enumerate() {
+            for (x, d) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let p = layer.pixel(x0 + x as u32, y0 + y);
                 let a = p[3];
                 let un = |c: u8| {
@@ -173,7 +173,7 @@ pub fn save_openraster<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Fo
     let bg = doc.background;
     let bg8 = [bg.r, bg.g, bg.b, bg.a].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     let png = png_rows(doc.width, doc.height, |_, buf| {
-        for d in buf.chunks_exact_mut(4) {
+        for d in buf.as_chunks_mut::<4>().0.iter_mut() {
             d.copy_from_slice(&bg8);
         }
     })?;

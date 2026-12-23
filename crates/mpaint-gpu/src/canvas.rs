@@ -1377,9 +1377,11 @@ impl GpuCanvas {
             .get_mapped_range(..)
             .map_err(|e| GpuError::Readback(e.to_string()))?;
         Ok(data
-            .chunks_exact(TILE_BYTES)
+            .as_chunks::<TILE_BYTES>()
+            .0
+            .iter()
             .take(slots.len())
-            .map(<[u8]>::to_vec)
+            .map(|t| t.to_vec())
             .collect())
     }
 

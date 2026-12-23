@@ -154,12 +154,11 @@ pub(crate) fn put_image(
         if cy < 0 || cy >= i64::from(ch) {
             continue;
         }
-        for (x, px) in row.chunks_exact(4).enumerate() {
+        for (x, &[r, g, b, a]) in row.as_chunks::<4>().0.iter().enumerate() {
             let cx = ox + x as i64;
             if cx < 0 || cx >= i64::from(cw) {
                 continue;
             }
-            let a = px.get(3).copied().unwrap_or(0);
             if a == 0 {
                 continue;
             }
@@ -167,8 +166,8 @@ pub(crate) fn put_image(
             let tc = TileCoord::new((cx / s) as i32, (cy / s) as i32);
             let tile = layer.tiles.entry(tc).or_insert_with(|| vec![0; TILE_BYTES]);
             let i = (((cy % s) * s + cx % s) * 4) as usize;
-            if let (Some(dst), [r, g, b, _]) = (tile.get_mut(i..i + 4), px) {
-                dst.copy_from_slice(&[pm(*r), pm(*g), pm(*b), a]);
+            if let Some(dst) = tile.get_mut(i..i + 4) {
+                dst.copy_from_slice(&[pm(r), pm(g), pm(b), a]);
             }
         }
     }
