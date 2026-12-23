@@ -91,6 +91,12 @@ API; every change is listed here.
   `memoryBudget`, `memory`) caps the bytes of layers and undo history; the
   oldest undo steps go first, and `CanvasStats::memory_tight` says when
   only a few are left.
+- QuickShape: `mpaint_core::shape::fit` tells a hand-drawn line, ellipse
+  (or circle) or box from free drawing; `Canvas::snap_shape` redraws the
+  stroke in progress as that shape with the same brush, and a snapped line
+  keeps following the pen. C API version 16 adds `mpaint_canvas_snap_shape`;
+  Flutter adds `MPaintCanvas.snapShape` and `MPaintCanvasView.onShapeSnapped`,
+  which snaps when the pen rests half a second before lifting.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

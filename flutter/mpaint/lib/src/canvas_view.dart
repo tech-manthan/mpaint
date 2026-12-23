@@ -45,6 +45,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onHoldPick,
     this.onHoldPickEnd,
     this.onFourFingerTap,
+    this.onShapeSnapped,
     this.panWithMouse = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
@@ -101,6 +102,11 @@ class MPaintCanvasView extends StatefulWidget {
   final bool tapGestures;
   final Color deskColor;
 
+  /// QuickShape: when set, holding the pen still for half a second at the
+  /// end of a stroke turns it into the line, ellipse or box it looks like,
+  /// and this is told which. Null leaves strokes as drawn.
+  final ValueChanged<MPaintShape>? onShapeSnapped;
+
   /// When true, dragging with the main mouse button moves the canvas instead
   /// of drawing: for holding Space on a computer. The middle button always
   /// moves it.
@@ -130,6 +136,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
 
   /// Touch and hold to pick a colour.
   Timer? _holdTimer;
+
+  /// QuickShape's timer, and where the pen last came to rest.
+  Timer? _shapeTimer;
+  Offset _shapeAnchor = Offset.zero;
+  bool _shapeTried = false;
   Offset _holdAt = Offset.zero, _holdLast = Offset.zero;
   bool _holdPicking = false;
   bool _userMoved = false;
@@ -281,6 +292,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     unawaited(done.whenComplete(() => _releasing.remove(handle)));
     _overlay.dispose();
     _holdTimer?.cancel();
+    _shapeTimer?.cancel();
     super.dispose();
   }
 
@@ -433,6 +445,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _drawingIsTouch = e.kind == PointerDeviceKind.touch;
       _strokeStart = e.timeStamp;
       _writer.begin(e);
+      _shapeTried = false;
+      _shapeAnchor = e.localPosition;
+      _shapeTimer?.cancel();
       final erase = widget.eraser || e.kind == PointerDeviceKind.invertedStylus;
       widget.canvas.beginStroke(layer: widget.layer, erase: erase, smudge: widget.smudge && !erase);
       _push(e);
@@ -454,6 +469,23 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   bool _drawingIsTouch = false;
+
+  /// Restarts QuickShape's wait each time the pen moves more than a few
+  /// pixels; when it rests half a second, the stroke snaps once.
+  void _armShape(PointerEvent e) {
+    final onSnap = widget.onShapeSnapped;
+    if (onSnap == null || _shapeTried) return;
+    if ((e.localPosition - _shapeAnchor).distance < 4) return;
+    _shapeAnchor = e.localPosition;
+    final pointer = e.pointer;
+    _shapeTimer?.cancel();
+    _shapeTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || _drawing != pointer || _shapeTried) return;
+      _shapeTried = true;
+      final shape = widget.canvas.snapShape();
+      if (shape != null) widget.onShapeSnapped?.call(shape);
+    });
+  }
 
   int? _picking;
   int? _tapping;
@@ -504,6 +536,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _push(e);
       _holdLast = e.localPosition;
       if ((e.localPosition - _holdAt).distance > 8) _holdTimer?.cancel();
+      _armShape(e);
       return;
     }
     if (e.pointer == _picking) {
@@ -588,7 +621,10 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         widget.onPickEnd?.call();
       }
     }
-    if (e.pointer == _drawing) _holdTimer?.cancel();
+    if (e.pointer == _drawing) {
+      _holdTimer?.cancel();
+      _shapeTimer?.cancel();
+    }
     if (e.pointer == _drawing) {
       if (cancelled) {
         widget.canvas.cancelStroke();

@@ -175,6 +175,9 @@ class Native {
       setBackground = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_background',
       ),
+      snapShape = lib.lookupFunction<Uint32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+        'mpaint_canvas_snap_shape',
+      ),
       setMemoryBudget = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_memory_budget',
       ),
@@ -333,6 +336,7 @@ class Native {
   final void Function(Pointer<Void>, int) setBackground;
   final void Function(Pointer<Void>, double) setPrediction;
   final void Function(Pointer<Void>, int) setMemoryBudget;
+  final int Function(Pointer<Void>) snapShape;
   final bool Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>) memory;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;

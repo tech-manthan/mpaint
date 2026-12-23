@@ -114,6 +114,9 @@ class MPaintStats {
   final double inputToFrameMs, inputToFrameMaxMs, frameMs;
 }
 
+/// What a stroke snapped to; see [MPaintCanvas.snapShape].
+enum MPaintShape { line, ellipse, box }
+
 /// A canvas. Calls return at once; the engine paints on its own thread.
 class MPaintCanvas {
   MPaintCanvas._(this.handle, this.width, this.height) {
@@ -478,6 +481,21 @@ class MPaintCanvas {
   set predictionMs(double ms) {
     _check();
     _n.setPrediction(handle, ms);
+  }
+
+  /// QuickShape: turns the stroke in progress into the line, ellipse or box
+  /// it looks like, drawn with the same brush, and says which; null when it
+  /// looks like free drawing and stays as drawn. A snapped line keeps
+  /// following the pen until it lifts. [MPaintCanvasView] calls this when
+  /// the pen holds still at the end of a stroke.
+  MPaintShape? snapShape() {
+    _check();
+    return switch (_n.snapShape(handle)) {
+      1 => MPaintShape.line,
+      2 => MPaintShape.ellipse,
+      3 => MPaintShape.box,
+      _ => null,
+    };
   }
 
   /// Caps the memory, in bytes, that layers and undo history may take (at

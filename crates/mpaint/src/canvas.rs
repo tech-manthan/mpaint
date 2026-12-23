@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
-use mpaint_core::{Brush, Color, PenSample, StrokeBuilder, StrokeOptions, ViewTransform};
+use mpaint_core::{Brush, Color, PenSample, Shape, StrokeBuilder, StrokeOptions, ViewTransform};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -129,6 +129,7 @@ enum Command {
     SetDesk(Color),
     SetPrediction(f32),
     SetMemoryBudget(u64),
+    SnapShape(Sender<u32>),
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
@@ -239,6 +240,9 @@ impl Canvas {
             dirty: false,
             pending_inputs: Vec::new(),
             predict_ms: DEFAULT_PREDICTION_MS,
+            stroke_mode: None,
+            stroke_samples: Vec::new(),
+            shape: None,
             pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
@@ -380,6 +384,17 @@ impl Canvas {
     /// [`DEFAULT_PREDICTION_MS`].
     pub fn set_prediction(&self, ms: f32) {
         self.send(Command::SetPrediction(ms));
+    }
+
+    /// QuickShape: turns the stroke in progress into the line, ellipse or
+    /// box it looks like, drawn with the same brush, and returns which (see
+    /// [`mpaint_core::Shape::kind`]; 0 when it looks like free drawing and
+    /// stays as it is). Call it when the pen holds still before lifting.
+    /// A snapped line keeps following the pen until it lifts.
+    pub fn snap_shape(&self) -> u32 {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::SnapShape(tx));
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0)
     }
 
     /// Caps the memory, in bytes, that layers and undo history may take
@@ -628,6 +643,11 @@ struct Worker {
     latencies: Vec<f32>,
     /// How far ahead of the pen to draw a guess, in milliseconds; 0 is off.
     predict_ms: f32,
+    /// The stroke in progress: its layer and kind, and its raw samples.
+    stroke_mode: Option<(LayerId, StrokeMode)>,
+    stroke_samples: Vec<PenSample>,
+    /// The shape the stroke snapped to, and the pressure it is drawn with.
+    shape: Option<(Shape, f32)>,
 }
 
 impl Worker {
@@ -678,10 +698,68 @@ impl Worker {
         }
     }
 
+    /// Starts a stroke on the GPU and its dab builder.
+    fn start_stroke(&mut self, layer: LayerId, mode: StrokeMode) {
+        self.stroke = None;
+        let erase = mode != StrokeMode::Paint;
+        match mode {
+            StrokeMode::Erase => self.gpu.begin_erase(layer),
+            StrokeMode::Smudge => self.gpu.begin_smudge(layer),
+            StrokeMode::Paint => {
+                self.gpu.begin_stroke(layer, self.brush.opacity);
+                self.gpu
+                    .set_stroke_grain(self.brush.grain, self.brush.grain_scale);
+            }
+        }
+        self.stroke = self.gpu.is_stroking().then(|| {
+            StrokeBuilder::new(
+                self.brush.clone(),
+                StrokeOptions {
+                    color: if erase { Color::BLACK } else { self.color },
+                    ..Default::default()
+                },
+            )
+        });
+        self.dirty = true;
+    }
+
+    /// Turns the stroke so far into the shape it was meant to be, if any,
+    /// and returns the shape's kind (0 for none). See `mpaint_core::shape`.
+    fn snap_shape(&mut self) -> u32 {
+        if self.shape.is_some() || self.stroke.is_none() {
+            return self.shape.map_or(0, |(s, _)| s.kind());
+        }
+        let points: Vec<_> = self.stroke_samples.iter().map(PenSample::point).collect();
+        let Some(shape) = mpaint_core::shape::fit(&points) else {
+            return 0;
+        };
+        let n = self.stroke_samples.len().max(1) as f32;
+        let pressure = self.stroke_samples.iter().map(|s| s.pressure).sum::<f32>() / n;
+        self.pending_dabs.clear();
+        self.shape = Some((shape, pressure.clamp(0.05, 1.0)));
+        self.draw_shape();
+        shape.kind()
+    }
+
+    /// Draws the snapped shape afresh in place of the stroke so far.
+    fn draw_shape(&mut self) {
+        let (Some((layer, mode)), Some((shape, pressure))) = (self.stroke_mode, self.shape) else {
+            return;
+        };
+        self.start_stroke(layer, mode);
+        let step = (self.brush.radius * 0.25).clamp(0.5, 8.0);
+        if let Some(b) = self.stroke.as_mut() {
+            let dabs = b.push(&shape.samples(pressure, step));
+            self.pending_dabs.clear();
+            self.gpu.stamp(&self.ctx, &dabs);
+        }
+        self.dirty = true;
+    }
+
     /// Draws a guess of the next few milliseconds of the stroke, to come off
     /// again with the next command.
     fn show_prediction(&mut self) {
-        if self.predict_ms <= 0.0 {
+        if self.predict_ms <= 0.0 || self.shape.is_some() {
             return;
         }
         let Some(b) = self.stroke.as_ref() else {
@@ -770,27 +848,14 @@ impl Worker {
             Command::SetBrush(b) => self.brush = *b,
             Command::SetColor(c) => self.color = c,
             Command::BeginStroke(layer, mode) => {
-                self.stroke = None;
-                let erase = mode != StrokeMode::Paint;
-                match mode {
-                    StrokeMode::Erase => self.gpu.begin_erase(layer),
-                    StrokeMode::Smudge => self.gpu.begin_smudge(layer),
-                    StrokeMode::Paint => {
-                        self.gpu.begin_stroke(layer, self.brush.opacity);
-                        self.gpu
-                            .set_stroke_grain(self.brush.grain, self.brush.grain_scale);
-                    }
-                }
-                self.stroke = self.gpu.is_stroking().then(|| {
-                    StrokeBuilder::new(
-                        self.brush.clone(),
-                        StrokeOptions {
-                            color: if erase { Color::BLACK } else { self.color },
-                            ..Default::default()
-                        },
-                    )
-                });
-                self.dirty = true;
+                self.start_stroke(layer, mode);
+                self.stroke_mode = self.stroke.is_some().then_some((layer, mode));
+                self.stroke_samples.clear();
+                self.shape = None;
+            }
+            Command::SnapShape(reply) => {
+                let kind = self.snap_shape();
+                let _ = reply.send(kind);
             }
             Command::Undo => {
                 self.stroke = None;
@@ -822,12 +887,27 @@ impl Worker {
             }
             Command::RecordLayerProps(id, before) => self.gpu.record_layer_props(id, before),
             Command::Samples(samples, at) => {
-                if let Some(b) = self.stroke.as_mut() {
-                    self.pending_dabs.extend(b.push(&samples));
+                if self.stroke.is_some() {
+                    self.stroke_samples
+                        .extend(samples.iter().copied().filter(PenSample::is_valid));
                     self.pending_inputs.push(at);
+                    if let Some((shape, pressure)) = self.shape {
+                        // A snapped line follows the pen; other shapes stay.
+                        if let Some(last) = samples.iter().rev().find(|s| s.is_valid())
+                            && matches!(shape, Shape::Line { .. })
+                        {
+                            self.shape = Some((shape.with_end(last.point()), pressure));
+                            self.draw_shape();
+                        }
+                    } else if let Some(b) = self.stroke.as_mut() {
+                        self.pending_dabs.extend(b.push(&samples));
+                    }
                 }
             }
             Command::EndStroke => {
+                self.stroke_mode = None;
+                self.stroke_samples.clear();
+                self.shape = None;
                 if let Some(mut b) = self.stroke.take() {
                     let dabs = b.finish();
                     self.gpu.stamp(&self.ctx, &dabs);
@@ -837,6 +917,8 @@ impl Worker {
             }
             Command::CancelStroke => {
                 self.stroke = None;
+                self.stroke_mode = None;
+                self.shape = None;
                 self.gpu.cancel_stroke();
                 self.dirty = true;
             }

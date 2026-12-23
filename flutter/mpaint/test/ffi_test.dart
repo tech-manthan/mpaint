@@ -65,6 +65,16 @@ void main() {
     // No budget until one is set; then it is reported back.
     expect(canvas.memory.budget, isNull);
     canvas.memoryBudget = 64 << 20;
+    // QuickShape: a wobbly line snaps straight; with no stroke there is none.
+    expect(canvas.snapShape(), isNull);
+    canvas.beginStroke();
+    final line = Float32List(sampleStride * 30);
+    for (var i = 0; i < 30; i++) {
+      line.setAll(i * sampleStride, [10.0 + i * 6, 50.0 + (i.isEven ? 2 : -2), 1, 0, 0, i * 4.0, 0]);
+    }
+    canvas.pushSamples(line);
+    expect(canvas.snapShape(), MPaintShape.line);
+    canvas.endStroke();
     canvas.snapshot();
     expect(canvas.memory.budget, 64 << 20);
     expect(canvas.memory.tight, isFalse);

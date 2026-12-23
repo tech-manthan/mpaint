@@ -87,8 +87,16 @@ fn frames_reach_texture_ring_and_callback() {
     canvas.begin_stroke(1);
     for i in 0..5 {
         canvas.push_samples(vec![PenSample::new(10.0 + i as f32 * 30.0, 100.0, 0.7)]);
-        // Wait for each frame, as a real display would.
+        // Wait for each frame, as a real display would. A snapshot answers
+        // before the frame is drawn, so also wait for the callback.
         let _ = canvas.snapshot();
+        let want = i + 1;
+        for _ in 0..200 {
+            if frames.load(Ordering::SeqCst) >= want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
     canvas.end_stroke();
     canvas.detach();
@@ -622,4 +630,97 @@ fn prediction_never_ends_up_in_the_drawing() {
     let at = |px: &[u8], x: usize| px[(128 * 512 + x) * 4];
     assert!(at(&end_on, 300) < 250, "the line is there");
     assert_eq!(at(&end_on, 400), 255, "no paint past the pen");
+}
+
+#[test]
+fn quickshape_straightens_lines_and_rounds_circles() {
+    let Some(engine) = engine() else { return };
+    let new = || {
+        let c = engine
+            .new_canvas(CanvasSpec::new(400, 300).background(Color::WHITE))
+            .unwrap();
+        c.set_brush(Brush {
+            smoothing: 0.0,
+            radius: 3.0,
+            ..Brush::preset(BrushPreset::Ink)
+        });
+        c.set_color(Color::BLACK);
+        c
+    };
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 400 + x) * 4];
+
+    // A wavy line, snapped, becomes straight along y = 100.
+    let c = new();
+    c.begin_stroke(1);
+    c.push_samples(
+        (0..=60)
+            .map(|i| {
+                let x = 50.0 + i as f32 * 5.0;
+                PenSample::new(x, 100.0 + if i % 10 < 5 { 4.0 } else { -4.0 }, 1.0)
+            })
+            .collect(),
+    );
+    assert_eq!(c.snap_shape(), 1, "a line");
+    // The pen moves on a little; the line's end follows it.
+    c.push_samples(vec![PenSample::new(370.0, 100.0, 1.0)]);
+    c.end_stroke();
+    let px = c.snapshot().unwrap();
+    assert!(at(&px, 200, 100) < 60, "on the line");
+    assert!(at(&px, 365, 100) < 60, "the end followed the pen");
+    assert!(at(&px, 200, 106) > 200, "the wave is gone");
+
+    // A rough circle becomes round.
+    let c = new();
+    c.begin_stroke(1);
+    c.push_samples(
+        (0..=100)
+            .map(|i| {
+                let t = i as f32 / 100.0 * std::f32::consts::TAU;
+                let r = 80.0 + if i % 7 < 3 { 5.0 } else { -3.0 };
+                PenSample::new(200.0 + r * t.cos(), 150.0 + r * t.sin(), 1.0)
+            })
+            .collect(),
+    );
+    assert_eq!(c.snap_shape(), 2, "an ellipse");
+    c.end_stroke();
+    let px = c.snapshot().unwrap();
+    let dark = (0..72)
+        .filter(|i| {
+            let t = *i as f32 / 72.0 * std::f32::consts::TAU;
+            let (x, y) = (200.0 + 81.0 * t.cos(), 150.0 + 81.0 * t.sin());
+            (-2..=2).any(|d| {
+                at(
+                    &px,
+                    (x + d as f32 * t.cos()) as usize,
+                    (y + d as f32 * t.sin()) as usize,
+                ) < 80
+            })
+        })
+        .count();
+    assert!(
+        dark >= 70,
+        "only {dark} of 72 points on the circle are inked"
+    );
+    assert_eq!(at(&px, 200, 150), 255, "the middle stays clear");
+
+    // A scribble stays as drawn, and undo takes a snapped stroke in one step.
+    let c = new();
+    c.begin_stroke(1);
+    c.push_samples(
+        (0..40)
+            .map(|i| {
+                PenSample::new(
+                    20.0 + i as f32 * 8.0,
+                    if i % 2 == 0 { 20.0 } else { 60.0 },
+                    1.0,
+                )
+            })
+            .collect(),
+    );
+    assert_eq!(c.snap_shape(), 0);
+    c.end_stroke();
+    let scribble = c.snapshot().unwrap();
+    assert!(at(&scribble, 20, 20) < 128);
+    c.undo();
+    assert!(c.snapshot().unwrap().iter().all(|v| *v == 255));
 }
