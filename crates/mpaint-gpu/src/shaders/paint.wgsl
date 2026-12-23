@@ -75,6 +75,61 @@ fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
     return in.color * c;
 }
 
+// --------------------------------------------------------------- smudge ----
+// Each dab drags paint by `delta`: the result is a mix of the pixel and the
+// pixel `delta` behind it, both read from a copy of the area made just
+// before the dab (the window), so nothing reads the texture being drawn.
+
+struct SmudgeUniform {
+    // tile origin, window origin (canvas pixels)
+    origins: vec4<f32>,
+    // delta x, delta y, window width, window height
+    delta_size: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> sm: SmudgeUniform;
+@group(0) @binding(1) var window_tex: texture_2d<f32>;
+
+@vertex
+fn vs_smudge(@builtin(vertex_index) vi: u32, dab: DabIn) -> StampOut {
+    var out: StampOut;
+    let ext = dab.geom.z + 1.0;
+    let canvas = dab.geom.xy + (corner(vi) * 2.0 - 1.0) * ext;
+    let local = (canvas - sm.origins.xy) / TILE;
+    out.pos = vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 0.0, 1.0);
+    out.center = dab.geom.xy;
+    out.radius_hardness = dab.geom.zw;
+    out.color = dab.color;
+    out.shape = dab.shape;
+    return out;
+}
+
+fn window_texel(i: vec2<i32>) -> vec4<f32> {
+    let hi = vec2<i32>(sm.delta_size.zw) - vec2<i32>(1, 1);
+    return textureLoad(window_tex, clamp(i, vec2<i32>(0, 0), hi), 0);
+}
+
+// Same as mpaint_cpu's smudge: bilinear between texel centres.
+fn window_bilinear(p: vec2<f32>) -> vec4<f32> {
+    let q = p - 0.5;
+    let i0 = vec2<i32>(floor(q));
+    let f = q - floor(q);
+    let a = mix(window_texel(i0), window_texel(i0 + vec2<i32>(1, 0)), f.x);
+    let b = mix(window_texel(i0 + vec2<i32>(0, 1)), window_texel(i0 + vec2<i32>(1, 1)), f.x);
+    return mix(a, b, f.y);
+}
+
+@fragment
+fn fs_smudge(in: StampOut) -> @location(0) vec4<f32> {
+    let canvas = sm.origins.xy + in.pos.xy;
+    let d = tip_distance(canvas - in.center, in.shape.x, in.shape.y);
+    let k = coverage(d, in.radius_hardness.x, in.radius_hardness.y) * in.color.a;
+    let local = canvas - sm.origins.zw;
+    let here = window_texel(vec2<i32>(floor(local)));
+    let there = window_bilinear(local - sm.delta_size.xy);
+    return mix(here, there, k);
+}
+
 // ---------------------------------------------------------------- merge ----
 
 struct MergeUniform {

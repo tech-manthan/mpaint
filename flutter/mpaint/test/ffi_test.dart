@@ -36,6 +36,19 @@ void main() {
     canvas.pushSamples(v);
     canvas.endStroke();
     canvas.undo();
+    // Smudge drags the line; undo puts it back.
+    final before = canvas.snapshot();
+    canvas.setBrush(BrushSettings.preset(BrushPreset.airbrush).copyWith(radius: 12));
+    canvas.beginStroke(smudge: true);
+    final down = Float32List(sampleStride * 20);
+    for (var i = 0; i < 20; i++) {
+      down.setAll(i * sampleStride, [100, 30.0 + i * 3, 1, 0, 0, i * 4.0, 0]);
+    }
+    canvas.pushSamples(down);
+    canvas.endStroke();
+    expect(canvas.snapshot(), isNot(equals(before)));
+    canvas.undo();
+    expect(canvas.snapshot(), before);
     canvas.setBrushPreset(BrushPreset.ink);
 
     canvas.beginStroke(erase: true);

@@ -42,6 +42,13 @@ pub(crate) struct TileUniform {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct SmudgeUniform {
+    pub origins: [f32; 4],
+    pub delta_size: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MergeUniform {
     pub layer: [u32; 4],
     pub opacity: [f32; 4],
@@ -68,6 +75,8 @@ pub(crate) struct Pipelines {
     pub stamp: wgpu::RenderPipeline,
     /// Stamps dabs straight into layer tiles, removing paint.
     pub erase: wgpu::RenderPipeline,
+    pub smudge: wgpu::RenderPipeline,
+    pub smudge_bgl: wgpu::BindGroupLayout,
     pub stamp_bgl: wgpu::BindGroupLayout,
     pub merge: wgpu::RenderPipeline,
     pub merge_bgl: wgpu::BindGroupLayout,
@@ -175,6 +184,51 @@ impl Pipelines {
         let stamp = stamp_pipeline("mpaint stamp", STROKE_FORMAT, OVER);
         let erase = stamp_pipeline("mpaint erase", LAYER_FORMAT, ERASE);
 
+        let smudge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mpaint smudge"),
+            entries: &[
+                uniform_entry(0, true, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                texture_2d_entry(1),
+            ],
+        });
+        let smudge_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mpaint smudge"),
+            bind_group_layouts: &[Some(&smudge_bgl)],
+            immediate_size: 0,
+        });
+        let smudge = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mpaint smudge"),
+            layout: Some(&smudge_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_smudge"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<mpaint_core::Dab>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &dab_attrs,
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_smudge"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: LAYER_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint merge"),
             entries: &[
@@ -248,6 +302,8 @@ impl Pipelines {
             module,
             stamp,
             erase,
+            smudge,
+            smudge_bgl,
             stamp_bgl,
             merge,
             merge_bgl,

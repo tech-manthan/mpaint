@@ -138,6 +138,9 @@ class Native {
       beginErase = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_erase',
       ),
+      beginSmudge = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_begin_smudge',
+      ),
       undo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_undo'),
       redo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_redo'),
       setHistoryLimit = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
@@ -260,6 +263,7 @@ class Native {
   final void Function(Pointer<Void>, int) beginStroke;
   final void Function(Pointer<Void>, Pointer<Float>, int) pushSamples;
   final void Function(Pointer<Void>, int) beginErase;
+  final void Function(Pointer<Void>, int) beginSmudge;
   final void Function(Pointer<Void>) undo;
   final void Function(Pointer<Void>) redo;
   final void Function(Pointer<Void>, int) setHistoryLimit;

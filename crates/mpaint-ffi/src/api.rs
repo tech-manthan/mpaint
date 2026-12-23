@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    7
+    8
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -438,6 +438,17 @@ pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, laye
     })
 }
 
+/// Starts a smudge stroke on a layer with the current brush's shape.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_begin_smudge(canvas: *const MpCanvas, layer: u64) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.begin_smudge(layer);
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mpaint_canvas_undo(canvas: *const MpCanvas) {
     guard((), || {
@@ -760,7 +771,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 38] = [
+    let list: [*const c_void; 39] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -799,6 +810,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_size as *const c_void,
         mpaint_canvas_layer_name as *const c_void,
         mpaint_canvas_set_layer_name as *const c_void,
+        mpaint_canvas_begin_smudge as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -868,6 +880,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 38);
+        assert_eq!(mpaint_symbols(), 39);
     }
 }

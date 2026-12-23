@@ -275,13 +275,16 @@ class MPaintCanvas {
   }
 
   /// Starts a stroke on layer [layer] (an id; null means the bottom layer).
-  /// With [erase], the brush's shape removes paint.
-  void beginStroke({int? layer, bool erase = false}) {
+  /// With [erase], the brush's shape removes paint; with [smudge], it drags
+  /// the paint under it along the stroke (its flow sets how strongly).
+  void beginStroke({int? layer, bool erase = false, bool smudge = false}) {
     _check();
     _stroking = true;
     final id = layer ?? _firstLayerId();
     if (erase) {
       _n.beginErase(handle, id);
+    } else if (smudge) {
+      _n.beginSmudge(handle, id);
     } else {
       _n.beginStroke(handle, id);
     }

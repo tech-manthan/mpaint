@@ -22,5 +22,10 @@ API; every change is listed here.
   Brushes gain `grain` and `grain_scale`; the pencil shows a little grain and
   the new Charcoal preset a lot. C API version 7 adds both to `set_brush`.
 - The CPU eraser now uses the tip shape too, as the GPU one does.
+- Smudge: `Canvas::begin_smudge` drags the paint under the brush along the
+  stroke, dab by dab, reading from a copy of the area so no shader reads its
+  own target. Undoable; matches the CPU reference. C API version 8 adds
+  `mpaint_canvas_begin_smudge`; Flutter adds `beginStroke(smudge: true)` and
+  `MPaintCanvasView.smudge`.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

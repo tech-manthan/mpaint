@@ -122,6 +122,7 @@ class BrushSettings {
 
   BrushSettings copyWith({
     double? radius,
+    double? flow,
     double? opacity,
     double? hardness,
     double? smoothing,
@@ -130,7 +131,7 @@ class BrushSettings {
   }) => BrushSettings(
     radius: radius ?? this.radius,
     hardness: hardness ?? this.hardness,
-    flow: flow,
+    flow: flow ?? this.flow,
     opacity: opacity ?? this.opacity,
     spacing: spacing,
     sizeMin: sizeMin,

@@ -432,3 +432,81 @@ fn layers_read_back_and_load_into_a_new_canvas() {
     assert_eq!(d.layer_count(), 1);
     assert_eq!(d.stats().layer_tiles, 0);
 }
+
+#[test]
+fn smudge_matches_cpu_and_undoes() {
+    let Some(ctx) = context() else { return };
+    let (w, h) = (600, 300);
+    let mut g = GpuCanvas::new(ctx, w, h, Color::WHITE).unwrap();
+    let mut layer = Layer::new();
+    // Three bands of colour, the last across the tile border at y = 256.
+    for (y, c) in [
+        (80.0, Color::rgba(0.9, 0.2, 0.1, 1.0)),
+        (150.0, Color::rgba(0.1, 0.3, 0.9, 1.0)),
+        (240.0, Color::rgba(0.1, 0.7, 0.2, 1.0)),
+    ] {
+        let d = dabs(BrushPreset::Ink, y, c);
+        paint(ctx, &mut g, &d);
+        let mut s = StrokeBuffer::new();
+        s.stamp(&d);
+        layer.merge_stroke(&s, 1.0);
+    }
+    let painted = g.read_pixels(ctx).unwrap();
+    // A smudge stroke down across the bands, and one starting off the paint
+    // and off the canvas edge.
+    let line = |x: f32, y0: f32, n: usize, step: f32| -> Vec<Dab> {
+        (0..n)
+            .map(|i| Dab {
+                x: x + (i as f32 * 0.3).sin() * 3.0,
+                y: y0 + i as f32 * step,
+                radius: 22.0,
+                hardness: 0.5,
+                color: [0.0, 0.0, 0.0, 0.8],
+                angle: 0.3,
+                roundness: 0.7,
+                _pad: [0.0; 2],
+            })
+            .collect()
+    };
+    let strokes = [line(300.0, 30.0, 70, 3.5), line(590.0, 280.0, 40, -4.2)];
+    for st in &strokes {
+        g.begin_smudge(1);
+        for chunk in st.chunks(9) {
+            g.stamp(ctx, chunk);
+        }
+        g.end_stroke(ctx);
+        let mut prev = None;
+        layer.smudge(st, w, h, &mut prev);
+    }
+    let smudged = g.read_pixels(ctx).unwrap();
+    let cpu = composite(w, h, Color::WHITE, &[&layer], None);
+    let changed = smudged.iter().zip(&painted).filter(|(a, b)| a != b).count();
+    assert!(
+        changed > 20_000,
+        "smudge moved paint ({changed} channels changed)"
+    );
+    let mut worst = 0u8;
+    let mut over = 0usize;
+    for (a, b) in smudged.iter().zip(&cpu) {
+        let d = a.abs_diff(*b);
+        worst = worst.max(d);
+        over += usize::from(d > 2);
+    }
+    eprintln!("smudge: {changed} channels changed, worst {worst}, {over} over 2");
+    assert!(worst <= 6, "GPU and CPU smudge differ by {worst}");
+    assert!(
+        over * 2000 < smudged.len(),
+        "{over} channels differ by more than 2"
+    );
+    // Both strokes undo back to the painting exactly.
+    assert!(g.undo() && g.undo());
+    assert!(
+        g.read_pixels(ctx).unwrap() == painted,
+        "undo restores every pixel"
+    );
+    assert!(g.redo() && g.redo());
+    assert!(
+        g.read_pixels(ctx).unwrap() == smudged,
+        "redo gives the smudge back"
+    );
+}

@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 7. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 8. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -78,6 +78,8 @@ void mpaint_canvas_end_stroke(const MpCanvas *canvas);
 void mpaint_canvas_cancel_stroke(const MpCanvas *canvas);
 /* Eraser stroke with the current brush's shape; end it with end_stroke. */
 void mpaint_canvas_begin_erase(const MpCanvas *canvas, uint64_t layer);
+/* Drags the paint under the brush along the stroke; flow sets the strength. */
+void mpaint_canvas_begin_smudge(const MpCanvas *canvas, uint64_t layer);
 void mpaint_canvas_undo(const MpCanvas *canvas);
 void mpaint_canvas_redo(const MpCanvas *canvas);
 void mpaint_canvas_set_history_limit(const MpCanvas *canvas, uint32_t steps);

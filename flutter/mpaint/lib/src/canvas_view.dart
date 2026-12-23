@@ -20,7 +20,7 @@ final _releasing = <int, Future<void>>{};
 /// two-finger tap undoes and a three-finger tap redoes. Once a stylus has been
 /// seen, fingers stop painting, so a resting palm leaves no marks; [penOnly]
 /// makes that the rule from the start. The flipped end of a stylus, and
-/// [eraser], erase.
+/// [eraser], erase; [smudge] drags the paint instead.
 class MPaintCanvasView extends StatefulWidget {
   /// Completes once every view that showed [canvas] has let go of it on the
   /// platform side. Await this before [MPaintCanvas.dispose] when a canvas is
@@ -33,6 +33,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.layer,
     this.penOnly = false,
     this.eraser = false,
+    this.smudge = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -46,6 +47,9 @@ class MPaintCanvasView extends StatefulWidget {
   final int? layer;
   final bool penOnly;
   final bool eraser;
+
+  /// Strokes smudge the paint under the brush instead of painting.
+  final bool smudge;
   final bool tapGestures;
   final Color deskColor;
 
@@ -217,10 +221,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _drawing = e.pointer;
       _drawingIsTouch = e.kind == PointerDeviceKind.touch;
       _strokeStart = e.timeStamp;
-      widget.canvas.beginStroke(
-        layer: widget.layer,
-        erase: widget.eraser || e.kind == PointerDeviceKind.invertedStylus,
-      );
+      final erase = widget.eraser || e.kind == PointerDeviceKind.invertedStylus;
+      widget.canvas.beginStroke(layer: widget.layer, erase: erase, smudge: widget.smudge && !erase);
       _push(e);
     }
   }

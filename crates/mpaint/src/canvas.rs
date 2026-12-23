@@ -77,10 +77,17 @@ pub struct CanvasStats {
     pub wait_ms: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StrokeMode {
+    Paint,
+    Erase,
+    Smudge,
+}
+
 enum Command {
     SetBrush(Box<Brush>),
     SetColor(Color),
-    BeginStroke(LayerId, bool),
+    BeginStroke(LayerId, StrokeMode),
     AddLayer(LayerId, usize),
     RemoveLayer(LayerId),
     MoveLayer(LayerId, usize),
@@ -252,12 +259,19 @@ impl Canvas {
 
     /// Starts a stroke on a layer. Any stroke in progress is cancelled.
     pub fn begin_stroke(&self, layer: LayerId) {
-        self.send(Command::BeginStroke(layer, false));
+        self.send(Command::BeginStroke(layer, StrokeMode::Paint));
     }
 
     /// Starts an eraser stroke on a layer, using the current brush's shape.
     pub fn begin_erase(&self, layer: LayerId) {
-        self.send(Command::BeginStroke(layer, true));
+        self.send(Command::BeginStroke(layer, StrokeMode::Erase));
+    }
+
+    /// Starts a smudge stroke on a layer: the current brush's shape drags
+    /// the paint under it along the stroke. Its flow and pressure set how
+    /// strongly. Undoable.
+    pub fn begin_smudge(&self, layer: LayerId) {
+        self.send(Command::BeginStroke(layer, StrokeMode::Smudge));
     }
 
     /// Undoes the last change. A stroke in progress is cancelled.
@@ -516,14 +530,17 @@ impl Worker {
         match c {
             Command::SetBrush(b) => self.brush = *b,
             Command::SetColor(c) => self.color = c,
-            Command::BeginStroke(layer, erase) => {
+            Command::BeginStroke(layer, mode) => {
                 self.stroke = None;
-                if erase {
-                    self.gpu.begin_erase(layer);
-                } else {
-                    self.gpu.begin_stroke(layer, self.brush.opacity);
-                    self.gpu
-                        .set_stroke_grain(self.brush.grain, self.brush.grain_scale);
+                let erase = mode != StrokeMode::Paint;
+                match mode {
+                    StrokeMode::Erase => self.gpu.begin_erase(layer),
+                    StrokeMode::Smudge => self.gpu.begin_smudge(layer),
+                    StrokeMode::Paint => {
+                        self.gpu.begin_stroke(layer, self.brush.opacity);
+                        self.gpu
+                            .set_stroke_grain(self.brush.grain, self.brush.grain_scale);
+                    }
                 }
                 self.stroke = self.gpu.is_stroking().then(|| {
                     StrokeBuilder::new(

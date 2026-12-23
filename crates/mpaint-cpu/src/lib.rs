@@ -230,6 +230,78 @@ impl Layer {
     }
 }
 
+impl Layer {
+    /// Smudges dab by dab, as the GPU does: each pixel under a dab becomes
+    /// `mix(pixel, pixel delta behind, coverage * alpha)`, where `delta` is
+    /// how far the dab moved since the one before (`prev`, updated) and the
+    /// pixel behind is read bilinearly from the layer as it was before the
+    /// dab, clamped to the `width` x `height` canvas.
+    pub fn smudge(&mut self, dabs: &[Dab], width: u32, height: u32, prev: &mut Option<[f32; 2]>) {
+        let (w, h) = (i64::from(width), i64::from(height));
+        let canvas = Rect::new(0.0, 0.0, width as f32, height as f32);
+        for dab in dabs {
+            let Some(p) = prev.replace([dab.x, dab.y]) else {
+                continue;
+            };
+            let (dx, dy) = (dab.x - p[0], dab.y - p[1]);
+            if dx.abs() < 1e-3 && dy.abs() < 1e-3 {
+                continue;
+            }
+            let b = dab.bounds().intersect(&canvas);
+            if b.is_empty() {
+                continue;
+            }
+            let texel = |l: &Layer, x: i64, y: i64| -> [f32; 4] {
+                l.pixel(x.clamp(0, w - 1), y.clamp(0, h - 1))
+                    .map(|v| f32::from(v) / 255.0)
+            };
+            let x0 = b.min.x.floor() as i64;
+            let x1 = b.max.x.ceil() as i64;
+            let y0 = b.min.y.floor() as i64;
+            let y1 = b.max.y.ceil() as i64;
+            let mut out: Vec<(i64, i64, [u8; 4])> = Vec::new();
+            for y in y0.max(0)..y1.min(h) {
+                for x in x0.max(0)..x1.min(w) {
+                    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let k = dab.coverage_at(cx, cy) * dab.color[3];
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    let here = texel(self, x, y);
+                    let (qx, qy) = (cx - dx - 0.5, cy - dy - 0.5);
+                    let (ix, iy) = (qx.floor() as i64, qy.floor() as i64);
+                    let (fx, fy) = (qx - qx.floor(), qy - qy.floor());
+                    let mix4 = |a: [f32; 4], b: [f32; 4], t: f32| {
+                        let [a0, a1, a2, a3] = a;
+                        let [b0, b1, b2, b3] = b;
+                        [
+                            a0 + (b0 - a0) * t,
+                            a1 + (b1 - a1) * t,
+                            a2 + (b2 - a2) * t,
+                            a3 + (b3 - a3) * t,
+                        ]
+                    };
+                    let top = mix4(texel(self, ix, iy), texel(self, ix + 1, iy), fx);
+                    let bottom = mix4(texel(self, ix, iy + 1), texel(self, ix + 1, iy + 1), fx);
+                    let there = mix4(top, bottom, fy);
+                    out.push((x, y, mix4(here, there, k).map(to_u8)));
+                }
+            }
+            let s = i64::from(TILE_SIZE);
+            for (x, y, px) in out {
+                let tc = TileCoord::new(x.div_euclid(s) as i32, y.div_euclid(s) as i32);
+                let tile = self
+                    .tiles
+                    .entry(tc)
+                    .or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
+                if let Some(d) = tile.get_mut((y.rem_euclid(s) * s + x.rem_euclid(s)) as usize) {
+                    *d = px;
+                }
+            }
+        }
+    }
+}
+
 /// Composites layers bottom to top over an opaque background into a
 /// `width * height` RGBA8 image. `live` is a stroke in progress shown on the
 /// layer at that index, as the display pass does.

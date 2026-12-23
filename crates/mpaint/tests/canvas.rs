@@ -310,3 +310,38 @@ fn save_and_open_every_file_type() {
     assert!(engine.open(dir.join("missing.ora")).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn smudge_through_the_queue_moves_paint_and_undoes() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(300, 200)).unwrap();
+    canvas.set_brush(Brush::preset(BrushPreset::Ink));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..40)
+            .map(|i| PenSample::new(40.0 + i as f32 * 5.0, 60.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let painted = canvas.snapshot().unwrap();
+    canvas.set_brush(Brush {
+        radius: 16.0,
+        flow: 0.9,
+        ..Brush::preset(BrushPreset::Airbrush)
+    });
+    canvas.begin_smudge(1);
+    canvas.push_samples(
+        (0..30)
+            .map(|i| PenSample::new(140.0, 40.0 + i as f32 * 4.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let smudged = canvas.snapshot().unwrap();
+    assert!(smudged != painted, "smudge changed the picture");
+    // Paint moved below the line, where it was white.
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 300 + x) * 4];
+    assert_eq!(at(&painted, 140, 90), 255);
+    assert!(at(&smudged, 140, 90) < 250, "paint was dragged down");
+    canvas.undo();
+    assert!(canvas.snapshot().unwrap() == painted);
+}
