@@ -85,11 +85,7 @@ fn undo_and_redo_restore_exact_pixels() {
     assert!(!c.undo(), "nothing left to undo");
     assert_eq!(c.stats().redo_steps, 2);
     // A new stroke drops the redo steps.
-    paint(
-        ctx,
-        &mut c,
-        &dabs(BrushPreset::Pencil, 200.0, Color::BLACK),
-    );
+    paint(ctx, &mut c, &dabs(BrushPreset::Pencil, 200.0, Color::BLACK));
     assert_eq!(c.stats().redo_steps, 0);
     assert!(!c.redo());
 }
