@@ -596,3 +596,66 @@ fn every_preset_paints_and_matches_cpu() {
     }
     eprintln!("worst preset difference {} ({:?})", worst.0, worst.1);
 }
+
+/// Writes a small stroke of every preset as a see-through PNG, for apps'
+/// brush lists: `MPAINT_PREVIEW_OUT=dir cargo test -p mpaint-gpu --test
+/// gpu_matches_cpu brush_previews -- --ignored`. Uses the CPU renderer.
+#[test]
+#[ignore]
+fn brush_previews() {
+    let Some(dir) = std::env::var_os("MPAINT_PREVIEW_OUT") else {
+        return;
+    };
+    let (w, h) = (280u32, 72u32);
+    for p in BrushPreset::ALL {
+        let brush = Brush::preset(p);
+        // Big brushes are drawn smaller so the stroke fits.
+        let radius = brush.radius.min(16.0);
+        let brush = Brush { radius, ..brush };
+        let opacity = brush.opacity;
+        let grain = (brush.grain, brush.grain_scale);
+        let mut b = StrokeBuilder::new(
+            brush,
+            StrokeOptions {
+                color: Color::rgba(0.114, 0.114, 0.13, 1.0),
+                ..Default::default()
+            },
+        );
+        let n = 90;
+        let samples: Vec<_> = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                PenSample::new(
+                    20.0 + t * 240.0,
+                    36.0 - (t * std::f32::consts::TAU).sin() * 14.0,
+                    (t * std::f32::consts::PI).sin() * 0.85 + 0.15,
+                )
+                .at_time(f64::from(i) * 6.0)
+            })
+            .collect();
+        let mut dabs = b.push(&samples);
+        dabs.extend(b.finish());
+        let mut stroke = StrokeBuffer::new();
+        stroke.set_grain(grain.0, grain.1);
+        stroke.stamp(&dabs);
+        let mut layer = Layer::new();
+        layer.merge_stroke(&stroke, opacity);
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..i64::from(h) {
+            for x in 0..i64::from(w) {
+                let [r, g, b, a] = layer.pixel(x, y);
+                let un = |c: u8| {
+                    if a == 0 {
+                        0
+                    } else {
+                        ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+                    }
+                };
+                px.extend([un(r), un(g), un(b), a]);
+            }
+        }
+        let name = format!("{:?}", p).to_lowercase();
+        let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+        image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8).unwrap();
+    }
+}
