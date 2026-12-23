@@ -346,6 +346,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _drawing = e.pointer;
       _drawingIsTouch = e.kind == PointerDeviceKind.touch;
       _strokeStart = e.timeStamp;
+      _writer.begin(e);
       final erase = widget.eraser || e.kind == PointerDeviceKind.invertedStylus;
       widget.canvas.beginStroke(layer: widget.layer, erase: erase, smudge: widget.smudge && !erase);
       _push(e);

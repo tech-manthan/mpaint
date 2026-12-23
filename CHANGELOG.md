@@ -59,6 +59,15 @@ API; every change is listed here.
   or pen holds still for 450 ms (the stroke is dropped), `onFourFingerTap`,
   and `layerTransform` / `setLayerTransform` for move mode.
 - `Brush.copyWith` takes angle, roundness and tilt shape.
+- Stroke prediction: while painting, each frame also shows a short guess of
+  where the pen is going (the smoothing caught up to the last sample, then
+  the pen's recent speed carried about 12 ms ahead, at most 48 screen
+  pixels), which the next samples replace. It never reaches the layer.
+  `mpaint_core::Predictor`, `StrokeBuilder::preview`,
+  `GpuCanvas::stamp_preview` and `clear_preview`, `Canvas::set_prediction`;
+  C API version 14 adds `mpaint_canvas_set_prediction`; Flutter adds
+  `MPaintCanvas.predictionMs`. Flutter sample times now count from the
+  stroke start, so a 32-bit float keeps them exact.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

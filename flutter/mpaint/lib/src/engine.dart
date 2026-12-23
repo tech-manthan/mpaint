@@ -472,6 +472,14 @@ class MPaintCanvas {
     _n.setBackground(handle, c.toARGB32());
   }
 
+  /// How far ahead of the pen, in milliseconds, a painting stroke is drawn
+  /// as a guess, so the line keeps up with a fast pen; the next samples
+  /// replace the guess. 0 turns it off; at most 50. The engine starts at 12.
+  set predictionMs(double ms) {
+    _check();
+    _n.setPrediction(handle, ms);
+  }
+
   /// Adds a copy of [layer] (pixels, opacity, blend, visibility and name
   /// plus " copy") just above it and returns the copy's id. Undoable.
   int duplicateLayer(int layer) {

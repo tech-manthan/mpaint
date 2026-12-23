@@ -16,6 +16,11 @@ use mpaint_gpu::{GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, LayerTil
 
 use crate::Error;
 
+/// How far ahead of the pen a painting stroke is guessed by default, in
+/// milliseconds: about one frame at 60 Hz, less than the usual time from pen
+/// to screen, so the guess rarely overshoots. See [`Canvas::set_prediction`].
+pub const DEFAULT_PREDICTION_MS: f32 = 12.0;
+
 /// Size and background of a new canvas.
 #[derive(Clone, Copy, Debug)]
 pub struct CanvasSpec {
@@ -108,6 +113,7 @@ enum Command {
     SetView(ViewTransform),
     ResizeTarget(u32, u32),
     SetDesk(Color),
+    SetPrediction(f32),
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
@@ -217,6 +223,7 @@ impl Canvas {
             view: ViewTransform::IDENTITY,
             dirty: false,
             pending_inputs: Vec::new(),
+            predict_ms: DEFAULT_PREDICTION_MS,
             pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
@@ -350,6 +357,14 @@ impl Canvas {
     /// memory.
     pub fn set_history_limit(&self, steps: usize) {
         self.send(Command::SetHistoryLimit(steps));
+    }
+
+    /// How far ahead of the pen, in milliseconds, to draw a guess of where
+    /// a painting stroke is going (0 turns it off, at most 50). The guess is
+    /// only shown, and the next samples replace it. Default
+    /// [`DEFAULT_PREDICTION_MS`].
+    pub fn set_prediction(&self, ms: f32) {
+        self.send(Command::SetPrediction(ms));
     }
 
     /// Adds samples, in canvas pixels, to the stroke in progress.
@@ -589,6 +604,8 @@ struct Worker {
     pending_inputs: Vec<Instant>,
     pending_dabs: Vec<mpaint_core::Dab>,
     latencies: Vec<f32>,
+    /// How far ahead of the pen to draw a guess, in milliseconds; 0 is off.
+    predict_ms: f32,
 }
 
 impl Worker {
@@ -623,6 +640,7 @@ impl Worker {
             }
             self.flush_dabs();
             if self.dirty {
+                self.show_prediction();
                 self.render();
             }
             self.publish_counters();
@@ -636,6 +654,21 @@ impl Worker {
             self.gpu.stamp(&self.ctx, &dabs);
             self.dirty = true;
         }
+    }
+
+    /// Draws a guess of the next few milliseconds of the stroke, to come off
+    /// again with the next command.
+    fn show_prediction(&mut self) {
+        if self.predict_ms <= 0.0 {
+            return;
+        }
+        let Some(b) = self.stroke.as_ref() else {
+            return;
+        };
+        // At most about 48 screen pixels ahead, whatever the zoom.
+        let max_px = 48.0 / self.view.scale().max(0.05);
+        let dabs = b.preview(self.predict_ms, max_px);
+        self.gpu.stamp_preview(&self.ctx, &dabs);
     }
 
     fn publish_counters(&self) {
@@ -668,6 +701,11 @@ impl Worker {
 
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
+        // A guess shown last frame never outlives the next command.
+        if self.gpu.has_preview() {
+            self.gpu.clear_preview(&self.ctx);
+            self.dirty = true;
+        }
         if self.gpu.is_transforming() {
             match c {
                 // Undo while transforming cancels the transform.
@@ -826,6 +864,13 @@ impl Worker {
                     t.resize(&self.ctx, w, h);
                     self.dirty = true;
                 }
+            }
+            Command::SetPrediction(ms) => {
+                self.predict_ms = if ms.is_finite() {
+                    ms.clamp(0.0, 50.0)
+                } else {
+                    0.0
+                };
             }
             Command::SetDesk(c) => {
                 self.gpu.set_desk_color(c);

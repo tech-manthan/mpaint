@@ -23,7 +23,9 @@
 
 mod canvas;
 
-pub use canvas::{Canvas, CanvasSpec, CanvasStats, FrameCallback, SelectMode, Target};
+pub use canvas::{
+    Canvas, CanvasSpec, CanvasStats, DEFAULT_PREDICTION_MS, FrameCallback, SelectMode, Target,
+};
 pub use mpaint_core::selection::{Selection, SelectionBounds};
 pub use mpaint_core::{
     BlendMode, Brush, BrushPreset, Color, Dab, PenSample, Point, PointerKind, PressureCurve, Rect,

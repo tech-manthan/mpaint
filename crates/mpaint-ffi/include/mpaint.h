@@ -121,6 +121,8 @@ bool mpaint_canvas_selection_bounds(const MpCanvas *canvas, uint32_t *out4);
 /* The paper colour as 0xAARRGGBB, and changing it (not an undo step). */
 uint32_t mpaint_canvas_background(const MpCanvas *canvas);
 void mpaint_canvas_set_background(const MpCanvas *canvas, uint32_t argb);
+/* How far ahead of the pen (ms) a painting stroke is guessed; 0 is off, at most 50. */
+void mpaint_canvas_set_prediction(const MpCanvas *canvas, float ms);
 /* Copies a layer (pixels, properties, name) just above it; returns the copy's id or 0. Undoable. */
 uint64_t mpaint_canvas_duplicate_layer(const MpCanvas *canvas, uint64_t layer);
 /* Clears what is selected on a layer, or all of it with no selection. Undoable. */

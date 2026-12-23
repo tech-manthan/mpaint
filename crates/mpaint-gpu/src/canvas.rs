@@ -306,6 +306,9 @@ pub struct GpuCanvas {
     smudge_uniforms: GrowBuffer,
     /// Layer tiles as they were before the erase stroke touched them.
     erase_before: HashMap<TileCoord, Option<Slot>>,
+    /// Stroke tiles drawn on by a preview, with a copy of each from before
+    /// (`None` for tiles the preview made), so the preview can be taken off.
+    preview: Vec<(TileCoord, Option<Slot>)>,
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
     history_steps: usize,
@@ -393,6 +396,7 @@ impl GpuCanvas {
                 align * 16,
             ),
             erase_before: HashMap::new(),
+            preview: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             history_steps: 100,
@@ -723,6 +727,11 @@ impl GpuCanvas {
     /// Drops the stroke in progress without merging it. An eraser stroke
     /// puts back what it removed.
     pub fn cancel_stroke(&mut self) {
+        for (_, backup) in self.preview.drain(..) {
+            if let Some(b) = backup {
+                self.stroke_pool.release(b);
+            }
+        }
         self.dirty.extend(self.stroke.keys().copied());
         self.dirty.extend(self.erase_before.keys().copied());
         for (_, slot) in self.stroke.drain() {
@@ -743,6 +752,127 @@ impl GpuCanvas {
 
     /// Stamps dabs into the stroke buffer. Returns how many tiles were touched.
     pub fn stamp(&mut self, ctx: &GpuContext, dabs: &[Dab]) -> usize {
+        self.clear_preview(ctx);
+        let n = self.stamp_dabs(ctx, dabs);
+        self.stats.dabs_stamped += dabs.len() as u64;
+        n
+    }
+
+    /// Shows `dabs` on the stroke in progress until the next change to it
+    /// or [`GpuCanvas::clear_preview`]: for drawing a guess of where the pen
+    /// is going. Only for a painting stroke; the eraser and smudge change the
+    /// layer itself, so they get no preview. Returns how many tiles it drew on.
+    pub fn stamp_preview(&mut self, ctx: &GpuContext, dabs: &[Dab]) -> usize {
+        self.clear_preview(ctx);
+        if self.stroke_layer.is_none() || self.erasing || self.smudging || dabs.is_empty() {
+            return 0;
+        }
+        let canvas = self.canvas_rect();
+        let mut touched: Vec<TileCoord> = dabs
+            .iter()
+            .flat_map(|d| TileCoord::covering(&d.bounds().intersect(&canvas)))
+            .collect();
+        touched.sort();
+        touched.dedup();
+        let device = &ctx.device;
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mpaint preview keep"),
+        });
+        for tc in touched {
+            let backup = match self.stroke.get(&tc).copied() {
+                Some(src) => match self.stroke_pool.alloc(device, &mut enc) {
+                    Some(dst) => {
+                        Self::copy_slot(&self.stroke_pool, &mut enc, src, dst);
+                        Some(dst)
+                    }
+                    // No room to keep a copy: leave this tile out.
+                    None => continue,
+                },
+                None => None,
+            };
+            self.preview.push((tc, backup));
+        }
+        ctx.queue.submit([enc.finish()]);
+        // Only stamp where the preview can be taken off again.
+        let allowed: HashSet<TileCoord> = self.preview.iter().map(|(tc, _)| *tc).collect();
+        let kept: Vec<Dab> = dabs
+            .iter()
+            .filter(|d| {
+                TileCoord::covering(&d.bounds().intersect(&canvas)).all(|tc| allowed.contains(&tc))
+            })
+            .copied()
+            .collect();
+        self.stamp_dabs(ctx, &kept)
+    }
+
+    /// Takes the preview off the stroke, if one is shown.
+    pub fn clear_preview(&mut self, ctx: &GpuContext) {
+        if self.preview.is_empty() {
+            return;
+        }
+        let mut enc = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("mpaint preview off"),
+            });
+        for (tc, backup) in std::mem::take(&mut self.preview) {
+            self.dirty.insert(tc);
+            match backup {
+                Some(b) => {
+                    if let Some(dst) = self.stroke.get(&tc).copied() {
+                        Self::copy_slot(&self.stroke_pool, &mut enc, b, dst);
+                    }
+                    self.stroke_pool.release(b);
+                }
+                None => {
+                    if let Some(slot) = self.stroke.remove(&tc) {
+                        self.stroke_pool.release(slot);
+                    }
+                }
+            }
+        }
+        ctx.queue.submit([enc.finish()]);
+    }
+
+    /// Whether a preview is on the stroke.
+    pub fn has_preview(&self) -> bool {
+        !self.preview.is_empty()
+    }
+
+    fn copy_slot(pool: &TilePool, enc: &mut wgpu::CommandEncoder, src: Slot, dst: Slot) {
+        let (Some(sp), Some(dp)) = (pool.page(src.page), pool.page(dst.page)) else {
+            return;
+        };
+        enc.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &sp.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: src.layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &dp.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: dst.layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: TILE_SIZE,
+                height: TILE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    fn stamp_dabs(&mut self, ctx: &GpuContext, dabs: &[Dab]) -> usize {
         if self.stroke_layer.is_none() || dabs.is_empty() {
             return 0;
         }
@@ -868,7 +998,6 @@ impl GpuCanvas {
             pass.draw(0..4, range.clone());
         }
         ctx.queue.submit([enc.finish()]);
-        self.stats.dabs_stamped += dabs.len() as u64;
         jobs.len()
     }
 
@@ -907,6 +1036,7 @@ impl GpuCanvas {
 
     /// Merges the stroke into its layer and returns the tiles it changed.
     pub fn end_stroke(&mut self, ctx: &GpuContext) -> Vec<TileCoord> {
+        self.clear_preview(ctx);
         let Some(layer_id) = self.stroke_layer.take() else {
             return Vec::new();
         };
@@ -1289,7 +1419,6 @@ impl GpuCanvas {
             }
         }
         ctx.queue.submit([enc.finish()]);
-        self.stats.dabs_stamped += dabs.len() as u64;
         touched
     }
 

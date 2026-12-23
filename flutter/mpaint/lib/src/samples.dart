@@ -35,6 +35,13 @@ double normalizedPressure(PointerEvent e) {
 class SampleWriter {
   SampleWriter();
 
+  /// Times are sent from here, so they stay small enough for a 32-bit float
+  /// to keep them to the microsecond (event times count from boot).
+  Duration? _origin;
+
+  /// Starts sample times from [e], for a new stroke.
+  void begin(PointerEvent e) => _origin = e.timeStamp;
+
   /// Writes one sample for [e] into [out] at [offset] and returns the next
   /// offset. [devicePixelRatio] converts logical to view pixels and [toCanvas]
   /// maps view pixels to canvas pixels.
@@ -48,7 +55,8 @@ class SampleWriter {
     out[offset + 2] = normalizedPressure(e);
     out[offset + 3] = tilt * math.sin(orient);
     out[offset + 4] = -tilt * math.cos(orient);
-    out[offset + 5] = e.timeStamp.inMicroseconds / 1000.0;
+    final origin = _origin ??= e.timeStamp;
+    out[offset + 5] = (e.timeStamp - origin).inMicroseconds / 1000.0;
     out[offset + 6] = SampleKind.of(e.kind).toDouble();
     return offset + sampleStride;
   }

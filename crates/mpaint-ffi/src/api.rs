@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    13
+    14
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -573,6 +573,18 @@ pub unsafe extern "C" fn mpaint_canvas_set_background(canvas: *const MpCanvas, a
     })
 }
 
+/// How far ahead of the pen, in milliseconds, a painting stroke is drawn
+/// as a guess that the next samples replace. 0 turns it off; at most 50.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_prediction(canvas: *const MpCanvas, ms: f32) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_prediction(ms);
+        }
+    })
+}
+
 /// Adds a copy of a layer (pixels, properties, name plus " copy") just
 /// above it and returns the copy's id, or 0. Undoable.
 #[unsafe(no_mangle)]
@@ -983,7 +995,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 51] = [
+    let list: [*const c_void; 52] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1035,6 +1047,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_duplicate_layer as *const c_void,
         mpaint_canvas_background as *const c_void,
         mpaint_canvas_set_background as *const c_void,
+        mpaint_canvas_set_prediction as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1104,6 +1117,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 51);
+        assert_eq!(mpaint_symbols(), 52);
     }
 }

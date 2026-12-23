@@ -59,6 +59,9 @@ void main() {
     expect(canvas.background, const Color(0xFF9A9AA0));
     expect(canvas.pickColor(const Offset(5, 5))!.toARGB32(), 0xFF9A9AA0);
     canvas.background = const Color(0xFFFFFFFF);
+    // Turning the pen guess off and on is accepted at any time.
+    canvas.predictionMs = 0;
+    canvas.predictionMs = 12;
     // A duplicate sits above with the same pixels; undo removes it.
     final copy = canvas.duplicateLayer(canvas.layers.first.id);
     canvas.pickColor(Offset.zero); // waits for the queue

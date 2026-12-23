@@ -838,3 +838,40 @@ fn moving_a_selection_lifts_only_it_and_undoes() {
     let used = g.stats();
     eprintln!("tiles after cancel: {used:?}");
 }
+
+#[test]
+fn preview_shows_and_comes_off_without_a_trace() {
+    let Some(ctx) = context() else { return };
+    let all = dabs(
+        BrushPreset::Airbrush,
+        120.0,
+        Color::rgba(0.2, 0.3, 0.9, 1.0),
+    );
+    let (real, guess) = all.split_at(all.len() / 2);
+
+    let mut c = GpuCanvas::new(ctx, 600, 300, Color::WHITE).unwrap();
+    c.begin_stroke(1, 0.6);
+    c.stamp(ctx, real);
+    let before = c.read_pixels(ctx).unwrap();
+    assert!(c.stamp_preview(ctx, guess) > 0);
+    assert!(c.has_preview());
+    assert_ne!(c.read_pixels(ctx).unwrap(), before, "preview shows");
+    // A second preview replaces the first rather than adding to it.
+    c.stamp_preview(ctx, guess);
+    c.clear_preview(ctx);
+    assert!(!c.has_preview());
+    assert_eq!(c.read_pixels(ctx).unwrap(), before, "preview comes off");
+    // Ending the stroke with a preview still shown merges only real dabs.
+    c.stamp_preview(ctx, guess);
+    c.end_stroke(ctx);
+    let mut p2 = GpuCanvas::new(ctx, 600, 300, Color::WHITE).unwrap();
+    p2.begin_stroke(1, 0.6);
+    p2.stamp(ctx, real);
+    p2.end_stroke(ctx);
+    assert_eq!(c.read_pixels(ctx).unwrap(), p2.read_pixels(ctx).unwrap());
+    assert!(c.undo());
+    // Erasing and smudging get no preview.
+    c.begin_erase(1);
+    assert_eq!(c.stamp_preview(ctx, guess), 0);
+    c.cancel_stroke();
+}

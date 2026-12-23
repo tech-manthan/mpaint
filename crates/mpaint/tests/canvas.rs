@@ -560,3 +560,60 @@ fn duplicate_layer_copies_pixels_and_undoes() {
     assert!(canvas.snapshot().unwrap() == before);
     assert_eq!(canvas.layers().len(), 1);
 }
+
+#[test]
+fn prediction_never_ends_up_in_the_drawing() {
+    let Some(engine) = engine() else { return };
+    let draw = |predict_ms: f32| {
+        let canvas = engine
+            .new_canvas(CanvasSpec::new(512, 256).background(Color::WHITE))
+            .unwrap();
+        let target = engine
+            .gpu()
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 256,
+                    height: 128,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+        canvas.attach(Target::Textures(vec![target]));
+        canvas.set_view(ViewTransform::fit(512.0, 256.0, 256.0, 128.0, 0.0));
+        canvas.set_prediction(predict_ms);
+        canvas.set_brush(Brush {
+            smoothing: 0.4,
+            ..Brush::preset(BrushPreset::Airbrush)
+        });
+        canvas.set_color(Color::rgba(0.1, 0.4, 0.8, 1.0));
+        canvas.begin_stroke(1);
+        for i in 0..30 {
+            // A fast line that stops short of the right edge, one frame per
+            // sample, so a guess is drawn after each.
+            canvas.push_samples(vec![
+                PenSample::new(20.0 + i as f32 * 10.0, 128.0, 0.8).at_time(i as f64 * 4.0),
+            ]);
+            let _ = canvas.snapshot();
+        }
+        let mid = canvas.snapshot().unwrap();
+        canvas.end_stroke();
+        let end = canvas.snapshot().unwrap();
+        canvas.detach();
+        (mid, end)
+    };
+    let (mid_off, end_off) = draw(0.0);
+    let (mid_on, end_on) = draw(mpaint::DEFAULT_PREDICTION_MS);
+    assert_eq!(mid_on, mid_off, "a guess is never read back");
+    assert_eq!(end_on, end_off, "the finished stroke is the same");
+    let at = |px: &[u8], x: usize| px[(128 * 512 + x) * 4];
+    assert!(at(&end_on, 300) < 250, "the line is there");
+    assert_eq!(at(&end_on, 400), 255, "no paint past the pen");
+}
