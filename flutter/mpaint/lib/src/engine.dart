@@ -1,4 +1,5 @@
 import 'dart:ffi' hide Size;
+import 'dart:io' show Directory, File;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -145,7 +146,12 @@ class MPaintStats {
     required this.redoSteps,
     required this.layersRevision,
     required this.waitMs,
+    this.timelapseFrames = 0,
   });
+
+  /// Timelapse frames on disk in the folder being recorded; 0 when not
+  /// recording.
+  final int timelapseFrames;
 
   /// How long the last frame waited for the display to free a buffer. It is
   /// part of [inputToFrameMs]; on a 60 Hz screen it can reach about 16 ms.
@@ -354,6 +360,42 @@ class MPaintCanvas {
     }
   }
 
+  /// Records a timelapse into the folder [dir]: after each finished change
+  /// (a stroke, a fill, an undo...) a JPEG of at most [maxSide] pixels on
+  /// its longer side, named `frame_000000.jpg` and on, after any frames
+  /// already there, so one folder per drawing grows across sessions.
+  /// Returns the number of frames in the folder. Throws [MPaintException].
+  int startTimelapse(String dir, {int maxSide = 720}) {
+    _check();
+    final n = _n.withUtf8(dir, (s, len) => _n.startTimelapse(handle, s, len, maxSide));
+    if (n < 0) throw MPaintException(_n.error);
+    return n;
+  }
+
+  /// Stops recording once the frames taken are on disk; returns how many
+  /// the folder holds.
+  int stopTimelapse() {
+    _check();
+    final n = _n.stopTimelapse(handle);
+    if (n < 0) throw MPaintException(_n.error);
+    return n;
+  }
+
+  /// The frames in a timelapse folder, oldest first.
+  static List<File> timelapseFrames(String dir) {
+    final d = Directory(dir);
+    if (!d.existsSync()) return const [];
+    final re = RegExp(r'frame_(\d{6,})\.jpg$');
+    final found = <(int, File)>[];
+    for (final e in d.listSync()) {
+      if (e is! File) continue;
+      final m = re.firstMatch(e.path);
+      if (m != null) found.add((int.parse(m.group(1)!), e));
+    }
+    found.sort((a, b) => a.$1.compareTo(b.$1));
+    return [for (final (_, f) in found) f];
+  }
+
   /// Like [save], but blocks the calling isolate.
   void saveSync(String path, {bool transparent = false}) {
     _check();
@@ -515,6 +557,7 @@ class MPaintCanvas {
         redoSteps: r.redoSteps,
         layersRevision: r.layersRevision,
         waitMs: r.waitMs,
+        timelapseFrames: r.timelapseFrames,
       );
     } finally {
       calloc.free(s);

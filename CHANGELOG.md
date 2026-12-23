@@ -135,3 +135,16 @@ API; every change is listed here.
   `mpaint_canvas_set_brush_values`, `mpaint_brush_preset_count` and
   `mpaint_brush_preset`; Flutter's `setBrush` sends every value, and
   `MPaintEngine.enginePreset` reads the engine's own table.
+- Timelapse: `Canvas::start_timelapse(dir, max_side)` writes a JPEG of the
+  canvas after each finished change (stroke, fill, undo, layer change...),
+  never mid-stroke, as `frame_000000.jpg` and on, after the frames already
+  in the folder, on a writer thread that skips a frame rather than make
+  drawing wait. `stop_timelapse` finishes the queue; `timelapse_frames`
+  lists a folder. `GpuCanvas::read_pixels_scaled` draws a small copy on
+  the GPU. C API version 20 adds `mpaint_canvas_start_timelapse`,
+  `mpaint_canvas_stop_timelapse` and `MpStats.timelapse_frames`. Flutter
+  adds `startTimelapse`, `stopTimelapse`, `MPaintCanvas.timelapseFrames`
+  and `MPaintTimelapse.encodeVideo`, which makes an H.264 MP4 with the
+  system's encoder on Android (MediaCodec) and iOS/macOS (AVAssetWriter);
+  `pickFrames` thins a long timelapse to a set length. The video encoders
+  are built in CI but have not run on a device yet.

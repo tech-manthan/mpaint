@@ -48,6 +48,30 @@ void main() {
     expect(MPaintEngine.enginePreset(BrushPreset.values.length), isNull);
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 
+  test('records a timelapse', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 400, height: 200);
+    final dir = Directory.systemTemp.createTempSync('mpaint-tl').path;
+    expect(canvas.startTimelapse(dir, maxSide: 100), 0);
+    canvas.setBrushPreset(BrushPreset.ink);
+    for (var s = 0; s < 2; s++) {
+      canvas.beginStroke();
+      final v = Float32List(sampleStride * 30);
+      for (var i = 0; i < 30; i++) {
+        v.setAll(i * sampleStride, [20.0 + i * 10, 50.0 + s * 80, 1, 0, 0, i * 4.0, 0]);
+      }
+      canvas.pushSamples(v);
+      canvas.endStroke();
+    }
+    expect(canvas.stopTimelapse(), 3);
+    final frames = MPaintCanvas.timelapseFrames(dir);
+    expect(frames.map((f) => f.uri.pathSegments.last), ['frame_000000.jpg', 'frame_000001.jpg', 'frame_000002.jpg']);
+    expect(canvas.stats.timelapseFrames, 0);
+    canvas.dispose();
+    engine.dispose();
+    Directory(dir).deleteSync(recursive: true);
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
   test('paints a stroke through the C API', () {
     final engine = MPaintEngine.init();
     expect(engine.adapterName, isNotEmpty);

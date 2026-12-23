@@ -60,6 +60,8 @@ pub struct MpStats {
     pub redo_steps: u32,
     pub layers_revision: u64,
     pub wait_ms: f32,
+    /// Timelapse frames on disk; 0 when not recording (API 20).
+    pub timelapse_frames: u32,
 }
 
 /// One layer, filled by `mpaint_canvas_layer_at`.
@@ -109,7 +111,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    19
+    20
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -245,6 +247,52 @@ pub unsafe extern "C" fn mpaint_canvas_save(
             Err(e) => {
                 set_error(e.to_string());
                 false
+            }
+        }
+    })
+}
+
+/// Records a timelapse into the folder `dir` (UTF-8, `len` bytes): a
+/// picture of at most `max_side` pixels after each finished change, as
+/// `frame_000000.jpg` and on, after any frames already there. Returns the
+/// number of frames in the folder, or -1 (see `mpaint_last_error`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_start_timelapse(
+    canvas: *const MpCanvas,
+    dir: *const c_char,
+    len: usize,
+    max_side: u32,
+) -> i64 {
+    guard(-1, || {
+        // SAFETY: as documented.
+        let (Some(c), Some(dir)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(dir, len) })
+        else {
+            set_error("no canvas or bad folder");
+            return -1;
+        };
+        match c.canvas.start_timelapse(dir, max_side) {
+            Ok(n) => i64::from(n),
+            Err(e) => {
+                set_error(e.to_string());
+                -1
+            }
+        }
+    })
+}
+
+/// Stops recording once taken frames are on disk; returns the folder's
+/// frame count, or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_stop_timelapse(canvas: *const MpCanvas) -> i64 {
+    guard(-1, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return -1;
+        };
+        match c.canvas.stop_timelapse() {
+            Ok(n) => i64::from(n),
+            Err(e) => {
+                set_error(e.to_string());
+                -1
             }
         }
     })
@@ -1166,6 +1214,7 @@ pub unsafe extern "C" fn mpaint_canvas_stats(canvas: *const MpCanvas, out: *mut 
                 redo_steps: s.redo_steps,
                 layers_revision: s.layers_revision,
                 wait_ms: s.wait_ms,
+                timelapse_frames: s.timelapse_frames,
             };
         }
         true
@@ -1255,7 +1304,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 60] = [
+    let list: [*const c_void; 62] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1293,6 +1342,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_set_brush_values as *const c_void,
         mpaint_brush_preset_count as *const c_void,
         mpaint_brush_preset as *const c_void,
+        mpaint_canvas_start_timelapse as *const c_void,
+        mpaint_canvas_stop_timelapse as *const c_void,
         mpaint_canvas_open as *const c_void,
         mpaint_canvas_save as *const c_void,
         mpaint_canvas_size as *const c_void,
@@ -1385,7 +1436,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 60);
+        assert_eq!(mpaint_symbols(), 62);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

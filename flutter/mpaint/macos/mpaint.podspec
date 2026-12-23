@@ -13,7 +13,7 @@ Pod::Spec.new do |s|
   s.vendored_frameworks = 'mpaint/Frameworks/mpaint_ffi.xcframework'
   s.dependency 'FlutterMacOS'
   s.platform = :osx, '11.0'
-  s.frameworks = 'Metal', 'IOSurface', 'CoreVideo'
+  s.frameworks = 'Metal', 'IOSurface', 'CoreVideo', 'AVFoundation', 'CoreMedia', 'ImageIO'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
   s.swift_version = '5.0'
 end

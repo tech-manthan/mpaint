@@ -22,6 +22,7 @@
 //! are dropped and bad values are clamped.
 
 mod canvas;
+mod timelapse;
 
 pub use canvas::{
     Canvas, CanvasSpec, CanvasStats, DEFAULT_PREDICTION_MS, FrameCallback, SelectMode, Target,
@@ -33,6 +34,7 @@ pub use mpaint_core::{
 };
 pub use mpaint_format::{self as format, Document, FileKind, FormatError, LayerData};
 pub use mpaint_gpu::{GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};
+pub use timelapse::{frame_name, timelapse_frames};
 
 use std::io::Write;
 use std::path::Path;
@@ -55,6 +57,8 @@ pub enum Error {
     UnknownFileType(String),
     #[error("canvas size {0}x{1} does not match the drawing ({2}x{3})")]
     SizeMismatch(u32, u32, u32, u32),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// Engine settings.

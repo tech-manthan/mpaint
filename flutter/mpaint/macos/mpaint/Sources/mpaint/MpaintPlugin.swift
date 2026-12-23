@@ -121,6 +121,21 @@ public class MpaintPlugin: NSObject, FlutterPlugin {
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
+    if call.method == "encodeTimelapse" {
+      let frames = args["frames"] as? [String] ?? []
+      guard let output = args["output"] as? String else {
+        result(FlutterError(code: "bad_args", message: "no output", details: nil))
+        return
+      }
+      let fps = (args["fps"] as? NSNumber)?.intValue ?? 30
+      let hold = (args["holdLast"] as? NSNumber)?.intValue ?? 0
+      // Encoding takes a while; keep it off the main thread.
+      DispatchQueue.global(qos: .userInitiated).async {
+        let ok = TimelapseVideo.encode(frames: frames, output: output, fps: fps, holdLast: hold)
+        DispatchQueue.main.async { result(ok) }
+      }
+      return
+    }
     guard let canvas = (args["canvas"] as? NSNumber)?.intValue, canvas != 0,
       let pointer = UnsafeRawPointer(bitPattern: canvas)
     else {

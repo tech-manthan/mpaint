@@ -3025,6 +3025,35 @@ impl GpuCanvas {
     /// tests, thumbnails and export.
     pub fn read_pixels(&mut self, ctx: &GpuContext) -> Result<Vec<u8>, GpuError> {
         let (w, h) = (self.width, self.height);
+        self.read_view(ctx, w, h, &ViewTransform::IDENTITY)
+    }
+
+    /// The whole canvas scaled to fit `max_side` pixels on its longer side
+    /// (never enlarged), as straight RGBA8, with its width and height. For
+    /// thumbnails and timelapse frames.
+    pub fn read_pixels_scaled(
+        &mut self,
+        ctx: &GpuContext,
+        max_side: u32,
+    ) -> Result<(Vec<u8>, u32, u32), GpuError> {
+        let (cw, ch) = (self.width, self.height);
+        let scale = (max_side.max(16) as f32 / cw.max(ch) as f32).min(1.0);
+        let w = ((cw as f32 * scale).round() as u32).max(1);
+        let h = ((ch as f32 * scale).round() as u32).max(1);
+        let xf = ViewTransform::new(w as f32 / cw as f32, 0.0, 0.0, 0.0);
+        let px = self.read_view(ctx, w, h, &xf)?;
+        Ok((px, w, h))
+    }
+
+    /// Draws the canvas through `xf` into a `w` by `h` image on the paper
+    /// colour and reads it back.
+    fn read_view(
+        &mut self,
+        ctx: &GpuContext,
+        w: u32,
+        h: u32,
+        xf: &ViewTransform,
+    ) -> Result<Vec<u8>, GpuError> {
         let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mpaint readback"),
             size: wgpu::Extent3d {
@@ -3043,7 +3072,7 @@ impl GpuCanvas {
         let view = texture.create_view(&Default::default());
         let desk = self.desk;
         self.desk = self.background;
-        self.draw(ctx, &view, LAYER_FORMAT, w, h, &ViewTransform::IDENTITY);
+        self.draw(ctx, &view, LAYER_FORMAT, w, h, xf);
         self.desk = desk;
         let row = u64::from(w) * 4;
         let padded = row.next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));

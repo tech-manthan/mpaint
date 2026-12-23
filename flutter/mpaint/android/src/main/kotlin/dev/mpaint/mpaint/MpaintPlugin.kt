@@ -50,6 +50,19 @@ class MpaintPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "encodeTimelapse") {
+            val frames = call.argument<List<String>>("frames") ?: emptyList()
+            val output = call.argument<String>("output") ?: return result.error("bad_args", "no output", null)
+            val fps = (call.argument<Number>("fps") ?: 30).toInt()
+            val hold = (call.argument<Number>("holdLast") ?: 0).toInt()
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            // Encoding takes a while; keep it off the UI thread.
+            Thread {
+                val ok = TimelapseVideo.encode(frames, output, fps, hold)
+                main.post { result.success(ok) }
+            }.apply { name = "mpaint-timelapse-video" }.start()
+            return
+        }
         val canvas = (call.argument<Number>("canvas") ?: 0).toLong()
         if (canvas == 0L) {
             result.error("bad_args", "no canvas", null)

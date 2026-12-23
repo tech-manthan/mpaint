@@ -770,3 +770,53 @@ fn symmetry_repeats_strokes() {
     let px = canvas.snapshot().unwrap();
     assert!(px[(40 * 400 + 65) * 4] < 60 && px[(260 * 400 + 335) * 4] == 255);
 }
+
+#[test]
+fn timelapse_records_a_frame_per_change() {
+    let Some(engine) = engine() else { return };
+    let dir = temp_dir("timelapse");
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(600, 300).background(Color::WHITE))
+        .unwrap();
+    canvas.set_brush(Brush::preset(BrushPreset::Ink));
+    canvas.set_color(Color::BLACK);
+    // A new folder starts with the picture as it is.
+    assert_eq!(canvas.start_timelapse(&dir, 200).unwrap(), 0);
+    for row in 0..3 {
+        canvas.begin_stroke(1);
+        canvas.push_samples(
+            (0..40)
+                .map(|i| PenSample::new(40.0 + i as f32 * 12.0, 60.0 + row as f32 * 80.0, 1.0))
+                .collect(),
+        );
+        // Mid-stroke changes take no frame.
+        canvas.snapshot().unwrap();
+        canvas.end_stroke();
+    }
+    canvas.undo();
+    assert_eq!(canvas.stop_timelapse().unwrap(), 5);
+    let frames = mpaint::timelapse_frames(&dir).unwrap();
+    assert_eq!(frames.len(), 5);
+    // Scaled to 200 px wide; the fourth frame has all three lines, the
+    // last (after undo) two.
+    let dark = |i: usize| {
+        let img = image::open(&frames[i]).unwrap().to_luma8();
+        assert_eq!(img.dimensions(), (200, 100));
+        (0..100u32)
+            .filter(|y| img.get_pixel(100, *y)[0] < 128)
+            .count()
+    };
+    assert_eq!(dark(0), 0);
+    assert!(
+        dark(3) > dark(4) && dark(4) > dark(1),
+        "{} {} {}",
+        dark(1),
+        dark(3),
+        dark(4)
+    );
+    // Recording again carries on after the frames there.
+    assert_eq!(canvas.start_timelapse(&dir, 200).unwrap(), 5);
+    canvas.redo();
+    assert_eq!(canvas.stop_timelapse().unwrap(), 6);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

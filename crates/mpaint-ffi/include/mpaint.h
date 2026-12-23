@@ -33,6 +33,7 @@ typedef struct MpStats {
   uint32_t redo_steps;
   uint64_t layers_revision; /* goes up when layers change */
   float wait_ms;            /* last frame's wait for a display buffer */
+  uint32_t timelapse_frames; /* API 20 */
 } MpStats;
 
 typedef struct MpLayer {
@@ -107,6 +108,11 @@ void mpaint_canvas_clear_layer(const MpCanvas *canvas, uint64_t layer);
 /* Layers, bottom first. Changes are queued; the list updates once the render
  * thread has done them (layers_revision in MpStats goes up). */
 uint32_t mpaint_canvas_layer_count(const MpCanvas *canvas);
+/* Timelapse (API 20): a JPEG of at most max_side pixels after each finished
+   change, frame_000000.jpg and on, in dir. Both return the folder's frame
+   count, or -1 (see mpaint_last_error). */
+int64_t mpaint_canvas_start_timelapse(const MpCanvas *canvas, const char *dir, size_t len, uint32_t max_side);
+int64_t mpaint_canvas_stop_timelapse(const MpCanvas *canvas);
 bool mpaint_canvas_layer_at(const MpCanvas *canvas, uint32_t index, MpLayer *out);
 uint64_t mpaint_canvas_add_layer(const MpCanvas *canvas, uint32_t index);
 void mpaint_canvas_remove_layer(const MpCanvas *canvas, uint64_t layer);

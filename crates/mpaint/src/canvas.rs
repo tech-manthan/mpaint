@@ -17,6 +17,7 @@ use mpaint_format::{Document, LayerData};
 use mpaint_gpu::{GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, LayerTiles, RenderTarget};
 
 use crate::Error;
+use crate::timelapse::Recorder;
 
 /// How far ahead of the pen a painting stroke is guessed by default, in
 /// milliseconds: about one frame at 60 Hz, less than the usual time from pen
@@ -87,6 +88,9 @@ pub struct CanvasStats {
     pub memory_bytes: u64,
     /// The cap set with [`Canvas::set_memory_budget`]; `u64::MAX` when none.
     pub memory_budget: u64,
+    /// Timelapse frames on disk in the folder being recorded to; 0 when not
+    /// recording.
+    pub timelapse_frames: u32,
 }
 
 impl CanvasStats {
@@ -133,6 +137,10 @@ enum Command {
     SetMemoryBudget(u64),
     SnapShape(Sender<u32>),
     SetSymmetry(Symmetry),
+    Timelapse(
+        Option<(std::path::PathBuf, u32)>,
+        Sender<Result<u32, Error>>,
+    ),
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
@@ -249,6 +257,8 @@ impl Canvas {
             stroke_samples: Vec::new(),
             shape: None,
             symmetry: Symmetry::default(),
+            timelapse: None,
+            frame_due: false,
             pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
@@ -396,6 +406,31 @@ impl Canvas {
     /// (see [`Symmetry`]). Painting and erasing repeat; smudging doesn't.
     pub fn set_symmetry(&self, symmetry: Symmetry) {
         self.send(Command::SetSymmetry(symmetry));
+    }
+
+    /// Records a timelapse: after each finished change (a stroke, a fill,
+    /// an undo...) a picture of the canvas, at most `max_side` pixels on its
+    /// longer side, is written to `dir` as `frame_000000.jpg` and on, after
+    /// any frames already there, so one folder per drawing keeps growing
+    /// across sessions. Frames are written on a thread of their own; if
+    /// the disk falls behind, a frame is skipped rather than drawing
+    /// waiting. Returns the number of frames in the folder.
+    pub fn start_timelapse(
+        &self,
+        dir: impl Into<std::path::PathBuf>,
+        max_side: u32,
+    ) -> Result<u32, Error> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::Timelapse(Some((dir.into(), max_side)), tx));
+        rx.recv().map_err(|_| Error::CanvasGone)?
+    }
+
+    /// Stops recording once the frames already taken are on disk. Returns
+    /// how many frames the folder holds.
+    pub fn stop_timelapse(&self) -> Result<u32, Error> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::Timelapse(None, tx));
+        rx.recv().map_err(|_| Error::CanvasGone)?
     }
 
     /// QuickShape: turns the stroke in progress into the line, ellipse or
@@ -663,6 +698,9 @@ struct Worker {
     /// The shape the stroke snapped to, and the pressure it is drawn with.
     shape: Option<(Shape, f32)>,
     symmetry: Symmetry,
+    timelapse: Option<Recorder>,
+    /// The picture changed since the last timelapse frame.
+    frame_due: bool,
 }
 
 impl Worker {
@@ -700,7 +738,29 @@ impl Worker {
                 self.show_prediction();
                 self.render();
             }
+            self.timelapse_frame();
             self.publish_counters();
+        }
+    }
+
+    /// Takes a timelapse frame once a change is finished: not mid-stroke or
+    /// mid-transform, so no frame shows half a stroke.
+    fn timelapse_frame(&mut self) {
+        if !self.frame_due || self.stroke_mode.is_some() || self.gpu.is_transforming() {
+            return;
+        }
+        let Some(max_side) = self.timelapse.as_ref().map(|r| r.max_side) else {
+            self.frame_due = false;
+            return;
+        };
+        self.frame_due = false;
+        match self.gpu.read_pixels_scaled(&self.ctx, max_side) {
+            Ok((px, w, h)) => {
+                if let Some(r) = &mut self.timelapse {
+                    r.offer(px, w, h);
+                }
+            }
+            Err(e) => log::warn!("mpaint: timelapse frame not read: {e}"),
         }
     }
 
@@ -816,6 +876,7 @@ impl Worker {
             s.undo_steps = gs.undo_steps;
             s.redo_steps = gs.redo_steps;
             (s.memory_bytes, s.memory_budget) = self.gpu.memory_used();
+            s.timelapse_frames = self.timelapse.as_ref().map_or(0, Recorder::written);
             if changed {
                 s.layers_revision += 1;
             }
@@ -830,6 +891,31 @@ impl Worker {
 
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
+        // The change before a new stroke gets its frame before the stroke
+        // starts, even when both arrive in one batch.
+        if matches!(c, Command::BeginStroke(..) | Command::BeginTransform(_)) {
+            self.timelapse_frame();
+        }
+        if matches!(
+            c,
+            Command::EndStroke
+                | Command::Undo
+                | Command::Redo
+                | Command::ClearLayer(_)
+                | Command::Fill(..)
+                | Command::EndTransform(true)
+                | Command::ClearSelected(_)
+                | Command::SetBackground(_)
+                | Command::SetLayerProps(_, _, true)
+                | Command::RecordLayerProps(..)
+                | Command::RemoveLayer(_)
+                | Command::MoveLayer(..)
+                | Command::DuplicateLayer(..)
+        ) {
+            // Two changes in one batch still get a frame each.
+            self.timelapse_frame();
+            self.frame_due = true;
+        }
         // A guess shown last frame never outlives the next command.
         if self.gpu.has_preview() {
             self.gpu.clear_preview(&self.ctx);
@@ -1005,6 +1091,30 @@ impl Worker {
             }
             Command::SetMemoryBudget(bytes) => self.gpu.set_memory_budget(bytes),
             Command::SetSymmetry(sym) => self.symmetry = sym,
+            Command::Timelapse(spec, reply) => {
+                // A change queued just before this still gets its frame.
+                self.timelapse_frame();
+                // Stopping, or moving to another folder, finishes the old one.
+                let old = self.timelapse.take().map(|r| {
+                    let n = r.next_index();
+                    drop(r);
+                    n
+                });
+                let result = match spec {
+                    Some((dir, max_side)) => match Recorder::start(dir, max_side) {
+                        Ok(r) => {
+                            let n = r.written();
+                            self.timelapse = Some(r);
+                            // The picture as it is now opens a new folder.
+                            self.frame_due = n == 0;
+                            Ok(n)
+                        }
+                        Err(e) => Err(Error::Io(e)),
+                    },
+                    None => Ok(old.unwrap_or(0)),
+                };
+                let _ = reply.send(result);
+            }
             Command::SetPrediction(ms) => {
                 self.predict_ms = if ms.is_finite() {
                     ms.clamp(0.0, 50.0)

@@ -31,6 +31,8 @@ final class MpStats extends Struct {
   external int layersRevision;
   @Float()
   external double waitMs;
+  @Uint32()
+  external int timelapseFrames;
 }
 
 final class MpBrush extends Struct {
@@ -339,6 +341,14 @@ class Native {
             Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, Size),
             Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, int)
           >('mpaint_canvas_open'),
+      startTimelapse = lib
+          .lookupFunction<
+            Int64 Function(Pointer<Void>, Pointer<Utf8>, Size, Uint32),
+            int Function(Pointer<Void>, Pointer<Utf8>, int, int)
+          >('mpaint_canvas_start_timelapse'),
+      stopTimelapse = lib.lookupFunction<Int64 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+        'mpaint_canvas_stop_timelapse',
+      ),
       canvasSave = lib
           .lookupFunction<
             Bool Function(Pointer<Void>, Pointer<Utf8>, Size, Bool),
@@ -411,6 +421,8 @@ class Native {
   final int Function(Pointer<Void>) snapShape;
   final void Function(Pointer<Void>, int, int, double, double) setSymmetry;
   final void Function(Pointer<Void>, int, bool, bool) setLayerFlags;
+  final int Function(Pointer<Void>, Pointer<Utf8>, int, int) startTimelapse;
+  final int Function(Pointer<Void>) stopTimelapse;
   final void Function(Pointer<Void>, Pointer<MpBrush>) setBrushValues;
   final int Function() brushPresetCount;
   final int Function(int, Pointer<MpBrush>, Pointer<Uint32>, Pointer<Utf8>, int) brushPreset;
