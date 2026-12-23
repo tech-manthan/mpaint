@@ -11,8 +11,11 @@ use mpaint_core::{Brush, BrushPreset, Color, Dab, PenSample, StrokeBuilder, Stro
 use mpaint_cpu::{Layer, StrokeBuffer, composite};
 use mpaint_gpu::{GpuCanvas, GpuContext, GpuOptions};
 
-fn context() -> Option<GpuContext> {
-    match GpuContext::new(&GpuOptions::default()) {
+/// One device for the whole test binary: lavapipe on CI has crashed when
+/// many tests opened devices at once.
+fn context() -> Option<&'static GpuContext> {
+    static CTX: std::sync::OnceLock<Result<GpuContext, String>> = std::sync::OnceLock::new();
+    match CTX.get_or_init(|| GpuContext::new(&GpuOptions::default()).map_err(|e| e.to_string())) {
         Ok(c) => Some(c),
         Err(e) => {
             assert!(
@@ -58,10 +61,10 @@ fn paint(ctx: &GpuContext, c: &mut GpuCanvas, d: &[Dab]) {
 #[test]
 fn undo_and_redo_restore_exact_pixels() {
     let Some(ctx) = context() else { return };
-    let mut c = GpuCanvas::new(&ctx, 600, 300, Color::WHITE).unwrap();
-    let blank = c.read_pixels(&ctx).unwrap();
-    paint(&ctx, &mut c, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
-    let one = c.read_pixels(&ctx).unwrap();
+    let mut c = GpuCanvas::new(ctx, 600, 300, Color::WHITE).unwrap();
+    let blank = c.read_pixels(ctx).unwrap();
+    paint(ctx, &mut c, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
+    let one = c.read_pixels(ctx).unwrap();
     paint(
         &ctx,
         &mut c,
@@ -71,14 +74,14 @@ fn undo_and_redo_restore_exact_pixels() {
             Color::rgba(0.9, 0.2, 0.1, 1.0),
         ),
     );
-    let two = c.read_pixels(&ctx).unwrap();
+    let two = c.read_pixels(ctx).unwrap();
     assert_ne!(one, two);
     assert!(c.undo());
-    assert_eq!(c.read_pixels(&ctx).unwrap(), one);
+    assert_eq!(c.read_pixels(ctx).unwrap(), one);
     assert!(c.redo());
-    assert_eq!(c.read_pixels(&ctx).unwrap(), two);
+    assert_eq!(c.read_pixels(ctx).unwrap(), two);
     assert!(c.undo() && c.undo());
-    assert_eq!(c.read_pixels(&ctx).unwrap(), blank);
+    assert_eq!(c.read_pixels(ctx).unwrap(), blank);
     assert!(!c.undo(), "nothing left to undo");
     assert_eq!(c.stats().redo_steps, 2);
     // A new stroke drops the redo steps.
@@ -95,14 +98,14 @@ fn undo_and_redo_restore_exact_pixels() {
 fn eraser_matches_cpu_and_undoes() {
     let Some(ctx) = context() else { return };
     let (w, h) = (600, 300);
-    let mut g = GpuCanvas::new(&ctx, w, h, Color::WHITE).unwrap();
+    let mut g = GpuCanvas::new(ctx, w, h, Color::WHITE).unwrap();
     let paint_dabs = dabs(
         BrushPreset::Airbrush,
         120.0,
         Color::rgba(0.1, 0.3, 0.9, 1.0),
     );
-    paint(&ctx, &mut g, &paint_dabs);
-    let painted = g.read_pixels(&ctx).unwrap();
+    paint(ctx, &mut g, &paint_dabs);
+    let painted = g.read_pixels(ctx).unwrap();
     let erase_dabs: Vec<Dab> = (0..60)
         .map(|i| Dab {
             x: 300.0,
@@ -117,10 +120,10 @@ fn eraser_matches_cpu_and_undoes() {
         .collect();
     g.begin_erase(1);
     for chunk in erase_dabs.chunks(7) {
-        g.stamp(&ctx, chunk);
+        g.stamp(ctx, chunk);
     }
-    g.end_stroke(&ctx);
-    let erased = g.read_pixels(&ctx).unwrap();
+    g.end_stroke(ctx);
+    let erased = g.read_pixels(ctx).unwrap();
 
     let mut layer = Layer::new();
     let mut s = StrokeBuffer::new();
@@ -138,15 +141,15 @@ fn eraser_matches_cpu_and_undoes() {
     assert_ne!(erased, painted);
 
     assert!(g.undo());
-    assert_eq!(g.read_pixels(&ctx).unwrap(), painted);
+    assert_eq!(g.read_pixels(ctx).unwrap(), painted);
 }
 
 #[test]
 fn cancelled_erase_puts_paint_back() {
     let Some(ctx) = context() else { return };
-    let mut g = GpuCanvas::new(&ctx, 300, 300, Color::WHITE).unwrap();
-    paint(&ctx, &mut g, &dabs(BrushPreset::Ink, 150.0, Color::BLACK));
-    let painted = g.read_pixels(&ctx).unwrap();
+    let mut g = GpuCanvas::new(ctx, 300, 300, Color::WHITE).unwrap();
+    paint(ctx, &mut g, &dabs(BrushPreset::Ink, 150.0, Color::BLACK));
+    let painted = g.read_pixels(ctx).unwrap();
     let steps = g.stats().undo_steps;
     g.begin_erase(1);
     g.stamp(
@@ -162,29 +165,29 @@ fn cancelled_erase_puts_paint_back() {
             _pad: [0.0; 2],
         }],
     );
-    assert_ne!(g.read_pixels(&ctx).unwrap(), painted);
+    assert_ne!(g.read_pixels(ctx).unwrap(), painted);
     g.cancel_stroke();
-    assert_eq!(g.read_pixels(&ctx).unwrap(), painted);
+    assert_eq!(g.read_pixels(ctx).unwrap(), painted);
     assert_eq!(g.stats().undo_steps, steps);
 }
 
 #[test]
 fn clear_is_undoable() {
     let Some(ctx) = context() else { return };
-    let mut g = GpuCanvas::new(&ctx, 400, 300, Color::WHITE).unwrap();
-    let blank = g.read_pixels(&ctx).unwrap();
-    paint(&ctx, &mut g, &dabs(BrushPreset::Ink, 150.0, Color::BLACK));
-    let painted = g.read_pixels(&ctx).unwrap();
+    let mut g = GpuCanvas::new(ctx, 400, 300, Color::WHITE).unwrap();
+    let blank = g.read_pixels(ctx).unwrap();
+    paint(ctx, &mut g, &dabs(BrushPreset::Ink, 150.0, Color::BLACK));
+    let painted = g.read_pixels(ctx).unwrap();
     g.clear_layer(1);
-    assert_eq!(g.read_pixels(&ctx).unwrap(), blank);
+    assert_eq!(g.read_pixels(ctx).unwrap(), blank);
     assert!(g.undo());
-    assert_eq!(g.read_pixels(&ctx).unwrap(), painted);
+    assert_eq!(g.read_pixels(ctx).unwrap(), painted);
 }
 
 #[test]
 fn history_limit_frees_tiles() {
     let Some(ctx) = context() else { return };
-    let mut g = GpuCanvas::new(&ctx, 1024, 512, Color::WHITE).unwrap();
+    let mut g = GpuCanvas::new(ctx, 1024, 512, Color::WHITE).unwrap();
     g.set_history_limit(2);
     for i in 0..6 {
         paint(
@@ -205,10 +208,10 @@ fn layer_add_move_remove_and_props_undo() {
     use mpaint_core::BlendMode;
     use mpaint_gpu::LayerProps;
     let Some(ctx) = context() else { return };
-    let mut g = GpuCanvas::new(&ctx, 400, 300, Color::WHITE).unwrap();
+    let mut g = GpuCanvas::new(ctx, 400, 300, Color::WHITE).unwrap();
     let base = g.layers()[0].id;
-    paint(&ctx, &mut g, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
-    let one_layer = g.read_pixels(&ctx).unwrap();
+    paint(ctx, &mut g, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
+    let one_layer = g.read_pixels(ctx).unwrap();
 
     assert!(g.insert_layer(10, 1));
     assert!(!g.insert_layer(10, 1), "ids are unique");
@@ -221,8 +224,8 @@ fn layer_add_move_remove_and_props_undo() {
             Color::rgba(0.9, 0.1, 0.1, 1.0),
         ),
     );
-    g.end_stroke(&ctx);
-    let red_on_top = g.read_pixels(&ctx).unwrap();
+    g.end_stroke(ctx);
+    let red_on_top = g.read_pixels(ctx).unwrap();
     assert_eq!(
         g.layers().iter().map(|l| l.id).collect::<Vec<_>>(),
         vec![base, 10]
@@ -231,7 +234,7 @@ fn layer_add_move_remove_and_props_undo() {
     // Move the red layer under the black one: the picture changes.
     assert!(g.move_layer(10, 0));
     assert_eq!(g.layers()[0].id, 10);
-    let red_below = g.read_pixels(&ctx).unwrap();
+    let red_below = g.read_pixels(ctx).unwrap();
     assert_ne!(red_below, red_on_top);
 
     // Hide it: only black is left.
@@ -243,7 +246,7 @@ fn layer_add_move_remove_and_props_undo() {
         },
         true
     ));
-    assert_eq!(g.read_pixels(&ctx).unwrap(), one_layer);
+    assert_eq!(g.read_pixels(ctx).unwrap(), one_layer);
 
     // Remove, then undo everything step by step.
     assert!(g.remove_layer(10));
@@ -252,30 +255,30 @@ fn layer_add_move_remove_and_props_undo() {
     assert!(g.undo()); // remove
     assert_eq!(g.layer_count(), 2);
     assert!(g.undo()); // hide
-    assert_eq!(g.read_pixels(&ctx).unwrap(), red_below);
+    assert_eq!(g.read_pixels(ctx).unwrap(), red_below);
     assert!(g.undo()); // move
-    assert_eq!(g.read_pixels(&ctx).unwrap(), red_on_top);
+    assert_eq!(g.read_pixels(ctx).unwrap(), red_on_top);
     assert!(g.undo()); // red stroke
     assert!(g.undo()); // add layer
     assert_eq!(g.layer_count(), 1);
-    assert_eq!(g.read_pixels(&ctx).unwrap(), one_layer);
+    assert_eq!(g.read_pixels(ctx).unwrap(), one_layer);
     // And all the way forward again.
     for _ in 0..5 {
         assert!(g.redo());
     }
     assert_eq!(g.layer_count(), 1);
-    assert_eq!(g.read_pixels(&ctx).unwrap(), one_layer);
+    assert_eq!(g.read_pixels(ctx).unwrap(), one_layer);
     let _ = BlendMode::Multiply;
 }
 
 #[test]
 fn removed_layer_tiles_count_as_history() {
     let Some(ctx) = context() else { return };
-    let mut g = GpuCanvas::new(&ctx, 512, 512, Color::WHITE).unwrap();
+    let mut g = GpuCanvas::new(ctx, 512, 512, Color::WHITE).unwrap();
     assert!(g.insert_layer(5, 1));
     g.begin_stroke(5, 1.0);
-    g.stamp(&ctx, &dabs(BrushPreset::Airbrush, 200.0, Color::BLACK));
-    g.end_stroke(&ctx);
+    g.stamp(ctx, &dabs(BrushPreset::Airbrush, 200.0, Color::BLACK));
+    g.end_stroke(ctx);
     let before = g.stats().history_tiles;
     let tiles = g.layers()[1].tiles;
     assert!(g.remove_layer(5));
@@ -287,7 +290,7 @@ fn removed_layer_tiles_count_as_history() {
 #[test]
 fn small_changes_recomposite_only_their_tiles() {
     let Some(ctx) = context() else { return };
-    let mut g = GpuCanvas::new(&ctx, 4096, 4096, Color::WHITE).unwrap();
+    let mut g = GpuCanvas::new(ctx, 4096, 4096, Color::WHITE).unwrap();
     let view = ctx
         .device
         .create_texture(&mpaint_gpu::wgpu::TextureDescriptor {
@@ -335,13 +338,13 @@ fn small_changes_recomposite_only_their_tiles() {
             _pad: [0.0; 2],
         })
         .collect();
-    g.stamp(&ctx, &big);
-    g.end_stroke(&ctx);
-    g.present(&ctx, &mut target, &t);
+    g.stamp(ctx, &big);
+    g.end_stroke(ctx);
+    g.present(ctx, &mut target, &t);
     assert!(g.stats().composited_tiles > 50);
 
     let check = |g: &mut GpuCanvas, target: &mut mpaint_gpu::RenderTarget, what: &str| {
-        g.present(&ctx, target, &t);
+        g.present(ctx, target, &t);
         let s = g.stats();
         assert!(
             s.composited_tiles <= 2,
@@ -350,30 +353,30 @@ fn small_changes_recomposite_only_their_tiles() {
         );
     };
     g.begin_stroke(1, 1.0);
-    g.stamp(&ctx, &small(100.0));
+    g.stamp(ctx, &small(100.0));
     check(&mut g, &mut target, "a stroke");
-    g.end_stroke(&ctx);
+    g.end_stroke(ctx);
     check(&mut g, &mut target, "ending a stroke");
     g.undo();
     check(&mut g, &mut target, "undo");
     g.redo();
     check(&mut g, &mut target, "redo");
     g.begin_erase(1);
-    g.stamp(&ctx, &small(100.0));
+    g.stamp(ctx, &small(100.0));
     check(&mut g, &mut target, "erasing");
-    g.end_stroke(&ctx);
+    g.end_stroke(ctx);
     check(&mut g, &mut target, "ending an erase");
     assert!(g.insert_layer(9, 1));
-    g.present(&ctx, &mut target, &t);
+    g.present(ctx, &mut target, &t);
     assert_eq!(
         g.stats().composited_tiles,
         0,
         "an empty new layer changes nothing"
     );
     g.begin_stroke(9, 1.0);
-    g.stamp(&ctx, &small(100.0));
+    g.stamp(ctx, &small(100.0));
     check(&mut g, &mut target, "a stroke on a second layer");
-    g.present(&ctx, &mut target, &t);
+    g.present(ctx, &mut target, &t);
     assert_eq!(
         g.stats().composited_tiles,
         0,

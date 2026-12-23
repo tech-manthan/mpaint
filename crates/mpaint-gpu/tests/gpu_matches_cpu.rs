@@ -17,8 +17,11 @@ use mpaint_core::{
 use mpaint_cpu::{Layer, StrokeBuffer, composite};
 use mpaint_gpu::{GpuCanvas, GpuContext, GpuOptions};
 
-fn context() -> Option<GpuContext> {
-    match GpuContext::new(&GpuOptions::default()) {
+/// One device for the whole test binary: lavapipe on CI has crashed when
+/// many tests opened devices at once.
+fn context() -> Option<&'static GpuContext> {
+    static CTX: std::sync::OnceLock<Result<GpuContext, String>> = std::sync::OnceLock::new();
+    match CTX.get_or_init(|| GpuContext::new(&GpuOptions::default()).map_err(|e| e.to_string())) {
         Ok(c) => Some(c),
         Err(e) => {
             assert!(
@@ -181,7 +184,7 @@ fn strokes() -> Vec<(BrushPreset, Color, Vec<PenSample>)> {
 #[test]
 fn merged_strokes_match_cpu() {
     let Some(ctx) = context() else { return };
-    let (g, c, w, h) = paint_both(&ctx, &strokes(), true);
+    let (g, c, w, h) = paint_both(ctx, &strokes(), true);
     save("merged_gpu.png", w, h, &g);
     save("merged_cpu.png", w, h, &c);
     let d = diff(&g, &c);
@@ -204,7 +207,7 @@ fn merged_strokes_match_cpu() {
 #[test]
 fn live_stroke_matches_cpu() {
     let Some(ctx) = context() else { return };
-    let (g, c, w, h) = paint_both(&ctx, &strokes(), false);
+    let (g, c, w, h) = paint_both(ctx, &strokes(), false);
     save("live_gpu.png", w, h, &g);
     let d = diff(&g, &c);
     eprintln!("live: max {} mean {:.4} over2 {}", d.max, d.mean, d.over_2);
@@ -215,7 +218,7 @@ fn live_stroke_matches_cpu() {
 #[test]
 fn view_transform_draws_inside_target() {
     let Some(ctx) = context() else { return };
-    let mut gpu = GpuCanvas::new(&ctx, 300, 200, Color::WHITE).unwrap();
+    let mut gpu = GpuCanvas::new(ctx, 300, 200, Color::WHITE).unwrap();
     gpu.set_desk_color(Color::BLACK);
     let tex = ctx
         .device
@@ -236,13 +239,13 @@ fn view_transform_draws_inside_target() {
         });
     let mut target = mpaint_gpu::RenderTarget::texture(tex);
     let t = ViewTransform::fit(300.0, 200.0, 64.0, 64.0, 4.0);
-    assert!(gpu.present(&ctx, &mut target, &t));
+    assert!(gpu.present(ctx, &mut target, &t));
 }
 
 #[test]
 fn clear_layer_keeps_tiles_for_undo_only() {
     let Some(ctx) = context() else { return };
-    let mut gpu = GpuCanvas::new(&ctx, 1024, 1024, Color::WHITE).unwrap();
+    let mut gpu = GpuCanvas::new(ctx, 1024, 1024, Color::WHITE).unwrap();
     let mut b = StrokeBuilder::new(
         Brush::preset(BrushPreset::Airbrush),
         StrokeOptions::default(),
@@ -253,8 +256,8 @@ fn clear_layer_keeps_tiles_for_undo_only() {
             .map(|i| PenSample::new(i as f32 * 20.0, 500.0, 1.0))
             .collect::<Vec<_>>(),
     );
-    assert!(gpu.stamp(&ctx, &dabs) >= 4);
-    let touched = gpu.end_stroke(&ctx);
+    assert!(gpu.stamp(ctx, &dabs) >= 4);
+    let touched = gpu.end_stroke(ctx);
     assert!(gpu.stats().layer_tiles as usize >= touched.len());
     assert_eq!(gpu.stats().stroke_tiles, 0);
     let before_clear = gpu.stats();
@@ -266,14 +269,14 @@ fn clear_layer_keeps_tiles_for_undo_only() {
         after.history_tiles,
         before_clear.history_tiles + touched.len() as u32
     );
-    assert!(gpu.read_pixels(&ctx).unwrap().iter().all(|v| *v == 255));
+    assert!(gpu.read_pixels(ctx).unwrap().iter().all(|v| *v == 255));
 }
 
 #[test]
 fn rejects_bad_canvas_size() {
     let Some(ctx) = context() else { return };
-    assert!(GpuCanvas::new(&ctx, 0, 10, Color::WHITE).is_err());
-    assert!(GpuCanvas::new(&ctx, 100_000, 10, Color::WHITE).is_err());
+    assert!(GpuCanvas::new(ctx, 0, 10, Color::WHITE).is_err());
+    assert!(GpuCanvas::new(ctx, 100_000, 10, Color::WHITE).is_err());
 }
 
 #[test]
@@ -313,13 +316,13 @@ fn every_blend_mode_matches_cpu() {
             }
         })
         .collect();
-    let mut gpu = GpuCanvas::new(&ctx, w, h, bg).unwrap();
+    let mut gpu = GpuCanvas::new(ctx, w, h, bg).unwrap();
     let base = gpu.layers()[0].id;
     assert!(gpu.insert_layer(77, 1));
     for (id, d) in [(base, &bottom), (77, &top)] {
         gpu.begin_stroke(id, 1.0);
-        gpu.stamp(&ctx, d);
-        gpu.end_stroke(&ctx);
+        gpu.stamp(ctx, d);
+        gpu.end_stroke(ctx);
     }
     let mut lo = Layer::new();
     let mut hi = Layer::new();
@@ -341,7 +344,7 @@ fn every_blend_mode_matches_cpu() {
         );
         hi.blend = mode;
         hi.opacity = 0.8;
-        let g = gpu.read_pixels(&ctx).unwrap();
+        let g = gpu.read_pixels(ctx).unwrap();
         let c = composite(w, h, bg, &[&lo, &hi], None);
         let d = diff(&g, &c);
         if d.max > worst.0 {
