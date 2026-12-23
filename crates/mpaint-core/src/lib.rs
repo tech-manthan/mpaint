@@ -39,7 +39,7 @@ pub mod tile;
 pub mod view;
 
 pub use blend::BlendMode;
-pub use brush::{Brush, BrushPreset, PressureCurve};
+pub use brush::{Brush, BrushCategory, BrushPreset, PressureCurve};
 pub use color::Color;
 pub use dab::{Dab, DabGenerator};
 pub use geom::{Point, Rect};

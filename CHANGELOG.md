@@ -122,3 +122,16 @@ API; every change is listed here.
   `MpLayer`; opacity and blend changes keep the flags. Flutter adds
   `MPaintLayer.clipped`, `alphaLocked` and `setLayerFlags`. A live stroke on
   the base layer reveals clipped paint once it is finished, not while drawn.
+- Brush dynamics and 24 presets: `Brush` gains `scatter`, `count`,
+  `size_jitter`, `flow_jitter`, `angle_jitter`, `follow_direction` and
+  `lightness_jitter`. The randomness comes from a fixed seed per stroke, so
+  the same samples always give the same dabs (and undo, replays and the CPU
+  reference agree). Presets in five groups (`BrushCategory`): pencils,
+  pens, marker, calligraphy nib, round and flat brushes, gouache,
+  watercolour, oil, airbrushes, spray paint, chalk, pastel, crayon,
+  stipple, splatter and grass; every one is tested against the CPU
+  renderer. The Rust and Dart tables are written from one list by
+  `tool/gen_presets.py`. C API version 19 adds `MpBrush`,
+  `mpaint_canvas_set_brush_values`, `mpaint_brush_preset_count` and
+  `mpaint_brush_preset`; Flutter's `setBrush` sends every value, and
+  `MPaintEngine.enginePreset` reads the engine's own table.

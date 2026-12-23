@@ -109,7 +109,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    18
+    19
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -378,7 +378,147 @@ pub unsafe extern "C" fn mpaint_canvas_set_brush(
             tilt_shape,
             grain,
             grain_scale,
+            scatter: 0.0,
+            count: 1,
+            size_jitter: 0.0,
+            flow_jitter: 0.0,
+            angle_jitter: 0.0,
+            follow_direction: 0.0,
+            lightness_jitter: 0.0,
         });
+    })
+}
+
+/// Every brush value (API 19). The engine clamps each to its range.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MpBrush {
+    pub radius: f32,
+    pub hardness: f32,
+    pub flow: f32,
+    pub opacity: f32,
+    pub spacing: f32,
+    pub size_min: f32,
+    pub size_gamma: f32,
+    pub flow_min: f32,
+    pub flow_gamma: f32,
+    pub smoothing: f32,
+    pub angle: f32,
+    pub roundness: f32,
+    pub tilt_shape: f32,
+    pub grain: f32,
+    pub grain_scale: f32,
+    pub scatter: f32,
+    pub size_jitter: f32,
+    pub flow_jitter: f32,
+    pub angle_jitter: f32,
+    pub follow_direction: f32,
+    pub lightness_jitter: f32,
+    pub count: u32,
+}
+
+impl From<&Brush> for MpBrush {
+    fn from(b: &Brush) -> Self {
+        Self {
+            radius: b.radius,
+            hardness: b.hardness,
+            flow: b.flow,
+            opacity: b.opacity,
+            spacing: b.spacing,
+            size_min: b.size_pressure.min,
+            size_gamma: b.size_pressure.gamma,
+            flow_min: b.flow_pressure.min,
+            flow_gamma: b.flow_pressure.gamma,
+            smoothing: b.smoothing,
+            angle: b.angle,
+            roundness: b.roundness,
+            tilt_shape: b.tilt_shape,
+            grain: b.grain,
+            grain_scale: b.grain_scale,
+            scatter: b.scatter,
+            size_jitter: b.size_jitter,
+            flow_jitter: b.flow_jitter,
+            angle_jitter: b.angle_jitter,
+            follow_direction: b.follow_direction,
+            lightness_jitter: b.lightness_jitter,
+            count: b.count,
+        }
+    }
+}
+
+impl From<&MpBrush> for Brush {
+    fn from(b: &MpBrush) -> Self {
+        Brush {
+            name: String::new(),
+            radius: b.radius,
+            hardness: b.hardness,
+            flow: b.flow,
+            opacity: b.opacity,
+            spacing: b.spacing,
+            size_pressure: PressureCurve::new(b.size_min, b.size_gamma),
+            flow_pressure: PressureCurve::new(b.flow_min, b.flow_gamma),
+            smoothing: b.smoothing,
+            angle: b.angle,
+            roundness: b.roundness,
+            tilt_shape: b.tilt_shape,
+            grain: b.grain,
+            grain_scale: b.grain_scale,
+            scatter: b.scatter,
+            count: b.count,
+            size_jitter: b.size_jitter,
+            flow_jitter: b.flow_jitter,
+            angle_jitter: b.angle_jitter,
+            follow_direction: b.follow_direction,
+            lightness_jitter: b.lightness_jitter,
+        }
+    }
+}
+
+/// Sets every brush value from `brush`, scatter and jitter included.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_brush_values(
+    canvas: *const MpCanvas,
+    brush: *const MpBrush,
+) {
+    guard((), || {
+        // SAFETY: the caller passes a readable MpBrush or null.
+        let (Some(c), Some(b)) = (unsafe { canvas_ref(canvas) }, unsafe { brush.as_ref() }) else {
+            return;
+        };
+        c.canvas.set_brush(Brush::from(b));
+    })
+}
+
+/// How many brush presets there are; numbers run from 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mpaint_brush_preset_count() -> u32 {
+    BrushPreset::ALL.len() as u32
+}
+
+/// Fills `out` with preset `preset`'s values and its name (UTF-8, cut to
+/// fit `name_len`, NUL-ended). Returns the name's full length in bytes, or
+/// 0 for an unknown preset.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_brush_preset(
+    preset: u32,
+    out: *mut MpBrush,
+    category: *mut u32,
+    name: *mut c_char,
+    name_len: usize,
+) -> usize {
+    guard(0, || {
+        let Some(p) = BrushPreset::from_u32(preset) else {
+            return 0;
+        };
+        let b = Brush::preset(p);
+        // SAFETY: the caller passes writable pointers or null.
+        if let Some(o) = unsafe { out.as_mut() } {
+            *o = MpBrush::from(&b);
+        }
+        if let Some(c) = unsafe { category.as_mut() } {
+            *c = p.category() as u32;
+        }
+        copy_str(&b.name, name, name_len)
     })
 }
 
@@ -1115,7 +1255,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 57] = [
+    let list: [*const c_void; 60] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1150,6 +1290,9 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_set_layer_props as *const c_void,
         mpaint_canvas_record_layer_props as *const c_void,
         mpaint_canvas_set_layer_flags as *const c_void,
+        mpaint_canvas_set_brush_values as *const c_void,
+        mpaint_brush_preset_count as *const c_void,
+        mpaint_brush_preset as *const c_void,
         mpaint_canvas_open as *const c_void,
         mpaint_canvas_save as *const c_void,
         mpaint_canvas_size as *const c_void,
@@ -1242,6 +1385,40 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 57);
+        assert_eq!(mpaint_symbols(), 60);
+    }
+    #[test]
+    fn presets_cross_the_c_api_unchanged() {
+        let n = mpaint_brush_preset_count();
+        assert!(n >= 24);
+        for i in 0..n {
+            let mut b = MpBrush::default();
+            let mut cat = 99u32;
+            let mut name = [0 as c_char; 64];
+            let len =
+                unsafe { mpaint_brush_preset(i, &mut b, &mut cat, name.as_mut_ptr(), name.len()) };
+            assert!(len > 0 && cat <= 4, "preset {i}");
+            let p = BrushPreset::from_u32(i).unwrap();
+            let want = Brush::preset(p);
+            assert_eq!(
+                Brush {
+                    name: want.name.clone(),
+                    ..Brush::from(&b)
+                },
+                want
+            );
+        }
+        assert_eq!(
+            unsafe {
+                mpaint_brush_preset(
+                    n,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            0
+        );
     }
 }

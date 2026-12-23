@@ -72,6 +72,23 @@ void mpaint_canvas_set_brush(const MpCanvas *canvas, float radius, float hardnes
                              float spacing, float size_min, float size_gamma, float flow_min, float flow_gamma,
                              float smoothing, float angle, float roundness, float tilt_shape, float grain,
                              float grain_scale);
+
+/* Every brush value (API 19). Values are clamped to their ranges. */
+typedef struct MpBrush {
+  float radius, hardness, flow, opacity, spacing;
+  float size_min, size_gamma, flow_min, flow_gamma;
+  float smoothing, angle, roundness, tilt_shape, grain, grain_scale;
+  float scatter;          /* dab radii off the line, 0 to 20 */
+  float size_jitter, flow_jitter, angle_jitter; /* 0 to 1 */
+  float follow_direction; /* tip turns with the stroke, 0 to 1 */
+  float lightness_jitter; /* 0 to 1 */
+  uint32_t count;         /* dabs per step, 1 to 16 */
+} MpBrush;
+void mpaint_canvas_set_brush_values(const MpCanvas *canvas, const MpBrush *brush);
+uint32_t mpaint_brush_preset_count(void);
+/* Fills out, category (0 sketching, 1 inking, 2 painting, 3 airbrush,
+   4 texture) and name; returns the name's length, 0 if unknown. */
+size_t mpaint_brush_preset(uint32_t preset, MpBrush *out, uint32_t *category, char *name, size_t name_len);
 void mpaint_canvas_set_color(const MpCanvas *canvas, uint32_t argb);
 
 void mpaint_canvas_begin_stroke(const MpCanvas *canvas, uint64_t layer);

@@ -33,6 +33,53 @@ final class MpStats extends Struct {
   external double waitMs;
 }
 
+final class MpBrush extends Struct {
+  @Float()
+  external double radius;
+  @Float()
+  external double hardness;
+  @Float()
+  external double flow;
+  @Float()
+  external double opacity;
+  @Float()
+  external double spacing;
+  @Float()
+  external double sizeMin;
+  @Float()
+  external double sizeGamma;
+  @Float()
+  external double flowMin;
+  @Float()
+  external double flowGamma;
+  @Float()
+  external double smoothing;
+  @Float()
+  external double angle;
+  @Float()
+  external double roundness;
+  @Float()
+  external double tiltShape;
+  @Float()
+  external double grain;
+  @Float()
+  external double grainScale;
+  @Float()
+  external double scatter;
+  @Float()
+  external double sizeJitter;
+  @Float()
+  external double flowJitter;
+  @Float()
+  external double angleJitter;
+  @Float()
+  external double followDirection;
+  @Float()
+  external double lightnessJitter;
+  @Uint32()
+  external int count;
+}
+
 final class MpLayer extends Struct {
   @Uint64()
   external int id;
@@ -179,6 +226,17 @@ class Native {
       setBackground = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_background',
       ),
+      setBrushValues = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Pointer<MpBrush>),
+            void Function(Pointer<Void>, Pointer<MpBrush>)
+          >('mpaint_canvas_set_brush_values'),
+      brushPresetCount = lib.lookupFunction<Uint32 Function(), int Function()>('mpaint_brush_preset_count'),
+      brushPreset = lib
+          .lookupFunction<
+            Size Function(Uint32, Pointer<MpBrush>, Pointer<Uint32>, Pointer<Utf8>, Size),
+            int Function(int, Pointer<MpBrush>, Pointer<Uint32>, Pointer<Utf8>, int)
+          >('mpaint_brush_preset'),
       setLayerFlags = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint64, Bool, Bool),
@@ -353,6 +411,9 @@ class Native {
   final int Function(Pointer<Void>) snapShape;
   final void Function(Pointer<Void>, int, int, double, double) setSymmetry;
   final void Function(Pointer<Void>, int, bool, bool) setLayerFlags;
+  final void Function(Pointer<Void>, Pointer<MpBrush>) setBrushValues;
+  final int Function() brushPresetCount;
+  final int Function(int, Pointer<MpBrush>, Pointer<Uint32>, Pointer<Utf8>, int) brushPreset;
   final bool Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>) memory;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;

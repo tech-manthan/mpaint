@@ -568,3 +568,31 @@ fn clipping_mask_and_alpha_lock_match_cpu() {
             .all(|p| *p == [255, 255, 255, 255])
     );
 }
+
+#[test]
+fn every_preset_paints_and_matches_cpu() {
+    let Some(ctx) = context() else { return };
+    let mut worst = (0u8, BrushPreset::Pencil);
+    for p in BrushPreset::ALL {
+        let stroke = vec![(
+            p,
+            Color::rgba(0.15, 0.3, 0.6, 1.0),
+            wave(160, 50.0, 210.0, 50.0),
+        )];
+        let (g, c, w, h) = paint_both(ctx, &stroke, true);
+        let d = diff(&g, &c);
+        if d.max > worst.0 {
+            worst = (d.max, p);
+        }
+        let painted = g.as_chunks::<4>().0.iter().filter(|px| px[0] < 235).count();
+        save(&format!("preset_{}.png", p as u32), w, h, &g);
+        assert!(painted > 100, "{p:?} painted {painted} pixels");
+        assert!(
+            d.max <= 6 && d.mean < 0.1,
+            "{p:?}: max {} mean {:.3}",
+            d.max,
+            d.mean
+        );
+    }
+    eprintln!("worst preset difference {} ({:?})", worst.0, worst.1);
+}

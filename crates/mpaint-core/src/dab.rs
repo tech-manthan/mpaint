@@ -75,6 +75,11 @@ pub struct DabGenerator {
     last: Option<PenSample>,
     /// Distance along the next segment where the next dab goes.
     next_at: f32,
+    /// Direction of travel in radians, once the pen has moved.
+    direction: f32,
+    /// Random state for jitter and scatter: the same samples always give
+    /// the same dabs.
+    rng: u32,
 }
 
 impl DabGenerator {
@@ -84,7 +89,24 @@ impl DabGenerator {
             color: color.sanitized(),
             last: None,
             next_at: 0.0,
+            direction: 0.0,
+            rng: 0x9E37_79B9,
         }
+    }
+
+    /// The next random number, 0 to 1 (xorshift).
+    fn random(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Random number -1 to 1.
+    fn signed(&mut self) -> f32 {
+        self.random() * 2.0 - 1.0
     }
 
     pub fn brush(&self) -> &Brush {
@@ -105,32 +127,69 @@ impl DabGenerator {
         )
     }
 
-    fn dab(&self, p: Point, pressure: f32, tilt: (f32, f32)) -> Dab {
+    /// The dabs of one step along the stroke; returns the step's radius
+    /// before jitter, which sets the distance to the next step.
+    fn spot(&mut self, p: Point, pressure: f32, tilt: (f32, f32), out: &mut Vec<Dab>) -> f32 {
         let (angle, roundness) = self.shape(tilt.0, tilt.1);
+        let angle = angle + self.brush.follow_direction * self.direction;
         let radius = self.brush.radius_at(pressure);
         let alpha = (self.color.a * self.brush.flow_at(pressure)).clamp(0.0, 1.0);
-        let c = Color {
-            a: alpha,
-            ..self.color
+        for _ in 0..self.brush.count.max(1) {
+            let b = &self.brush;
+            let (scatter, size_j, flow_j, angle_j, light_j) = (
+                b.scatter,
+                b.size_jitter,
+                b.flow_jitter,
+                b.angle_jitter,
+                b.lightness_jitter,
+            );
+            let mut d = Dab {
+                x: p.x,
+                y: p.y,
+                radius,
+                hardness: b.hardness,
+                color: [0.0; 4],
+                angle,
+                roundness,
+                _pad: [0.0; 2],
+            };
+            let mut color = Color {
+                a: alpha,
+                ..self.color
+            };
+            if scatter > 0.0 {
+                // Evenly over a disc of `scatter` radii.
+                let r = scatter * radius * self.random().sqrt();
+                let t = self.random() * std::f32::consts::TAU;
+                d.x += r * t.cos();
+                d.y += r * t.sin();
+            }
+            if size_j > 0.0 {
+                d.radius = (radius * (1.0 - size_j * self.random())).max(0.25);
+            }
+            if flow_j > 0.0 {
+                color.a *= 1.0 - flow_j * self.random();
+            }
+            if angle_j > 0.0 {
+                d.angle += angle_j * std::f32::consts::PI * self.signed();
+            }
+            if light_j > 0.0 {
+                let k = 1.0 + 0.5 * light_j * self.signed();
+                color.r = (color.r * k).clamp(0.0, 1.0);
+                color.g = (color.g * k).clamp(0.0, 1.0);
+                color.b = (color.b * k).clamp(0.0, 1.0);
+            }
+            d.color = color.premultiplied();
+            out.push(d);
         }
-        .premultiplied();
-        Dab {
-            x: p.x,
-            y: p.y,
-            radius,
-            hardness: self.brush.hardness,
-            color: c,
-            angle,
-            roundness,
-            _pad: [0.0; 2],
-        }
+        radius
     }
 
     /// Adds one sample and appends any dabs it completes to `out`.
     pub fn add(&mut self, s: PenSample, out: &mut Vec<Dab>) {
         let Some(prev) = self.last else {
-            out.push(self.dab(s.point(), s.pressure, (s.tilt_x, s.tilt_y)));
-            self.next_at = self.brush.step_for_radius(self.brush.radius_at(s.pressure));
+            let r = self.spot(s.point(), s.pressure, (s.tilt_x, s.tilt_y), out);
+            self.next_at = self.brush.step_for_radius(r);
             self.last = Some(s);
             return;
         };
@@ -143,6 +202,7 @@ impl DabGenerator {
             });
             return;
         }
+        self.direction = (s.y - prev.y).atan2(s.x - prev.x);
         let mut at = self.next_at;
         // Bounded so a wild sample can never stall the stroke thread.
         let mut guard = 0u32;
@@ -153,9 +213,8 @@ impl DabGenerator {
                 prev.tilt_x + (s.tilt_x - prev.tilt_x) * t,
                 prev.tilt_y + (s.tilt_y - prev.tilt_y) * t,
             );
-            let dab = self.dab(prev.point().lerp(s.point(), t), pressure, tilt);
-            at += self.brush.step_for_radius(dab.radius);
-            out.push(dab);
+            let r = self.spot(prev.point().lerp(s.point(), t), pressure, tilt, out);
+            at += self.brush.step_for_radius(r);
             guard += 1;
         }
         self.next_at = (at - seg).max(0.0);
@@ -307,5 +366,41 @@ mod tests {
         assert!(
             (c[0] - 0.5).abs() < 1e-6 && (c[1] - 0.25).abs() < 1e-6 && (c[3] - 0.5).abs() < 1e-6
         );
+    }
+
+    #[test]
+    fn spray_scatters_many_dabs_the_same_way_each_time() {
+        let spray = Brush::preset(crate::BrushPreset::Spray);
+        let run = || {
+            let mut g = DabGenerator::new(spray.clone(), Color::BLACK);
+            let mut out = Vec::new();
+            g.add(PenSample::new(0.0, 0.0, 1.0), &mut out);
+            g.add(PenSample::new(60.0, 0.0, 1.0), &mut out);
+            out
+        };
+        let a = run();
+        assert_eq!(a, run(), "same samples, same dabs");
+        assert_eq!(a.len() % spray.count as usize, 0);
+        assert!(a.len() > 40);
+        let off: f32 = a.iter().map(|d| d.y.abs()).fold(0.0, f32::max);
+        let reach = spray.scatter * spray.radius;
+        assert!(off > reach * 0.5 && off <= reach + 1e-3, "spread {off}");
+        let sizes: Vec<f32> = a.iter().map(|d| d.radius).collect();
+        assert!(sizes.iter().any(|r| *r < spray.radius * 0.8));
+    }
+
+    #[test]
+    fn flat_brush_turns_with_the_stroke() {
+        let flat = Brush::preset(crate::BrushPreset::FlatBrush);
+        let mut g = DabGenerator::new(flat.clone(), Color::BLACK);
+        let mut out = Vec::new();
+        g.add(PenSample::new(0.0, 0.0, 1.0), &mut out);
+        g.add(PenSample::new(0.0, 80.0, 1.0), &mut out);
+        let down = out.last().map(|d| d.angle).unwrap_or_default();
+        out.clear();
+        g.add(PenSample::new(80.0, 80.0, 1.0), &mut out);
+        let right = out.last().map(|d| d.angle).unwrap_or_default();
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert!((down - right - quarter).abs() < 1e-3, "{down} {right}");
     }
 }

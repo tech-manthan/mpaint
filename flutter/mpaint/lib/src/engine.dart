@@ -39,6 +39,54 @@ class MPaintEngine {
   /// The GPU in use, for logs and bug reports.
   String get adapterName => Native.instance.readString((b, l) => Native.instance.engineAdapterName(_ptr, b, l));
 
+  /// The engine's own values for preset [id], with its name and category,
+  /// or null past the last preset. [BrushSettings.preset] gives the same
+  /// values without the engine loaded.
+  static ({BrushSettings settings, String name, BrushCategory category})? enginePreset(int id) {
+    final n = Native.instance;
+    if (id < 0 || id >= n.brushPresetCount()) return null;
+    final b = calloc<MpBrush>();
+    final cat = calloc<Uint32>();
+    try {
+      final name = n.readLong((buf, l) => n.brushPreset(id, b, cat, buf, l));
+      final r = b.ref;
+      return (
+        settings: BrushSettings(
+          radius: r.radius,
+          hardness: r.hardness,
+          flow: r.flow,
+          opacity: r.opacity,
+          spacing: r.spacing,
+          sizeMin: r.sizeMin,
+          sizeGamma: r.sizeGamma,
+          flowMin: r.flowMin,
+          flowGamma: r.flowGamma,
+          smoothing: r.smoothing,
+          angle: r.angle,
+          roundness: r.roundness,
+          tiltShape: r.tiltShape,
+          grain: r.grain,
+          grainScale: r.grainScale,
+          scatter: r.scatter,
+          count: r.count,
+          sizeJitter: r.sizeJitter,
+          flowJitter: r.flowJitter,
+          angleJitter: r.angleJitter,
+          followDirection: r.followDirection,
+          lightnessJitter: r.lightnessJitter,
+        ),
+        name: name,
+        category: BrushCategory.values[cat.value.clamp(0, BrushCategory.values.length - 1)],
+      );
+    } finally {
+      calloc.free(b);
+      calloc.free(cat);
+    }
+  }
+
+  /// How many presets the engine has.
+  static int get enginePresetCount => Native.instance.brushPresetCount();
+
   /// A new canvas of [width] by [height] pixels with one empty layer.
   MPaintCanvas newCanvas({required int width, required int height, Color background = const Color(0xFFFFFFFF)}) {
     _check();
@@ -216,24 +264,35 @@ class MPaintCanvas {
 
   void setBrush(BrushSettings b) {
     _check();
-    _n.setBrush(
-      handle,
-      b.radius,
-      b.hardness,
-      b.flow,
-      b.opacity,
-      b.spacing,
-      b.sizeMin,
-      b.sizeGamma,
-      b.flowMin,
-      b.flowGamma,
-      b.smoothing,
-      b.angle,
-      b.roundness,
-      b.tiltShape,
-      b.grain,
-      b.grainScale,
-    );
+    final p = calloc<MpBrush>();
+    try {
+      p.ref
+        ..radius = b.radius
+        ..hardness = b.hardness
+        ..flow = b.flow
+        ..opacity = b.opacity
+        ..spacing = b.spacing
+        ..sizeMin = b.sizeMin
+        ..sizeGamma = b.sizeGamma
+        ..flowMin = b.flowMin
+        ..flowGamma = b.flowGamma
+        ..smoothing = b.smoothing
+        ..angle = b.angle
+        ..roundness = b.roundness
+        ..tiltShape = b.tiltShape
+        ..grain = b.grain
+        ..grainScale = b.grainScale
+        ..scatter = b.scatter
+        ..sizeJitter = b.sizeJitter
+        ..flowJitter = b.flowJitter
+        ..angleJitter = b.angleJitter
+        ..followDirection = b.followDirection
+        ..lightnessJitter = b.lightnessJitter
+        ..count = b.count;
+      _n.setBrushValues(handle, p);
+    } finally {
+      calloc.free(p);
+    }
   }
 
   set color(Color c) {

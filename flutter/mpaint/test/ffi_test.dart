@@ -10,6 +10,44 @@ import 'package:mpaint/mpaint.dart';
 
 void main() {
   final lib = Platform.environment['MPAINT_FFI_LIB'];
+  test('Dart presets match the engine', () {
+    expect(MPaintEngine.enginePresetCount, BrushPreset.values.length);
+    for (final p in BrushPreset.values) {
+      final e = MPaintEngine.enginePreset(p.id)!;
+      final d = BrushSettings.preset(p);
+      expect(e.name, p.label, reason: p.name);
+      expect(e.category, p.category, reason: p.name);
+      final pairs = <String, (double, double)>{
+        'radius': (e.settings.radius, d.radius),
+        'hardness': (e.settings.hardness, d.hardness),
+        'flow': (e.settings.flow, d.flow),
+        'opacity': (e.settings.opacity, d.opacity),
+        'spacing': (e.settings.spacing, d.spacing),
+        'sizeMin': (e.settings.sizeMin, d.sizeMin),
+        'sizeGamma': (e.settings.sizeGamma, d.sizeGamma),
+        'flowMin': (e.settings.flowMin, d.flowMin),
+        'flowGamma': (e.settings.flowGamma, d.flowGamma),
+        'smoothing': (e.settings.smoothing, d.smoothing),
+        'angle': (e.settings.angle, d.angle),
+        'roundness': (e.settings.roundness, d.roundness),
+        'tiltShape': (e.settings.tiltShape, d.tiltShape),
+        'grain': (e.settings.grain, d.grain),
+        'grainScale': (e.settings.grainScale, d.grainScale),
+        'scatter': (e.settings.scatter, d.scatter),
+        'sizeJitter': (e.settings.sizeJitter, d.sizeJitter),
+        'flowJitter': (e.settings.flowJitter, d.flowJitter),
+        'angleJitter': (e.settings.angleJitter, d.angleJitter),
+        'followDirection': (e.settings.followDirection, d.followDirection),
+        'lightnessJitter': (e.settings.lightnessJitter, d.lightnessJitter),
+      };
+      for (final MapEntry(:key, :value) in pairs.entries) {
+        expect(value.$1, closeTo(value.$2, 1e-5), reason: '${p.name}.$key');
+      }
+      expect(e.settings.count, d.count, reason: '${p.name}.count');
+    }
+    expect(MPaintEngine.enginePreset(BrushPreset.values.length), isNull);
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
   test('paints a stroke through the C API', () {
     final engine = MPaintEngine.init();
     expect(engine.adapterName, isNotEmpty);
@@ -128,7 +166,7 @@ void main() {
     canvas.undo();
     expect(canvas.snapshot()[(50 * 200 + 100) * 4], lessThan(40));
     expect(canvas.stats.redoSteps, 1);
-    expect(BrushPreset.values.map((p) => p.id), [0, 1, 2, 3]);
+    expect(BrushPreset.values.map((p) => p.id), List.generate(BrushPreset.values.length, (i) => i));
 
     final base = canvas.layers.single.id;
     final top = canvas.addLayer();
