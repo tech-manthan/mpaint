@@ -210,6 +210,8 @@ impl Canvas {
                                 opacity: l.opacity,
                                 visible: l.visible,
                                 blend: l.blend,
+                                clipped: l.clipped,
+                                alpha_locked: l.alpha_locked,
                             },
                             tiles: l.tiles.into_iter().collect(),
                         },
@@ -518,6 +520,8 @@ impl Canvas {
                     opacity: l.props.opacity,
                     visible: l.props.visible,
                     blend: l.props.blend,
+                    clipped: l.props.clipped,
+                    alpha_locked: l.props.alpha_locked,
                     tiles: l.tiles.into_iter().collect(),
                 })
                 .collect(),

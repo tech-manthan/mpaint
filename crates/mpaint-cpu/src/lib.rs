@@ -141,6 +141,10 @@ pub struct Layer {
     pub opacity: f32,
     pub visible: bool,
     pub blend: BlendMode,
+    /// Shown only through the paint of the nearest unclipped layer below.
+    pub clipped: bool,
+    /// Strokes keep see-through parts see-through.
+    pub alpha_locked: bool,
 }
 
 impl Layer {
@@ -150,6 +154,8 @@ impl Layer {
             opacity: 1.0,
             visible: true,
             blend: BlendMode::Normal,
+            clipped: false,
+            alpha_locked: false,
         }
     }
 
@@ -218,8 +224,12 @@ impl Layer {
     pub fn merge_stroke(&mut self, stroke: &StrokeBuffer, opacity: f32) {
         let base = opacity.clamp(0.0, 1.0);
         let s = TILE_SIZE as usize;
+        let locked = self.alpha_locked;
         for (tc, st) in stroke.tiles() {
             let (ox, oy) = tc.origin();
+            if locked && !self.tiles.contains_key(tc) {
+                continue;
+            }
             let tile = self
                 .tiles
                 .entry(*tc)
@@ -235,8 +245,14 @@ impl Layer {
                     continue;
                 }
                 let k = 1.0 - sa;
-                for ch in 0..4 {
-                    let s = src.get(ch).copied().unwrap_or(0.0) * op;
+                // Alpha lock: source atop, so coverage stays as it was.
+                let da = if locked {
+                    f32::from(dst[3]) / 255.0
+                } else {
+                    1.0
+                };
+                for ch in 0..if locked { 3 } else { 4 } {
+                    let s = src.get(ch).copied().unwrap_or(0.0) * op * da;
                     if let Some(d) = dst.get_mut(ch) {
                         *d = to_u8(s + f32::from(*d) / 255.0 * k);
                     }
@@ -445,7 +461,14 @@ pub fn composite(
     for y in 0..i64::from(height) {
         for x in 0..i64::from(width) {
             let mut acc = bg;
+            // Alpha of the current clip base here; None if it is hidden.
+            let mut base: Option<f32> = None;
             for (li, layer) in layers.iter().enumerate() {
+                if !layer.clipped {
+                    base = layer
+                        .visible
+                        .then(|| f32::from(layer.pixel(x, y)[3]) / 255.0);
+                }
                 if !layer.visible {
                     continue;
                 }
@@ -456,12 +479,27 @@ pub fn composite(
                     let g = stroke.grain_factor(x as f32 + 0.5, y as f32 + 0.5);
                     let st = stroke.pixel(x, y).map(|v| v * op * g);
                     let k = 1.0 - st[3];
-                    src = [
-                        st[0] + src[0] * k,
-                        st[1] + src[1] * k,
-                        st[2] + src[2] * k,
-                        st[3] + src[3] * k,
-                    ];
+                    src = if layer.alpha_locked {
+                        [
+                            st[0] * src[3] + src[0] * k,
+                            st[1] * src[3] + src[1] * k,
+                            st[2] * src[3] + src[2] * k,
+                            src[3],
+                        ]
+                    } else {
+                        [
+                            st[0] + src[0] * k,
+                            st[1] + src[1] * k,
+                            st[2] + src[2] * k,
+                            st[3] + src[3] * k,
+                        ]
+                    };
+                }
+                if layer.clipped {
+                    let Some(m) = base else {
+                        continue;
+                    };
+                    src = src.map(|v| v * m);
                 }
                 acc = mpaint_core::blend::composite(layer.blend, acc, src, layer.opacity);
             }

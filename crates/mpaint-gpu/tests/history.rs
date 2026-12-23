@@ -402,6 +402,7 @@ fn layers_read_back_and_load_into_a_new_canvas() {
         opacity: 0.6,
         visible: true,
         blend: BlendMode::Multiply,
+        ..Default::default()
     };
     c.set_layer_props(top, props, true);
     let picture = c.read_pixels(ctx).unwrap();

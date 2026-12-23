@@ -71,6 +71,10 @@ pub struct MpLayer {
     pub blend: u32,
     pub tiles: u32,
     pub visible: bool,
+    /// A clipping mask on the layer below (API 18).
+    pub clipped: bool,
+    /// Strokes keep its see-through parts see-through (API 18).
+    pub alpha_locked: bool,
 }
 
 pub(crate) unsafe fn canvas_ref<'a>(c: *const MpCanvas) -> Option<&'a MpCanvas> {
@@ -105,7 +109,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    17
+    18
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -833,6 +837,8 @@ pub unsafe extern "C" fn mpaint_canvas_layer_at(
                 blend: l.props.blend.as_u32(),
                 tiles: l.tiles,
                 visible: l.props.visible,
+                clipped: l.props.clipped,
+                alpha_locked: l.props.alpha_locked,
             };
         }
         true
@@ -868,12 +874,45 @@ pub unsafe extern "C" fn mpaint_canvas_move_layer(canvas: *const MpCanvas, layer
     })
 }
 
-fn props(opacity: f32, visible: bool, blend: u32) -> LayerProps {
+/// New opacity, visibility and blend, keeping the layer's other settings.
+fn props(c: &MpCanvas, layer: u64, opacity: f32, visible: bool, blend: u32) -> LayerProps {
+    let current = c
+        .canvas
+        .layers()
+        .into_iter()
+        .find(|l| l.id == layer)
+        .map(|l| l.props)
+        .unwrap_or_default();
     LayerProps {
         opacity,
         visible,
         blend: BlendMode::from_u32(blend).unwrap_or_default(),
+        ..current
     }
+}
+
+/// Makes the layer a clipping mask on the layer below, and locks or
+/// unlocks its alpha. Undoable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_layer_flags(
+    canvas: *const MpCanvas,
+    layer: u64,
+    clipped: bool,
+    alpha_locked: bool,
+) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            let Some(current) = c.canvas.layers().into_iter().find(|l| l.id == layer) else {
+                return;
+            };
+            let props = LayerProps {
+                clipped,
+                alpha_locked,
+                ..current.props
+            };
+            c.canvas.set_layer_props(layer, props, true);
+        }
+    })
 }
 
 /// Sets opacity, visibility and blend mode. With `record` it is an undo
@@ -891,7 +930,7 @@ pub unsafe extern "C" fn mpaint_canvas_set_layer_props(
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas
-                .set_layer_props(layer, props(opacity, visible, blend), record);
+                .set_layer_props(layer, props(c, layer, opacity, visible, blend), record);
         }
     })
 }
@@ -907,7 +946,7 @@ pub unsafe extern "C" fn mpaint_canvas_record_layer_props(
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas
-                .record_layer_props(layer, props(opacity, visible, blend));
+                .record_layer_props(layer, props(c, layer, opacity, visible, blend));
         }
     })
 }
@@ -1076,7 +1115,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 56] = [
+    let list: [*const c_void; 57] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1110,6 +1149,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_move_layer as *const c_void,
         mpaint_canvas_set_layer_props as *const c_void,
         mpaint_canvas_record_layer_props as *const c_void,
+        mpaint_canvas_set_layer_flags as *const c_void,
         mpaint_canvas_open as *const c_void,
         mpaint_canvas_save as *const c_void,
         mpaint_canvas_size as *const c_void,
@@ -1202,6 +1242,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 56);
+        assert_eq!(mpaint_symbols(), 57);
     }
 }

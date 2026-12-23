@@ -41,6 +41,8 @@ typedef struct MpLayer {
   uint32_t blend; /* blend mode number, 0 = normal */
   uint32_t tiles;
   bool visible;
+  bool clipped;      /* clipping mask on the layer below (API 18) */
+  bool alpha_locked; /* strokes keep see-through parts see-through (API 18) */
 } MpLayer;
 
 /* Floats per sample: x, y, pressure, tilt_x, tilt_y, time_ms, kind
@@ -96,6 +98,8 @@ void mpaint_canvas_set_layer_props(const MpCanvas *canvas, uint64_t layer, float
                                    bool record);
 void mpaint_canvas_record_layer_props(const MpCanvas *canvas, uint64_t layer, float opacity, bool visible,
                                       uint32_t blend);
+/* Clipping mask and alpha lock; keeps the other settings. Undoable (API 18). */
+void mpaint_canvas_set_layer_flags(const MpCanvas *canvas, uint64_t layer, bool clipped, bool alpha_locked);
 /* Layer names are UTF-8. layer_name returns the full length in bytes. */
 size_t mpaint_canvas_layer_name(const MpCanvas *canvas, uint64_t layer, char *buf, size_t len);
 void mpaint_canvas_set_layer_name(const MpCanvas *canvas, uint64_t layer, const char *name, size_t len);

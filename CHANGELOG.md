@@ -109,3 +109,16 @@ API; every change is listed here.
   `spacing`.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.
+- Clipping masks and alpha lock: `LayerProps::clipped` shows a layer only
+  through the paint of the nearest unclipped layer below (hidden with it),
+  and `LayerProps::alpha_locked` makes strokes and fills change only paint
+  that is already there (erasing still erases; smudge ignores the lock). The
+  GPU compositor reads the clip base's tile alongside the layer, and an
+  alpha-locked stroke merges with a source-atop blend; both match the CPU
+  reference. Saved in `.mpaint`, OpenRaster (`mpaint:clipped`,
+  `mpaint:alpha-locked`) and Photoshop (clipping byte and the transparency
+  protected flag); flattened images and PNG/JPEG export honour clipping. C API
+  version 18 adds `mpaint_canvas_set_layer_flags` and two fields to
+  `MpLayer`; opacity and blend changes keep the flags. Flutter adds
+  `MPaintLayer.clipped`, `alphaLocked` and `setLayerFlags`. A live stroke on
+  the base layer reveals clipped paint once it is finished, not while drawn.

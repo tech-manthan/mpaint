@@ -78,6 +78,12 @@ pub struct LayerProps {
     pub opacity: f32,
     pub visible: bool,
     pub blend: BlendMode,
+    /// Shown only where the nearest unclipped layer below has paint (a
+    /// clipping mask); hidden when that layer is.
+    pub clipped: bool,
+    /// Strokes only change paint that is already there; see-through parts
+    /// stay see-through. Erasing still erases.
+    pub alpha_locked: bool,
 }
 
 impl Default for LayerProps {
@@ -86,6 +92,8 @@ impl Default for LayerProps {
             opacity: 1.0,
             visible: true,
             blend: BlendMode::Normal,
+            clipped: false,
+            alpha_locked: false,
         }
     }
 }
@@ -1069,7 +1077,21 @@ impl GpuCanvas {
         let mut jobs: Vec<(Slot, Slot, u32)> = Vec::new();
         let mut touched = Vec::new();
         let mut before_tiles: Vec<(TileCoord, Option<Slot>)> = Vec::new();
+        let locked = self
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .is_some_and(|l| l.props.alpha_locked);
         for (tc, src) in &stroke {
+            // An alpha-locked layer has nothing to paint where it is empty.
+            if locked
+                && !self
+                    .layers
+                    .iter()
+                    .any(|l| l.id == layer_id && l.tiles.contains_key(tc))
+            {
+                continue;
+            }
             let before = self.snapshot_tile(device, &mut enc, layer_id, *tc);
             before_tiles.push((*tc, before));
             let Some(layer) = self.layers.iter_mut().find(|l| l.id == layer_id) else {
@@ -1152,7 +1174,11 @@ impl GpuCanvas {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipelines.merge);
+            pass.set_pipeline(if locked {
+                &self.pipelines.merge_atop
+            } else {
+                &self.pipelines.merge
+            });
             pass.set_bind_group(0, &*bg, &[*offset]);
             pass.draw(0..3, 0..1);
         }
@@ -1663,11 +1689,32 @@ impl GpuCanvas {
         dirty.sort();
         let mut jobs = Vec::new();
         for tc in dirty {
+            // Each layer's clip base: the nearest unclipped layer at or
+            // below it, if that is shown. Clipped layers show only through
+            // its paint in this tile.
+            let mut base: Option<Option<Slot>> = None;
+            let bases: Vec<Option<Option<Slot>>> = self
+                .layers
+                .iter()
+                .map(|l| {
+                    if !l.props.clipped {
+                        base = l.props.visible.then(|| l.tiles.get(&tc).copied());
+                    }
+                    base
+                })
+                .collect();
             let passes: Vec<LayerPass> = self
                 .layers
                 .iter()
-                .filter(|l| l.props.visible && l.props.opacity > 0.0)
-                .filter_map(|l| {
+                .zip(bases)
+                .filter(|(l, _)| l.props.visible && l.props.opacity > 0.0)
+                .filter_map(|(l, base)| {
+                    let clip = if l.props.clipped {
+                        // Hidden base, or no base paint here: nothing shows.
+                        Some(base.flatten()?)
+                    } else {
+                        None
+                    };
                     let layer = l.tiles.get(&tc).copied();
                     let stroke = if self.stroke_layer == Some(l.id) {
                         self.stroke
@@ -1695,6 +1742,8 @@ impl GpuCanvas {
                             opacity: l.props.opacity,
                             transformed,
                             lifted,
+                            clip,
+                            alpha_locked: l.props.alpha_locked,
                         },
                     )
                 })
@@ -2481,6 +2530,15 @@ impl GpuCanvas {
                 )
             })
             .collect();
+        // An alpha-locked layer is filled only where it has paint.
+        let locked = self.layer(layer).is_some_and(|l| l.props.alpha_locked);
+        let existing: Vec<(TileCoord, Option<Slot>)> = existing
+            .into_iter()
+            .filter(|(_, s)| !locked || s.is_some())
+            .collect();
+        if existing.is_empty() {
+            return Ok(false);
+        }
         let present: Vec<Slot> = existing.iter().filter_map(|(_, s)| *s).collect();
         let mut current = self.read_slots(ctx, &present)?.into_iter();
         let fill = color.sanitized().premultiplied();
@@ -2506,6 +2564,17 @@ impl GpuCanvas {
                     let a = f32::from(amount) / 255.0;
                     let i = (row * ts + col) * 4;
                     if let Some(p) = data.get_mut(i..i + 4) {
+                        if locked {
+                            // Source atop: colour changes, coverage stays.
+                            let da = f32::from(p.get(3).copied().unwrap_or(0)) / 255.0;
+                            let k = 1.0 - fill[3] * a;
+                            for (c, v) in p.iter_mut().take(3).enumerate() {
+                                let src = fill.get(c).copied().unwrap_or(0.0) * a * da;
+                                *v = ((src + f32::from(*v) / 255.0 * k).clamp(0.0, 1.0) * 255.0)
+                                    .round() as u8;
+                            }
+                            continue;
+                        }
                         let k = 1.0 - fill[3] * a;
                         for (c, v) in p.iter_mut().enumerate() {
                             let src = fill.get(c).copied().unwrap_or(0.0) * a;

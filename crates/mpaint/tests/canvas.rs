@@ -246,6 +246,7 @@ fn painted_canvas(engine: &Engine) -> mpaint::Canvas {
             opacity: 0.7,
             visible: true,
             blend: mpaint::BlendMode::Multiply,
+            ..Default::default()
         },
         false,
     );
@@ -397,6 +398,7 @@ fn eyedropper_picks_what_is_shown() {
             opacity: 0.5,
             visible: true,
             blend: mpaint::BlendMode::Normal,
+            ..Default::default()
         },
         false,
     );

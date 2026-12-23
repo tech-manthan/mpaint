@@ -32,6 +32,11 @@ pub struct LayerData {
     pub opacity: f32,
     pub visible: bool,
     pub blend: BlendMode,
+    /// A clipping mask: shown only where the nearest unclipped layer below
+    /// has paint.
+    pub clipped: bool,
+    /// Strokes keep see-through parts see-through.
+    pub alpha_locked: bool,
     pub tiles: BTreeMap<TileCoord, Vec<u8>>,
 }
 
@@ -42,6 +47,8 @@ impl LayerData {
             opacity: 1.0,
             visible: true,
             blend: BlendMode::Normal,
+            clipped: false,
+            alpha_locked: false,
             tiles: BTreeMap::new(),
         }
     }

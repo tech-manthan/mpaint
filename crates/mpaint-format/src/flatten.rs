@@ -5,6 +5,7 @@ use std::io::Cursor;
 use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
 use mpaint_core::{TILE_SIZE, TileCoord, blend};
 
+use crate::document::LayerData;
 use crate::{Document, FormatError};
 
 fn to_u8(v: f32) -> u8 {
@@ -32,16 +33,37 @@ pub fn flatten(doc: &Document, transparent: bool) -> Vec<u8> {
         for tx in 0..gw {
             let tc = TileCoord::new(tx as i32, ty as i32);
             acc.fill(bg);
-            for layer in doc.layers.iter().filter(|l| l.visible && l.opacity > 0.0) {
+            // The layer clipped layers are clipped to, if it is shown.
+            let mut base: Option<&LayerData> = None;
+            for layer in &doc.layers {
+                if !layer.clipped {
+                    base = layer.visible.then_some(layer);
+                }
+                if !layer.visible || layer.opacity <= 0.0 {
+                    continue;
+                }
                 // A layer with no tile here changes nothing.
                 let Some(tile) = layer.tiles.get(&tc) else {
                     continue;
                 };
-                for (a, px) in acc.iter_mut().zip(tile.as_chunks::<4>().0) {
+                // A clipping mask shows only where its base has paint.
+                let mask = if layer.clipped {
+                    match base.map(|b| b.tiles.get(&tc)) {
+                        Some(Some(t)) => Some(t),
+                        _ => continue,
+                    }
+                } else {
+                    None
+                };
+                for (i, (a, px)) in acc.iter_mut().zip(tile.as_chunks::<4>().0).enumerate() {
                     if px[3] == 0 {
                         continue;
                     }
-                    let src = px.map(|v| f32::from(v) / 255.0);
+                    let mut src = px.map(|v| f32::from(v) / 255.0);
+                    if let Some(m) = mask {
+                        let k = f32::from(m.get(i * 4 + 3).copied().unwrap_or(0)) / 255.0;
+                        src = src.map(|v| v * k);
+                    }
                     *a = blend::composite(layer.blend, *a, src, layer.opacity);
                 }
             }

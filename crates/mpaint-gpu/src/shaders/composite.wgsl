@@ -16,6 +16,8 @@ struct CompositeUniform {
     // tx, ty, 1 when the layer is transformed, 1 when the transformed part
     // is a lifted selection shown over what is left of the layer
     xf_t: vec4<f32>,
+    // clip base array index (-1 none), 1 if clipped, 1 if alpha locked
+    clip: vec4<i32>,
 };
 
 @group(0) @binding(0) var below_tex: texture_2d<f32>;
@@ -49,6 +51,8 @@ fn transformed_texel(canvas: vec2<f32>) -> vec4<f32> {
     return source_bilinear(src);
 }
 @group(1) @binding(0) var layer_tiles: texture_2d_array<f32>;
+// The clip base layer's page, for a clipping mask.
+@group(1) @binding(1) var clip_tiles: texture_2d_array<f32>;
 @group(2) @binding(0) var stroke_tiles: texture_2d_array<f32>;
 @group(3) @binding(0) var<uniform> u: CompositeUniform;
 
@@ -182,6 +186,12 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let g = textureLoad(grain_tex, ((gi % 256) + 256) % 256, 0).r;
     let grain = 1.0 - u.f.z * (1.0 - g);
     let stroke_texel = textureLoad(stroke_tiles, p, max(u.idx.y, 0), 0) * (u.f.y * grain);
-    src = select(src, stroke_texel + src * (1.0 - stroke_texel.a), u.idx.y >= 0);
+    // Alpha lock: the stroke paints only where the layer has paint.
+    let over = stroke_texel + src * (1.0 - stroke_texel.a);
+    let atop = vec4<f32>(stroke_texel.rgb * src.a + src.rgb * (1.0 - stroke_texel.a), src.a);
+    src = select(src, select(over, atop, u.clip.z == 1), u.idx.y >= 0);
+    // Clipping mask: shown only through the base layer's paint.
+    let base = textureLoad(clip_tiles, p, max(u.clip.x, 0), 0).a;
+    src = select(src, src * base, u.clip.y == 1);
     return composite(u.idx.z, below, src, u.f.x);
 }

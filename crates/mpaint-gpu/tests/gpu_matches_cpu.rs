@@ -348,6 +348,7 @@ fn every_blend_mode_matches_cpu() {
                 opacity: 0.8,
                 visible: true,
                 blend: mode,
+                ..Default::default()
             },
             false,
         );
@@ -434,4 +435,131 @@ fn grain_breaks_up_charcoal() {
     let (rough, smooth) = (spread(0.9), spread(0.0));
     assert!(rough > 20.0, "grain spread {rough}");
     assert!(smooth < 2.0, "plain spread {smooth}");
+}
+
+fn dabs_along(y: f32, color: [f32; 4], radius: f32) -> Vec<mpaint_core::Dab> {
+    (0..40)
+        .map(|i| mpaint_core::Dab {
+            x: 30.0 + i as f32 * 12.0,
+            y,
+            radius,
+            hardness: 0.8,
+            color,
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
+        })
+        .collect()
+}
+
+#[test]
+fn clipping_mask_and_alpha_lock_match_cpu() {
+    use mpaint_gpu::LayerProps;
+    let Some(ctx) = context() else { return };
+    let (w, h) = (560, 300);
+    let bg = Color::WHITE;
+    // Base: a red band. Clipped: a wide blue band across it, which may
+    // show only on the red. Locked: the base layer recoloured green by a
+    // stroke that also goes past its paint.
+    let red = dabs_along(150.0, [0.9, 0.1, 0.1, 1.0], 30.0);
+    let blue = dabs_along(130.0, [0.0, 0.0, 0.8, 0.8], 60.0);
+    let green = dabs_along(170.0, [0.0, 0.7, 0.0, 0.7], 50.0);
+
+    let mut gpu = GpuCanvas::new(ctx, w, h, bg).unwrap();
+    let base = gpu.layers()[0].id;
+    assert!(gpu.insert_layer(9, 1));
+    gpu.set_layer_props(
+        9,
+        LayerProps {
+            clipped: true,
+            ..Default::default()
+        },
+        false,
+    );
+    gpu.begin_stroke(base, 1.0);
+    gpu.stamp(ctx, &red);
+    gpu.end_stroke(ctx);
+    gpu.begin_stroke(9, 1.0);
+    gpu.stamp(ctx, &blue);
+    gpu.end_stroke(ctx);
+    gpu.set_layer_props(
+        base,
+        LayerProps {
+            alpha_locked: true,
+            ..Default::default()
+        },
+        false,
+    );
+    // Live (not yet merged) then merged.
+    gpu.begin_stroke(base, 1.0);
+    gpu.stamp(ctx, &green);
+
+    let mut lo = Layer::new();
+    let mut hi = Layer::new();
+    hi.clipped = true;
+    for (l, d) in [(&mut lo, &red), (&mut hi, &blue)] {
+        let mut s = StrokeBuffer::new();
+        s.stamp(d);
+        l.merge_stroke(&s, 1.0);
+    }
+    lo.alpha_locked = true;
+    let mut gs = StrokeBuffer::new();
+    gs.stamp(&green);
+
+    let g = gpu.read_pixels(ctx).unwrap();
+    let c = composite(w, h, bg, &[&lo, &hi], Some((0, &gs, 1.0)));
+    save("clip_live_gpu.png", w, h, &g);
+    save("clip_live_cpu.png", w, h, &c);
+    let d = diff(&g, &c);
+    assert!(
+        d.max <= 3 && d.mean < 0.2,
+        "live: max {} mean {:.3}",
+        d.max,
+        d.mean
+    );
+
+    gpu.end_stroke(ctx);
+    lo.merge_stroke(&gs, 1.0);
+    let g = gpu.read_pixels(ctx).unwrap();
+    let c = composite(w, h, bg, &[&lo, &hi], None);
+    let d = diff(&g, &c);
+    assert!(
+        d.max <= 3 && d.mean < 0.2,
+        "merged: max {} mean {:.3}",
+        d.max,
+        d.mean
+    );
+
+    // Blue shows only on the red band: far above it the paper is white.
+    let px = |img: &[u8], x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    assert_eq!(
+        px(&g, 200, 85),
+        [255, 255, 255],
+        "clipped paint outside its base"
+    );
+    // The green stroke kept to the red band's coverage too.
+    assert_eq!(
+        px(&g, 200, 215),
+        [255, 255, 255],
+        "locked stroke painted past the paint"
+    );
+    // Inside the band, the base is recoloured and the blue sits on it.
+    let mid = px(&g, 200, 150);
+    assert!(mid[0] < 120, "band still red: {mid:?}");
+
+    // Hiding the base hides the clipped layer with it.
+    gpu.set_layer_props(
+        base,
+        LayerProps {
+            visible: false,
+            alpha_locked: true,
+            ..Default::default()
+        },
+        false,
+    );
+    let g = gpu.read_pixels(ctx).unwrap();
+    assert!(g.as_chunks::<4>().0.iter().all(|p| *p == [255, 255, 255, 255]));
 }

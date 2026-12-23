@@ -5,6 +5,8 @@
 //! other, and the last pass writes the composite tile that the display pass
 //! shows. Scratch textures are half-float so many layers don't band.
 
+use std::collections::HashMap;
+
 use mpaint_core::TILE_SIZE;
 
 use crate::context::GpuContext;
@@ -23,6 +25,9 @@ struct CompositeUniform {
     /// tx, ty, 1 if the layer is shown transformed, 1 if that is a lifted
     /// selection over the rest of the layer.
     xf_t: [f32; 4],
+    /// Clip base array index (-1: no base paint here), 1 if clipped, 1 if
+    /// alpha locked, unused.
+    clip: [i32; 4],
 }
 
 /// One layer's part in a tile.
@@ -40,6 +45,11 @@ pub(crate) struct LayerPass {
     /// The transformed part is a lifted selection, drawn over the layer's
     /// own tiles (what was left behind).
     pub lifted: bool,
+    /// A clipping mask: shown only through the alpha of this tile of its
+    /// base layer.
+    pub clip: Option<Slot>,
+    /// The live stroke keeps the layer's alpha.
+    pub alpha_locked: bool,
 }
 
 /// Rebuild one composite tile from its layers.
@@ -59,10 +69,12 @@ pub(crate) struct Compositor {
     dummy_source: wgpu::TextureView,
     scratch_views: [wgpu::TextureView; 2],
     array_bgl: wgpu::BindGroupLayout,
+    /// A layer page and the page of its clip base.
+    pair_bgl: wgpu::BindGroupLayout,
     uniform_bgl: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
-    layer_groups: Vec<wgpu::BindGroup>,
+    layer_groups: HashMap<(u32, u32), wgpu::BindGroup>,
     stroke_groups: Vec<wgpu::BindGroup>,
     dummy_stroke_group: wgpu::BindGroup,
     align: u64,
@@ -99,6 +111,13 @@ impl Compositor {
             label: Some("mpaint composite tiles"),
             entries: &[texture_entry(0, wgpu::TextureViewDimension::D2Array)],
         });
+        let pair_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mpaint composite layer tiles"),
+            entries: &[
+                texture_entry(0, wgpu::TextureViewDimension::D2Array),
+                texture_entry(1, wgpu::TextureViewDimension::D2Array),
+            ],
+        });
         let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint composite uniform"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -116,7 +135,7 @@ impl Compositor {
             label: Some("mpaint composite"),
             bind_group_layouts: &[
                 Some(&below_bgl),
-                Some(&array_bgl),
+                Some(&pair_bgl),
                 Some(&array_bgl),
                 Some(&uniform_bgl),
             ],
@@ -230,10 +249,11 @@ impl Compositor {
             dummy_source,
             scratch_views: [s0, s1],
             array_bgl,
+            pair_bgl,
             uniform_bgl,
             uniforms,
             uniform_group,
-            layer_groups: Vec::new(),
+            layer_groups: HashMap::new(),
             stroke_groups: Vec::new(),
             dummy_stroke_group,
             align,
@@ -305,25 +325,52 @@ impl Compositor {
         })
     }
 
-    fn refresh_groups(&mut self, device: &wgpu::Device, layers: &TilePool, strokes: &TilePool) {
-        for (pool, groups) in [
-            (layers, &mut self.layer_groups),
-            (strokes, &mut self.stroke_groups),
-        ] {
-            while groups.len() < pool.pages().len() {
-                let Some(page) = pool.page(groups.len() as u32) else {
-                    break;
-                };
-                groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("mpaint composite page"),
-                    layout: &self.array_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&page.array_view),
-                    }],
-                }));
-            }
+    fn refresh_stroke_groups(&mut self, device: &wgpu::Device, strokes: &TilePool) {
+        let groups = &mut self.stroke_groups;
+        while groups.len() < strokes.pages().len() {
+            let Some(page) = strokes.page(groups.len() as u32) else {
+                break;
+            };
+            groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mpaint composite page"),
+                layout: &self.array_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&page.array_view),
+                }],
+            }));
         }
+    }
+
+    /// The bind group for a layer page and the page of its clip base (the
+    /// same page when there is none), made when first needed.
+    fn layer_group(
+        &mut self,
+        device: &wgpu::Device,
+        layers: &TilePool,
+        page: u32,
+        clip_page: u32,
+    ) -> Option<&wgpu::BindGroup> {
+        if !self.layer_groups.contains_key(&(page, clip_page)) {
+            let a = layers.page(page)?;
+            let b = layers.page(clip_page)?;
+            let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mpaint composite layer page"),
+                layout: &self.pair_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&a.array_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&b.array_view),
+                    },
+                ],
+            });
+            self.layer_groups.insert((page, clip_page), g);
+        }
+        self.layer_groups.get(&(page, clip_page))
     }
 
     /// Records every job into `enc`. `background` is premultiplied.
@@ -339,7 +386,7 @@ impl Compositor {
         background: [f32; 4],
     ) {
         let device = &ctx.device;
-        self.refresh_groups(device, layers, strokes);
+        self.refresh_stroke_groups(device, strokes);
         // One uniform per pass.
         let mut bytes: Vec<u8> = Vec::new();
         for job in jobs {
@@ -365,6 +412,12 @@ impl Compositor {
                     xf_t: p.transformed.map_or([0.0; 4], |m| {
                         [m[4], m[5], 1.0, if p.lifted { 1.0 } else { 0.0 }]
                     }),
+                    clip: [
+                        p.clip.map_or(-1, |s| s.layer as i32),
+                        i32::from(p.clip.is_some()),
+                        i32::from(p.alpha_locked),
+                        0,
+                    ],
                 };
                 bytes.extend_from_slice(bytemuck::bytes_of(&u));
                 bytes.resize(bytes.len().next_multiple_of(self.align as usize), 0);
@@ -421,8 +474,9 @@ impl Compositor {
                 });
                 let [b0, b1] = &self.below_groups;
                 pass.set_bind_group(0, if read == 0 { b0 } else { b1 }, &[]);
-                let layer_group = p.layer.and_then(|s| self.layer_groups.get(s.page as usize));
-                let Some(layer_group) = layer_group.or_else(|| self.layer_groups.first()) else {
+                let page = p.layer.map_or(0, |s| s.page);
+                let clip_page = p.clip.map_or(page, |s| s.page);
+                let Some(layer_group) = self.layer_group(device, layers, page, clip_page) else {
                     continue;
                 };
                 pass.set_bind_group(1, layer_group, &[]);

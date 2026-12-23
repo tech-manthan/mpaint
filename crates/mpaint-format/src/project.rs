@@ -50,6 +50,11 @@ struct ManifestLayer {
     visible: bool,
     /// A [`BlendMode::key`]. Unknown names read as normal.
     blend: String,
+    /// Added in MPaint 0.1; older files read as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clipped: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    alpha_locked: bool,
 }
 
 fn stored() -> SimpleFileOptions {
@@ -88,6 +93,8 @@ pub fn save_project<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Forma
                 opacity: l.opacity,
                 visible: l.visible,
                 blend: l.blend.key().into(),
+                clipped: l.clipped,
+                alpha_locked: l.alpha_locked,
             })
             .collect(),
     };
@@ -173,6 +180,8 @@ pub fn load_project<R: Read + Seek>(input: R) -> Result<Document, FormatError> {
                 opacity: l.opacity,
                 visible: l.visible,
                 blend: BlendMode::from_key(&l.blend).unwrap_or_default(),
+                clipped: l.clipped,
+                alpha_locked: l.alpha_locked,
                 tiles: Default::default(),
             })
             .collect(),

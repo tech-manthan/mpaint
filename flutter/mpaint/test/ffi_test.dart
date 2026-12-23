@@ -137,6 +137,21 @@ void main() {
     expect(canvas.layers.map((l) => l.id), [base, top]);
     expect(canvas.layers.last.blend, MPaintBlendMode.multiply);
     expect(canvas.layers.last.opacity, 0.5);
+    // Clipping and alpha lock keep the other settings, and opacity
+    // changes keep them.
+    canvas.setLayerFlags(top, clipped: true, alphaLocked: true);
+    canvas.snapshot();
+    expect(canvas.layers.last.clipped, isTrue);
+    expect(canvas.layers.last.alphaLocked, isTrue);
+    expect(canvas.layers.last.blend, MPaintBlendMode.multiply);
+    canvas.setLayerProps(top, opacity: 0.4, visible: true, blend: MPaintBlendMode.multiply);
+    canvas.snapshot();
+    expect(canvas.layers.last.clipped, isTrue);
+    canvas.undo();
+    canvas.undo();
+    canvas.snapshot();
+    expect(canvas.layers.last.clipped, isFalse);
+    expect(canvas.layers.last.opacity, 0.5);
     canvas.moveLayer(top, 0);
     canvas.snapshot();
     expect(canvas.layers.map((l) => l.id), [top, base]);

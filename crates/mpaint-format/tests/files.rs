@@ -42,6 +42,8 @@ fn sample() -> Document {
     let mut ink = LayerData::new("Ink <&> \"quotes\"");
     ink.opacity = 0.5;
     ink.blend = BlendMode::Multiply;
+    ink.clipped = true;
+    ink.alpha_locked = true;
     ink.tiles
         .insert(TileCoord::new(1, 0), ramp_tile([20, 200, 20], 3));
     doc.layers.push(ink);
@@ -98,6 +100,7 @@ fn openraster_round_trips_within_rounding() {
         assert_eq!(a.name, b.name);
         assert_eq!(a.visible, b.visible);
         assert_eq!(a.blend, b.blend);
+        assert_eq!((a.clipped, a.alpha_locked), (b.clipped, b.alpha_locked));
         assert!((a.opacity - b.opacity).abs() < 1e-3);
         // Premultiplied to straight and back loses a little at low alpha.
         for y in (0..doc.height).step_by(7) {
@@ -332,4 +335,37 @@ fn damaged_openraster_fails_cleanly() {
             d
         })
     }));
+}
+
+#[test]
+fn clipped_layers_show_only_on_their_base() {
+    let mut doc = Document::new(256, 256, Color::WHITE);
+    // Base: the left half painted.
+    let mut half = vec![0u8; TILE_BYTES];
+    for y in 0..TILE_SIZE {
+        for x in 0..TILE_SIZE / 2 {
+            let i = ((y * TILE_SIZE + x) * 4) as usize;
+            half[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    doc.layers[0].tiles.insert(TileCoord::new(0, 0), half);
+    let mut top = LayerData::new("Clip");
+    top.clipped = true;
+    let mut blue = vec![0u8; TILE_BYTES];
+    for p in blue.as_chunks_mut::<4>().0 {
+        p.copy_from_slice(&[0, 0, 255, 255]);
+    }
+    top.tiles.insert(TileCoord::new(0, 0), blue);
+    doc.layers.push(top);
+    let px = |img: &[u8], x: u32| {
+        let i = ((10 * 256 + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let img = flatten(&doc, false);
+    assert_eq!(px(&img, 20), [0, 0, 255, 255]);
+    assert_eq!(px(&img, 200), [255, 255, 255, 255]);
+    // Hidden base: nothing of the clipped layer shows.
+    doc.layers[0].visible = false;
+    let img = flatten(&doc, false);
+    assert_eq!(px(&img, 20), [255, 255, 255, 255]);
 }

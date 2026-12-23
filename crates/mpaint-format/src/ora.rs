@@ -162,11 +162,17 @@ pub fn save_openraster<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Fo
         zip.start_file(&src, stored())?;
         zip.write_all(&png)?;
         entries.push(format!(
-            r#"    <layer name="{}" src="{src}" x="{x0}" y="{y0}" opacity="{:.4}" visibility="{}" composite-op="{}"/>"#,
+            r#"    <layer name="{}" src="{src}" x="{x0}" y="{y0}" opacity="{:.4}" visibility="{}" composite-op="{}"{}/>"#,
             esc(&layer.name),
             layer.opacity,
             if layer.visible { "visible" } else { "hidden" },
             ora_op(layer.blend),
+            match (layer.clipped, layer.alpha_locked) {
+                (false, false) => "",
+                (true, false) => r#" mpaint:clipped="true""#,
+                (false, true) => r#" mpaint:alpha-locked="true""#,
+                (true, true) => r#" mpaint:clipped="true" mpaint:alpha-locked="true""#,
+            },
         ));
     }
 
@@ -217,6 +223,8 @@ struct OraLayer {
     visible: bool,
     op: String,
     background: bool,
+    clipped: bool,
+    alpha_locked: bool,
 }
 
 fn attr(e: &BytesStart, key: &str) -> Option<String> {
@@ -287,6 +295,8 @@ fn parse_stack(xml: &[u8]) -> Result<(u32, u32, Vec<OraLayer>), FormatError> {
                             visible: gv && visible,
                             op: attr(e, "composite-op").unwrap_or_default(),
                             background: attr(e, "mpaint:background").as_deref() == Some("true"),
+                            clipped: attr(e, "mpaint:clipped").as_deref() == Some("true"),
+                            alpha_locked: attr(e, "mpaint:alpha-locked").as_deref() == Some("true"),
                         });
                     }
                     _ => {}
@@ -362,6 +372,8 @@ pub fn load_openraster<R: Read + Seek>(input: R) -> Result<Document, FormatError
             opacity: ol.opacity,
             visible: ol.visible,
             blend: mode_from_op(&ol.op),
+            clipped: ol.clipped,
+            alpha_locked: ol.alpha_locked,
             tiles: Default::default(),
         };
         put_image(&mut layer, w, h, &rgba, iw, ih, ol.x, ol.y)?;

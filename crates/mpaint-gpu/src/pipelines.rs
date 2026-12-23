@@ -20,6 +20,20 @@ const ERASE: wgpu::BlendState = wgpu::BlendState {
 };
 
 /// Premultiplied "over".
+/// Source atop: paint only where the destination has alpha, keeping it.
+const ATOP: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::DstAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 const OVER: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
@@ -95,6 +109,8 @@ pub(crate) struct Pipelines {
     pub resample_bgl: wgpu::BindGroupLayout,
     pub stamp_bgl: wgpu::BindGroupLayout,
     pub merge: wgpu::RenderPipeline,
+    /// Merges a stroke into an alpha-locked layer.
+    pub merge_atop: wgpu::RenderPipeline,
     pub merge_bgl: wgpu::BindGroupLayout,
     pub view_bgl: wgpu::BindGroupLayout,
     pub page_bgl: wgpu::BindGroupLayout,
@@ -304,31 +320,35 @@ impl Pipelines {
             bind_group_layouts: &[Some(&merge_bgl)],
             immediate_size: 0,
         });
-        let merge = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mpaint merge"),
-            layout: Some(&merge_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_merge"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: LAYER_FORMAT,
-                    blend: Some(OVER),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let merge_with = |blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mpaint merge"),
+                layout: Some(&merge_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_merge"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: LAYER_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let merge = merge_with(OVER);
+        let merge_atop = merge_with(ATOP);
 
         let view_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint view"),
@@ -371,6 +391,7 @@ impl Pipelines {
             resample_bgl,
             stamp_bgl,
             merge,
+            merge_atop,
             merge_bgl,
             view_bgl,
             page_bgl,

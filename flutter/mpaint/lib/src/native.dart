@@ -44,6 +44,10 @@ final class MpLayer extends Struct {
   external int tiles;
   @Bool()
   external bool visible;
+  @Bool()
+  external bool clipped;
+  @Bool()
+  external bool alphaLocked;
 }
 
 DynamicLibrary _open() {
@@ -175,6 +179,11 @@ class Native {
       setBackground = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_background',
       ),
+      setLayerFlags = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Bool, Bool),
+            void Function(Pointer<Void>, int, bool, bool)
+          >('mpaint_canvas_set_layer_flags'),
       setSymmetry = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint32, Uint32, Float, Float),
@@ -343,6 +352,7 @@ class Native {
   final void Function(Pointer<Void>, int) setMemoryBudget;
   final int Function(Pointer<Void>) snapShape;
   final void Function(Pointer<Void>, int, int, double, double) setSymmetry;
+  final void Function(Pointer<Void>, int, bool, bool) setLayerFlags;
   final bool Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>) memory;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;

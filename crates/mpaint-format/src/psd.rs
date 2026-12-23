@@ -124,6 +124,8 @@ struct PsdLayer {
     opacity: u8,
     visible: bool,
     blend: &'static [u8; 4],
+    clipped: bool,
+    alpha_locked: bool,
     /// Alpha, red, green, blue, each packed.
     channels: Vec<(i16, Vec<u16>, Vec<u8>)>,
 }
@@ -173,6 +175,8 @@ fn build_layer(
         opacity: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
         visible,
         blend: blend_key(blend),
+        clipped: false,
+        alpha_locked: false,
         channels,
     }
 }
@@ -238,14 +242,17 @@ pub fn save_psd<W: Write>(doc: &Document, mut out: W) -> Result<(), FormatError>
         |_, _| paper,
     )];
     for l in &doc.layers {
-        layers.push(build_layer(
+        let mut p = build_layer(
             &l.name,
             layer_rect(l, &doc),
             l.opacity,
             l.visible,
             l.blend,
             |x, y| unpremultiply(l.pixel(x, y)),
-        ));
+        );
+        p.clipped = l.clipped;
+        p.alpha_locked = l.alpha_locked;
+        layers.push(p);
     }
 
     // Layer records and their channel data.
@@ -269,9 +276,10 @@ pub fn save_psd<W: Write>(doc: &Document, mut out: W) -> Result<(), FormatError>
         info.extend_from_slice(b"8BIM");
         info.extend_from_slice(l.blend);
         info.push(l.opacity);
-        info.push(0); // clipping: base
-        // Bit 1 hides the layer; bit 3 says bit 4 is meaningful.
-        info.push(if l.visible { 0x08 } else { 0x0A });
+        info.push(u8::from(l.clipped)); // 0: base, 1: clipped to the layer below
+        // Bit 0 protects transparency, bit 1 hides the layer, bit 3 says
+        // bit 4 is meaningful.
+        info.push(0x08 | u8::from(l.alpha_locked) | if l.visible { 0 } else { 0x02 });
         info.push(0);
         let mut extra = Vec::new();
         extra.extend_from_slice(&0u32.to_be_bytes()); // no layer mask
@@ -410,6 +418,8 @@ mod tests {
         l.tiles.insert(TileCoord::new(1, 0), tile);
         let mut hidden = LayerData::new("Empty");
         hidden.visible = false;
+        hidden.clipped = true;
+        hidden.alpha_locked = true;
         doc.layers = vec![l, hidden];
         let mut out = Vec::new();
         save_psd(&doc, &mut out).unwrap();
@@ -444,7 +454,7 @@ mod tests {
             assert_eq!(info.take(4), b"8BIM");
             let key = info.take(4).to_vec();
             let opacity = info.take(1)[0];
-            info.take(1);
+            let clipping = info.take(1)[0];
             let flags = info.take(1)[0];
             info.take(1);
             let extra = info.u32() as usize;
@@ -453,13 +463,16 @@ mod tests {
             e.u32();
             let n = e.take(1)[0] as usize;
             let short = String::from_utf8(e.take(n).to_vec()).unwrap();
-            names.push((short, key, opacity, flags));
+            names.push((short, key, opacity, flags, clipping));
         }
         assert_eq!(names[0].0, "Paper");
         assert_eq!(names[1].0, "Inks ??", "non-ASCII is in the Unicode block");
         assert_eq!(&names[1].1, b"mul ");
         assert_eq!(names[1].2, 128);
         assert_eq!(names[2].3 & 0x02, 0x02, "hidden");
+        assert_eq!(names[2].3 & 0x01, 0x01, "transparency protected");
+        assert_eq!(names[2].4, 1, "clipped");
+        assert_eq!((names[1].3 & 0x01, names[1].4), (0, 0));
         // The inks layer covers just its painted tile, cut to the canvas.
         assert_eq!(rects[1], vec![0, 256, 200, 300]);
         assert_eq!(rects[2], vec![0, 0, 0, 0]);

@@ -257,6 +257,8 @@ class MPaintCanvas {
               blend: MPaintBlendMode.fromId(out.ref.blend),
               tiles: out.ref.tiles,
               name: _layerName(out.ref.id),
+              clipped: out.ref.clipped,
+              alphaLocked: out.ref.alphaLocked,
             ),
       ];
     } finally {
@@ -334,6 +336,13 @@ class MPaintCanvas {
   }) {
     _check();
     _n.setLayerProps(handle, id, opacity, visible, blend.index, record);
+  }
+
+  /// Makes layer [id] a clipping mask on the layer below it, and locks or
+  /// unlocks its alpha. Keeps opacity, visibility and blend. Undoable.
+  void setLayerFlags(int id, {required bool clipped, required bool alphaLocked}) {
+    _check();
+    _n.setLayerFlags(handle, id, clipped, alphaLocked);
   }
 
   void recordLayerProps(int id, MPaintLayer before) {

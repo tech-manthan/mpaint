@@ -41,6 +41,8 @@ class MPaintLayer {
     required this.blend,
     required this.tiles,
     this.name = '',
+    this.clipped = false,
+    this.alphaLocked = false,
   });
 
   /// The layer's name, as the person typed it or a file gave it.
@@ -55,6 +57,13 @@ class MPaintLayer {
   /// Painted 256 by 256 tiles; 0 for an empty layer.
   final int tiles;
 
+  /// A clipping mask: shown only where the nearest unclipped layer below
+  /// has paint, and hidden when that layer is.
+  final bool clipped;
+
+  /// Strokes and fills change only paint that is already there.
+  final bool alphaLocked;
+
   @override
   bool operator ==(Object other) =>
       other is MPaintLayer &&
@@ -63,8 +72,10 @@ class MPaintLayer {
       other.visible == visible &&
       other.blend == blend &&
       other.tiles == tiles &&
-      other.name == name;
+      other.name == name &&
+      other.clipped == clipped &&
+      other.alphaLocked == alphaLocked;
 
   @override
-  int get hashCode => Object.hash(id, opacity, visible, blend, tiles, name);
+  int get hashCode => Object.hash(id, opacity, visible, blend, tiles, name, clipped, alphaLocked);
 }
