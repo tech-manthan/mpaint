@@ -111,7 +111,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    21
+    22
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -337,6 +337,62 @@ pub unsafe extern "C" fn mpaint_canvas_set_guides(
             _ => GuideKind::Off,
         };
         cv.canvas.set_guides(Guides::new(kind, assist));
+    })
+}
+
+/// Shows the canvas in memory (API 22), for desktops that show a pixel
+/// buffer: each frame is drawn `width` by `height` through the view and
+/// kept for `mpaint_canvas_copy_pixels`; the frame callback gets index 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_attach_pixels(
+    canvas: *const MpCanvas,
+    width: u32,
+    height: u32,
+) -> bool {
+    guard(false, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            set_error("bad size");
+            return false;
+        }
+        c.canvas.attach(mpaint::Target::Pixels { width, height });
+        true
+    })
+}
+
+/// Copies the latest in-memory frame (RGBA8, row by row) into `dst`, which
+/// holds `len` bytes, and writes its size. False if there is no frame yet
+/// or `dst` is too small; `width` and `height` still give the size needed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_copy_pixels(
+    canvas: *const MpCanvas,
+    dst: *mut u8,
+    len: usize,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    guard(false, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let (w, h) = c.canvas.pixels_size();
+        // SAFETY: the caller passes writable pointers or null.
+        unsafe {
+            if let Some(o) = width.as_mut() {
+                *o = w;
+            }
+            if let Some(o) = height.as_mut() {
+                *o = h;
+            }
+        }
+        if dst.is_null() || len == 0 {
+            return false;
+        }
+        // SAFETY: the caller gives a buffer of `len` bytes.
+        let buf = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+        c.canvas.copy_pixels(buf).is_some()
     })
 }
 
@@ -1346,7 +1402,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 63] = [
+    let list: [*const c_void; 65] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1387,6 +1443,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_start_timelapse as *const c_void,
         mpaint_canvas_stop_timelapse as *const c_void,
         mpaint_canvas_set_guides as *const c_void,
+        mpaint_canvas_attach_pixels as *const c_void,
+        mpaint_canvas_copy_pixels as *const c_void,
         mpaint_canvas_open as *const c_void,
         mpaint_canvas_save as *const c_void,
         mpaint_canvas_size as *const c_void,
@@ -1479,7 +1537,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 63);
+        assert_eq!(mpaint_symbols(), 65);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

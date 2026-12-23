@@ -3045,6 +3045,19 @@ impl GpuCanvas {
         Ok((px, w, h))
     }
 
+    /// Draws what the display pass would show in a `w` by `h` view through
+    /// `view` (desk colour around the canvas included) and reads it back as
+    /// RGBA8. For platforms that show frames from memory.
+    pub fn render_pixels(
+        &mut self,
+        ctx: &GpuContext,
+        w: u32,
+        h: u32,
+        view: &ViewTransform,
+    ) -> Result<Vec<u8>, GpuError> {
+        self.read_view_inner(ctx, w.max(1), h.max(1), view, false)
+    }
+
     /// Draws the canvas through `xf` into a `w` by `h` image on the paper
     /// colour and reads it back.
     fn read_view(
@@ -3053,6 +3066,17 @@ impl GpuCanvas {
         w: u32,
         h: u32,
         xf: &ViewTransform,
+    ) -> Result<Vec<u8>, GpuError> {
+        self.read_view_inner(ctx, w, h, xf, true)
+    }
+
+    fn read_view_inner(
+        &mut self,
+        ctx: &GpuContext,
+        w: u32,
+        h: u32,
+        xf: &ViewTransform,
+        paper_desk: bool,
     ) -> Result<Vec<u8>, GpuError> {
         let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("mpaint readback"),
@@ -3071,7 +3095,9 @@ impl GpuCanvas {
         });
         let view = texture.create_view(&Default::default());
         let desk = self.desk;
-        self.desk = self.background;
+        if paper_desk {
+            self.desk = self.background;
+        }
         self.draw(ctx, &view, LAYER_FORMAT, w, h, xf);
         self.desk = desk;
         let row = u64::from(w) * 4;

@@ -856,3 +856,52 @@ fn guide_assist_straightens_strokes() {
         assert_eq!(at(x, 110), 255, "nothing below at x {x}");
     }
 }
+
+#[test]
+fn pixel_target_gives_frames_in_memory() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(200, 100).background(Color::WHITE))
+        .unwrap();
+    let frames = Arc::new(AtomicU32::new(0));
+    let f = Arc::clone(&frames);
+    canvas.on_frame(Some(Box::new(move |i| {
+        assert_eq!(i, 0);
+        f.fetch_add(1, Ordering::SeqCst);
+    })));
+    canvas.set_desk_color(Color::rgba(0.2, 0.2, 0.2, 1.0));
+    canvas.attach(Target::Pixels {
+        width: 300,
+        height: 200,
+    });
+    // Canvas in the middle at 1x: 50 px of desk on the left and right.
+    canvas.set_view(ViewTransform::new(1.0, 0.0, 50.0, 50.0));
+    canvas.set_brush(Brush::preset(BrushPreset::Ink));
+    canvas.set_color(Color::BLACK);
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..30)
+            .map(|i| PenSample::new(20.0 + i as f32 * 5.0, 50.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    canvas.snapshot().unwrap();
+    for _ in 0..100 {
+        if frames.load(Ordering::SeqCst) > 0 && canvas.pixels_size() == (300, 200) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut buf = vec![0u8; 300 * 200 * 4];
+    assert_eq!(canvas.copy_pixels(&mut buf), Some((300, 200)));
+    let at = |x: usize, y: usize| &buf[(y * 300 + x) * 4..(y * 300 + x) * 4 + 4];
+    assert!(at(10, 100)[0] < 70, "desk on the left: {:?}", at(10, 100));
+    assert_eq!(at(60, 60)[0], 255, "white paper");
+    assert!(at(150, 100)[0] < 40, "the stroke: {:?}", at(150, 100));
+    assert_eq!(
+        canvas.copy_pixels(&mut [0u8; 4]),
+        None,
+        "too small a buffer"
+    );
+    canvas.detach();
+}

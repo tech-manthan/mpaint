@@ -59,6 +59,10 @@ pub enum Target {
     /// A ring of textures the platform shows in turn, such as iOS
     /// `IOSurface`s. After each frame the callback gets the index drawn.
     Textures(Vec<mpaint_gpu::wgpu::Texture>),
+    /// Frames in memory, for platforms that show a pixel buffer (Linux and
+    /// Windows desktops): after each frame, [`Canvas::copy_pixels`] gives
+    /// the latest one, RGBA8, and the callback gets index 0.
+    Pixels { width: u32, height: u32 },
 }
 
 /// Called on the render thread after a frame is finished, with the index of
@@ -182,6 +186,8 @@ struct Shared {
     on_frame: Mutex<Option<Arc<FrameCallback>>>,
     names: Mutex<HashMap<LayerId, String>>,
     selection: Mutex<Option<Arc<Selection>>>,
+    /// The latest frame of a [`Target::Pixels`] target: RGBA8, width, height.
+    pixels: Mutex<(Vec<u8>, u32, u32)>,
 }
 
 /// A canvas. Cheap calls that queue work for the canvas's render thread.
@@ -239,6 +245,7 @@ impl Canvas {
             on_frame: Mutex::new(None),
             names: Mutex::new(names),
             selection: Mutex::new(None),
+            pixels: Mutex::new((Vec::new(), 0, 0)),
         });
         let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
@@ -263,6 +270,7 @@ impl Canvas {
             frame_due: false,
             guides: Guides::default(),
             assist: None,
+            pixels: None,
             pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
@@ -516,6 +524,28 @@ impl Canvas {
         self.send(Command::Redraw);
     }
 
+    /// Copies the latest frame of a [`Target::Pixels`] target into `dst`
+    /// (RGBA8, row by row) and returns its size, or None if there is no
+    /// frame or `dst` is too small.
+    pub fn copy_pixels(&self, dst: &mut [u8]) -> Option<(u32, u32)> {
+        let p = self.shared.pixels.lock().ok()?;
+        let (px, w, h) = &*p;
+        if px.is_empty() {
+            return None;
+        }
+        dst.get_mut(..px.len())?.copy_from_slice(px);
+        Some((*w, *h))
+    }
+
+    /// Size of the latest pixel frame, (0, 0) if none.
+    pub fn pixels_size(&self) -> (u32, u32) {
+        self.shared
+            .pixels
+            .lock()
+            .map(|p| (p.1, p.2))
+            .unwrap_or((0, 0))
+    }
+
     /// Called after every finished frame, on the render thread.
     pub fn on_frame(&self, callback: Option<FrameCallback>) {
         if let Ok(mut f) = self.shared.on_frame.lock() {
@@ -714,6 +744,8 @@ struct Worker {
     guides: Guides,
     /// Keeps the stroke in progress on a guide line.
     assist: Option<Assist>,
+    /// The size of a [`Target::Pixels`] target.
+    pixels: Option<(u32, u32)>,
     /// The picture changed since the last timelapse frame.
     frame_due: bool,
 }
@@ -755,6 +787,44 @@ impl Worker {
             }
             self.timelapse_frame();
             self.publish_counters();
+        }
+    }
+
+    /// Draws a frame into memory for a [`Target::Pixels`] target.
+    fn render_pixels(&mut self, w: u32, h: u32) {
+        let started = Instant::now();
+        let px = match self.gpu.render_pixels(&self.ctx, w, h, &self.view) {
+            Ok(px) => px,
+            Err(e) => {
+                log::warn!("mpaint: frame not read back: {e}");
+                return;
+            }
+        };
+        if let Ok(mut p) = self.shared.pixels.lock() {
+            *p = (px, w, h);
+        }
+        self.dirty = false;
+        let done = Instant::now();
+        for at in self.pending_inputs.drain(..) {
+            self.latencies
+                .push(done.duration_since(at).as_secs_f32() * 1000.0);
+        }
+        if self.latencies.len() > 120 {
+            let cut = self.latencies.len() - 120;
+            self.latencies.drain(..cut);
+        }
+        if let Ok(mut s) = self.shared.stats.lock() {
+            s.frames += 1;
+            s.frame_ms = done.duration_since(started).as_secs_f32() * 1000.0;
+            if !self.latencies.is_empty() {
+                s.input_to_frame_ms =
+                    self.latencies.iter().sum::<f32>() / self.latencies.len() as f32;
+                s.input_to_frame_max_ms = self.latencies.iter().copied().fold(0.0, f32::max);
+            }
+        }
+        let cb = self.shared.on_frame.lock().ok().and_then(|f| f.clone());
+        if let Some(cb) = cb {
+            cb(0);
         }
     }
 
@@ -1074,6 +1144,7 @@ impl Worker {
                 self.dirty = true;
             }
             Command::AttachTarget(t) => {
+                self.pixels = None;
                 self.target = match t {
                     Target::Surface {
                         surface,
@@ -1086,6 +1157,10 @@ impl Worker {
                             None
                         }
                     },
+                    Target::Pixels { width, height } => {
+                        self.pixels = Some((width.max(1), height.max(1)));
+                        None
+                    }
                     Target::Textures(mut list) => {
                         if list.is_empty() {
                             None
@@ -1100,6 +1175,7 @@ impl Worker {
             }
             Command::DetachTarget(ack) => {
                 self.target = None;
+                self.pixels = None;
                 // Make sure no submitted work still uses the target.
                 let _ = self.ctx.device.poll(mpaint_gpu::wgpu::PollType::Wait {
                     submission_index: None,
@@ -1112,6 +1188,10 @@ impl Worker {
                 self.dirty = true;
             }
             Command::ResizeTarget(w, h) => {
+                if let Some(p) = self.pixels.as_mut() {
+                    *p = (w.max(1), h.max(1));
+                    self.dirty = true;
+                }
                 if let Some((t, _)) = self.target.as_mut() {
                     t.resize(&self.ctx, w, h);
                     self.dirty = true;
@@ -1248,6 +1328,10 @@ impl Worker {
     }
 
     fn render(&mut self) {
+        if let Some((w, h)) = self.pixels {
+            self.render_pixels(w, h);
+            return;
+        }
         let Some((first, rest)) = self.target.as_mut() else {
             // Nothing to show on; keep the inputs so latency is measured on the
             // next real frame only.

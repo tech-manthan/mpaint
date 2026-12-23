@@ -12,3 +12,4 @@ build/
 flutter/mpaint/android/src/main/jniLibs/
 flutter/mpaint/ios/mpaint/Frameworks/
 flutter/mpaint/macos/mpaint/Frameworks/
+flutter/mpaint/linux/engine/

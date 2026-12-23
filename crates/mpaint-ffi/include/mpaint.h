@@ -117,6 +117,11 @@ int64_t mpaint_canvas_stop_timelapse(const MpCanvas *canvas);
    3 one-point (a, b = vanishing point), 4 two-point (a, b and c, d). With
    assist, strokes run straight along the guides. */
 void mpaint_canvas_set_guides(const MpCanvas *canvas, uint32_t kind, float a, float b, float c, float d, bool assist);
+/* Frames in memory (API 22) for desktops that show a pixel buffer. The frame
+   callback gets index 0; copy_pixels gives the latest RGBA8 frame and its
+   size (false if none yet or dst holds fewer than width*height*4 bytes). */
+bool mpaint_canvas_attach_pixels(const MpCanvas *canvas, uint32_t width, uint32_t height);
+bool mpaint_canvas_copy_pixels(const MpCanvas *canvas, uint8_t *dst, size_t len, uint32_t *width, uint32_t *height);
 bool mpaint_canvas_layer_at(const MpCanvas *canvas, uint32_t index, MpLayer *out);
 uint64_t mpaint_canvas_add_layer(const MpCanvas *canvas, uint32_t index);
 void mpaint_canvas_remove_layer(const MpCanvas *canvas, uint64_t layer);

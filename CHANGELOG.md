@@ -156,3 +156,13 @@ API; every change is listed here.
   the start. `Canvas::set_guides`; C API version 21 adds
   `mpaint_canvas_set_guides`. Flutter adds `MPaintGuides` (with `lines()`
   for drawing them), `canvas.guides` and `MPaintCanvasView.guides`.
+- Linux desktop: `Target::Pixels` draws each frame into memory
+  (`GpuCanvas::render_pixels`, desk colour included) for platforms that
+  show a pixel buffer; `Canvas::copy_pixels` hands out the latest frame. C
+  API version 22 adds `mpaint_canvas_attach_pixels` and
+  `mpaint_canvas_copy_pixels`. The Flutter plugin gains a Linux part (a
+  GTK pixel-buffer texture, engine functions looked up in
+  `libmpaint_ffi.so`), and `tool/build_linux.sh` builds the engine for it.
+  MPaint Studio was built and drawn in on Linux under Xvfb with the
+  software Vulkan driver; a Linux job in Mobile builds runs when the Linux
+  code changes.
