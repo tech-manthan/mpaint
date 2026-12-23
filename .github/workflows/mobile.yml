@@ -1,4 +1,5 @@
-# Builds the demo app for Android (APK) and iOS (unsigned app) so they can be
+# Builds the MPaint Studio app (from the public mpaint-studio repository) on
+# this engine for Android (APK) and iOS (unsigned app), so they can be
 # installed on test devices. Android runs on pushes to main; iOS uses a macOS
 # runner, which costs ten times the minutes, so it runs only when started by
 # hand or when native iOS code changes.
@@ -45,6 +46,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          path: mpaint
+      - uses: actions/checkout@v5
+        with:
+          repository: tech-manthan/mpaint-studio
+          path: mpaint-studio
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -55,20 +62,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
+          workspaces: mpaint
       - run: cargo install cargo-ndk --locked
       - name: Build the engine for Android
-        run: tool/build_android.sh release
+        run: mpaint/tool/build_android.sh release
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Build the demo APK
-        working-directory: flutter/mpaint/example
+      - name: Build the MPaint Studio APK
+        working-directory: mpaint-studio
         run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: mpaint-demo-android
-          path: flutter/mpaint/example/build/app/outputs/flutter-apk/app-release.apk
+          name: mpaint-studio-android
+          path: mpaint-studio/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14
 
   ios:
@@ -78,28 +86,35 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+        with:
+          path: mpaint
+      - uses: actions/checkout@v5
+        with:
+          repository: tech-manthan/mpaint-studio
+          path: mpaint-studio
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           key: ios
+          workspaces: mpaint
       - name: Build the engine framework
-        run: tool/build_ios.sh release
+        run: mpaint/tool/build_ios.sh release
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Build the demo app (unsigned)
-        working-directory: flutter/mpaint/example
+      - name: Build MPaint Studio (unsigned)
+        working-directory: mpaint-studio
         run: flutter build ios --release --no-codesign
       - name: Zip the app
         run: |
-          cd flutter/mpaint/example/build/ios/iphoneos
+          cd mpaint-studio/build/ios/iphoneos
           mkdir Payload && cp -R Runner.app Payload/
-          zip -qr mpaint-demo-unsigned.ipa Payload
+          zip -qr mpaint-studio-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: mpaint-demo-ios-unsigned
-          path: flutter/mpaint/example/build/ios/iphoneos/mpaint-demo-unsigned.ipa
+          name: mpaint-studio-ios-unsigned
+          path: mpaint-studio/build/ios/iphoneos/mpaint-studio-unsigned.ipa
           retention-days: 14

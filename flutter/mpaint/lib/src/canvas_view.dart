@@ -11,6 +11,9 @@ import 'view_transform.dart';
 
 const _channel = MethodChannel('dev.mpaint/mpaint');
 
+/// Views still letting go of their canvas, by canvas handle.
+final _releasing = <int, Future<void>>{};
+
 /// Shows an [MPaintCanvas] and draws on it with pen, finger or mouse.
 ///
 /// One pointer paints. Two fingers move, zoom and rotate the canvas; a quick
@@ -19,6 +22,11 @@ const _channel = MethodChannel('dev.mpaint/mpaint');
 /// makes that the rule from the start. The flipped end of a stylus, and
 /// [eraser], erase.
 class MPaintCanvasView extends StatefulWidget {
+  /// Completes once every view that showed [canvas] has let go of it on the
+  /// platform side. Await this before [MPaintCanvas.dispose] when a canvas is
+  /// swapped for another while the app runs.
+  static Future<void> whenReleased(MPaintCanvas canvas) => _releasing[canvas.handle.address] ?? Future<void>.value();
+
   const MPaintCanvasView({
     super.key,
     required this.canvas,
@@ -104,9 +112,12 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   void dispose() {
     if (_drawing != null) widget.canvas.cancelStroke();
     final handle = widget.canvas.handle.address;
-    if (_textureId != null) {
-      unawaited(_channel.invokeMethod<void>('disposeView', {'canvas': handle}));
-    }
+    final pending = _pending ?? Future<void>.value();
+    final done = pending
+        .then((_) => _textureId != null ? _channel.invokeMethod<void>('disposeView', {'canvas': handle}) : null)
+        .catchError((Object _) {});
+    _releasing[handle] = done;
+    unawaited(done.whenComplete(() => _releasing.remove(handle)));
     super.dispose();
   }
 
