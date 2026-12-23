@@ -1597,6 +1597,93 @@ impl GpuCanvas {
         }
     }
 
+    /// The colour shown at canvas pixel (`x`, `y`): every visible layer over
+    /// the background, as straight RGBA8, for the eyedropper. A stroke in
+    /// progress counts. Outside the canvas gives `None`.
+    pub fn pick_color(
+        &mut self,
+        ctx: &GpuContext,
+        x: f32,
+        y: f32,
+    ) -> Result<Option<[u8; 4]>, GpuError> {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return Ok(None);
+        }
+        let (px, py) = (x.floor() as u32, y.floor() as u32);
+        if px >= self.width || py >= self.height {
+            return Ok(None);
+        }
+        let tc = TileCoord::new((px / TILE_SIZE) as i32, (py / TILE_SIZE) as i32);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        self.update_composite(ctx, &mut enc);
+        let Some(slot) = self.composite.get(&tc).copied() else {
+            ctx.queue.submit([enc.finish()]);
+            let bg = self.background.premultiplied();
+            return Ok(Some(bg.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)));
+        };
+        let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mpaint pick"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        if let Some(page) = self.composite_pool.page(slot.page) {
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &page.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: px % TILE_SIZE,
+                        y: py % TILE_SIZE,
+                        z: slot.layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(1),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        ctx.queue.submit([enc.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        ctx.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        rx.recv()
+            .map_err(|e| GpuError::Readback(e.to_string()))?
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        let data = buffer
+            .get_mapped_range(..)
+            .map_err(|e| GpuError::Readback(e.to_string()))?;
+        // The composite is premultiplied over an opaque background.
+        let px = data
+            .get(..4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .unwrap_or([0; 4]);
+        let a = px[3];
+        if a == 0 || a == 255 {
+            return Ok(Some(px));
+        }
+        let un = |c: u8| ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8;
+        Ok(Some([un(px[0]), un(px[1]), un(px[2]), a]))
+    }
+
     /// Reads every layer's tiles back, bottom layer first, for saving. A
     /// stroke in progress is not included. Tiles erased to nothing are left
     /// out.

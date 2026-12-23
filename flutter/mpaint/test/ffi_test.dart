@@ -25,6 +25,9 @@ void main() {
     canvas.endStroke();
     final px = canvas.snapshot();
     expect(px.length, 200 * 100 * 4);
+    expect(canvas.pickColor(const Offset(100, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
+    expect(canvas.pickColor(const Offset(100, 5))!.toARGB32(), 0xFFFFFFFF);
+    expect(canvas.pickColor(const Offset(-3, 5)), isNull);
     expect(px[(50 * 200 + 100) * 4], lessThan(40));
     expect(px[(5 * 200 + 100) * 4], 255);
     expect(canvas.stats.dabs, greaterThan(10));

@@ -27,5 +27,8 @@ API; every change is listed here.
   own target. Undoable; matches the CPU reference. C API version 8 adds
   `mpaint_canvas_begin_smudge`; Flutter adds `beginStroke(smudge: true)` and
   `MPaintCanvasView.smudge`.
+- Eyedropper: `Canvas::pick_color` reads the colour shown at a point from
+  the cached composite. C API version 9 adds `mpaint_canvas_pick_color`;
+  Flutter adds `MPaintCanvas.pickColor` and `MPaintCanvasView.onPick`.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

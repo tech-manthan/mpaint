@@ -345,3 +345,54 @@ fn smudge_through_the_queue_moves_paint_and_undoes() {
     canvas.undo();
     assert!(canvas.snapshot().unwrap() == painted);
 }
+
+#[test]
+fn eyedropper_picks_what_is_shown() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(400, 300).background(Color::rgba(0.2, 0.4, 0.6, 1.0)))
+        .unwrap();
+    canvas.set_brush(Brush {
+        radius: 20.0,
+        hardness: 1.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..30)
+            .map(|i| PenSample::new(50.0 + i as f32 * 10.0, 280.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let red = canvas.pick_color(200.0, 280.0).unwrap().unwrap();
+    assert!(red.r > 0.97 && red.g < 0.03 && red.b < 0.03, "{red:?}");
+    let bg = canvas.pick_color(10.0, 10.0).unwrap().unwrap();
+    assert!(
+        (bg.r - 0.2).abs() < 0.01 && (bg.b - 0.6).abs() < 0.01,
+        "{bg:?}"
+    );
+    assert!(canvas.pick_color(-1.0, 5.0).unwrap().is_none());
+    assert!(canvas.pick_color(400.0, 5.0).unwrap().is_none());
+    // A half-transparent layer on top mixes in.
+    let top = canvas.add_layer(1);
+    canvas.set_layer_props(
+        top,
+        mpaint::LayerProps {
+            opacity: 0.5,
+            visible: true,
+            blend: mpaint::BlendMode::Normal,
+        },
+        false,
+    );
+    canvas.set_color(Color::WHITE);
+    canvas.begin_stroke(top);
+    canvas.push_samples(
+        (0..30)
+            .map(|i| PenSample::new(50.0 + i as f32 * 10.0, 280.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let pink = canvas.pick_color(200.0, 280.0).unwrap().unwrap();
+    assert!((pink.g - 0.5).abs() < 0.02 && pink.r > 0.97, "{pink:?}");
+}

@@ -1,7 +1,7 @@
 import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
-import 'dart:ui' show Color;
+import 'dart:ui' show Color, Offset;
 
 import 'package:ffi/ffi.dart';
 
@@ -383,6 +383,19 @@ class MPaintCanvas {
       );
     } finally {
       calloc.free(s);
+    }
+  }
+
+  /// The colour shown at canvas position [p] (all visible layers over the
+  /// background), for an eyedropper; null outside the canvas. Waits for
+  /// queued work, so call it at most once a frame.
+  Color? pickColor(Offset p) {
+    _check();
+    final out = calloc<Uint32>();
+    try {
+      return _n.pickColor(handle, p.dx, p.dy, out) ? Color(out.value) : null;
+    } finally {
+      calloc.free(out);
     }
   }
 

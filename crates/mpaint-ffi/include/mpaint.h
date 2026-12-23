@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 8. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 9. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -107,6 +107,8 @@ void mpaint_canvas_set_desk_color(const MpCanvas *canvas, uint32_t argb);
 void mpaint_canvas_redraw(const MpCanvas *canvas);
 
 bool mpaint_canvas_stats(const MpCanvas *canvas, MpStats *out);
+/* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */
+bool mpaint_canvas_pick_color(const MpCanvas *canvas, float x, float y, uint32_t *out_argb);
 /* Straight RGBA8, width*height*4 bytes. Blocks until queued work is done. */
 bool mpaint_canvas_snapshot_rgba(const MpCanvas *canvas, uint8_t *out, size_t len);
 

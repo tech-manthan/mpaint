@@ -108,6 +108,7 @@ enum Command {
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
+    Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
     Shutdown,
 }
 
@@ -417,6 +418,15 @@ impl Canvas {
         crate::write_document(&self.document()?, path, transparent)
     }
 
+    /// The colour shown at canvas position (`x`, `y`), for an eyedropper:
+    /// all visible layers over the background. `None` outside the canvas.
+    /// Waits for queued work first.
+    pub fn pick_color(&self, x: f32, y: f32) -> Result<Option<Color>, Error> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::Pick(x, y, tx));
+        rx.recv().map_err(|_| Error::CanvasGone)?
+    }
+
     /// The whole canvas as straight RGBA8, waiting for queued work first.
     pub fn snapshot(&self) -> Result<Vec<u8>, Error> {
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -651,6 +661,14 @@ impl Worker {
                 // and stats() once it returns.
                 self.publish_counters();
                 let _ = reply.send(self.gpu.read_pixels(&self.ctx).map_err(Error::from));
+            }
+            Command::Pick(x, y, reply) => {
+                let picked = self
+                    .gpu
+                    .pick_color(&self.ctx, x, y)
+                    .map(|c| c.map(|[r, g, b, a]| Color::from_rgba8(r, g, b, a)))
+                    .map_err(Error::from);
+                let _ = reply.send(picked);
             }
             Command::ReadLayers(reply) => {
                 self.publish_counters();

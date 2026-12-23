@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    8
+    9
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -434,6 +434,40 @@ pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, laye
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas.begin_erase(layer);
+        }
+    })
+}
+
+/// The colour shown at canvas position (`x`, `y`) as 0xAARRGGBB, for an
+/// eyedropper. Returns false outside the canvas or on error. Waits for
+/// queued work, so it is quick but not free: call it at most every frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_pick_color(
+    canvas: *const MpCanvas,
+    x: f32,
+    y: f32,
+    out_argb: *mut u32,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        match c.canvas.pick_color(x, y) {
+            Ok(Some(col)) => {
+                let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+                let argb = b(col.a) << 24 | b(col.r) << 16 | b(col.g) << 8 | b(col.b);
+                // SAFETY: the caller gives a writable pointer or null.
+                if let Some(o) = unsafe { out_argb.as_mut() } {
+                    *o = argb;
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                set_error(e.to_string());
+                false
+            }
         }
     })
 }
@@ -771,7 +805,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 39] = [
+    let list: [*const c_void; 40] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -811,6 +845,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_layer_name as *const c_void,
         mpaint_canvas_set_layer_name as *const c_void,
         mpaint_canvas_begin_smudge as *const c_void,
+        mpaint_canvas_pick_color as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -880,6 +915,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 39);
+        assert_eq!(mpaint_symbols(), 40);
     }
 }

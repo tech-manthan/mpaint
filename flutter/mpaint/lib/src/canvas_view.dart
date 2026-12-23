@@ -34,6 +34,8 @@ class MPaintCanvasView extends StatefulWidget {
     this.penOnly = false,
     this.eraser = false,
     this.smudge = false,
+    this.onPick,
+    this.onPickEnd,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -50,6 +52,14 @@ class MPaintCanvasView extends StatefulWidget {
 
   /// Strokes smudge the paint under the brush instead of painting.
   final bool smudge;
+
+  /// When set, the pen or finger picks colours instead of painting: this
+  /// gets the colour under it as it moves (an eyedropper). Gestures still
+  /// work.
+  final ValueChanged<Color>? onPick;
+
+  /// Called when the pen or finger that was picking colours lifts.
+  final VoidCallback? onPickEnd;
   final bool tapGestures;
   final Color deskColor;
 
@@ -217,6 +227,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _startGesture(touches[0], touches[1]);
       return;
     }
+    if (widget.onPick != null) {
+      if (_drawing == null && _picking == null && _g1 == null && _mayDraw(e)) {
+        _picking = e.pointer;
+        _pick(e.localPosition, force: true);
+      }
+      return;
+    }
     if (_drawing == null && _g1 == null && _mayDraw(e)) {
       _drawing = e.pointer;
       _drawingIsTouch = e.kind == PointerDeviceKind.touch;
@@ -228,6 +245,19 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   bool _drawingIsTouch = false;
+
+  int? _picking;
+  Duration _lastPick = Duration.zero;
+  final _pickClock = Stopwatch()..start();
+
+  void _pick(Offset local, {bool force = false}) {
+    final now = _pickClock.elapsed;
+    // About once a frame is plenty, and each pick waits on the engine.
+    if (!force && now - _lastPick < const Duration(milliseconds: 30)) return;
+    _lastPick = now;
+    final c = widget.canvas.pickColor(_toCanvas.apply(local * _dpr));
+    if (c != null) widget.onPick?.call(c);
+  }
 
   void _startGesture(int a, int b) {
     _g1 = a;
@@ -242,6 +272,10 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (origin != null && (e.localPosition * _dpr - origin).distance > 12 * _dpr) _tapMoved = true;
     if (e.pointer == _drawing) {
       _push(e);
+      return;
+    }
+    if (e.pointer == _picking) {
+      _pick(e.localPosition);
       return;
     }
     _active[e.pointer] = e.localPosition * _dpr;
@@ -264,6 +298,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         if (_tapFingers == 2) widget.canvas.undo();
         if (_tapFingers == 3) widget.canvas.redo();
       }
+    }
+    if (e.pointer == _picking) {
+      if (!cancelled) _pick(e.localPosition, force: true);
+      _picking = null;
+      widget.onPickEnd?.call();
     }
     if (e.pointer == _drawing) {
       if (cancelled) {
