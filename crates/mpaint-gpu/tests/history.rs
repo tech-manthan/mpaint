@@ -66,7 +66,7 @@ fn undo_and_redo_restore_exact_pixels() {
     paint(ctx, &mut c, &dabs(BrushPreset::Ink, 100.0, Color::BLACK));
     let one = c.read_pixels(ctx).unwrap();
     paint(
-        &ctx,
+        ctx,
         &mut c,
         &dabs(
             BrushPreset::Airbrush,
@@ -86,7 +86,7 @@ fn undo_and_redo_restore_exact_pixels() {
     assert_eq!(c.stats().redo_steps, 2);
     // A new stroke drops the redo steps.
     paint(
-        &ctx,
+        ctx,
         &mut c,
         &dabs(BrushPreset::Pencil, 200.0, Color::BLACK),
     );
@@ -153,7 +153,7 @@ fn cancelled_erase_puts_paint_back() {
     let steps = g.stats().undo_steps;
     g.begin_erase(1);
     g.stamp(
-        &ctx,
+        ctx,
         &[Dab {
             x: 150.0,
             y: 150.0,
@@ -191,7 +191,7 @@ fn history_limit_frees_tiles() {
     g.set_history_limit(2);
     for i in 0..6 {
         paint(
-            &ctx,
+            ctx,
             &mut g,
             &dabs(BrushPreset::Airbrush, 100.0 + i as f32 * 40.0, Color::BLACK),
         );
@@ -217,7 +217,7 @@ fn layer_add_move_remove_and_props_undo() {
     assert!(!g.insert_layer(10, 1), "ids are unique");
     g.begin_stroke(10, 1.0);
     g.stamp(
-        &ctx,
+        ctx,
         &dabs(
             BrushPreset::Airbrush,
             120.0,
