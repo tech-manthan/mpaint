@@ -30,3 +30,5 @@ flutter:
         pluginClass: MpaintPlugin
       linux:
         pluginClass: MpaintPlugin
+      windows:
+        pluginClass: MpaintPluginCApi

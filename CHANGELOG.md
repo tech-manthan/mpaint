@@ -166,3 +166,8 @@ API; every change is listed here.
   MPaint Studio was built and drawn in on Linux under Xvfb with the
   software Vulkan driver; a Linux job in Mobile builds runs when the Linux
   code changes.
+- Windows desktop: the Flutter plugin gains a Windows part (a pixel-buffer
+  texture fed by `mpaint_canvas_copy_pixels`, engine functions looked up in
+  `mpaint_ffi.dll`), and `tool/build_windows.sh` builds the engine for it. A
+  Windows job in Mobile builds compiles MPaint Studio when the Windows code
+  changes; it has not been run on a Windows computer.
