@@ -52,6 +52,14 @@ class ViewTransform {
     next.b * tx + next.d * ty + next.ty,
   );
 
+  /// Scales by [scale] and turns by [rotation] radians around [focal],
+  /// which stays where it is.
+  factory ViewTransform.about(Offset focal, {double scale = 1, double rotation = 0}) {
+    final r = ViewTransform.from(scale: scale, rotation: rotation);
+    final moved = r.apply(focal);
+    return ViewTransform(r.a, r.b, r.c, r.d, focal.dx - moved.dx, focal.dy - moved.dy);
+  }
+
   /// The similarity transform that moves the two points [from1], [from2] onto
   /// [to1], [to2]: what a two-finger pan, pinch and rotate does.
   static ViewTransform? twoPoint(Offset from1, Offset from2, Offset to1, Offset to2) {

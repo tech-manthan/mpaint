@@ -68,6 +68,11 @@ API; every change is listed here.
   C API version 14 adds `mpaint_canvas_set_prediction`; Flutter adds
   `MPaintCanvas.predictionMs`. Flutter sample times now count from the
   stroke start, so a 32-bit float keeps them exact.
+- Flutter `MPaintCanvasView` on computers: scroll moves the canvas, Ctrl or
+  Command with scroll zooms at the pointer, trackpad pinch and turn work,
+  the middle mouse button drags the canvas, and `panWithMouse` (for holding
+  Space) makes the main button drag it too. New `zoomBy`, `rotateBy` and
+  `panBy`, and `ViewTransform.about`.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

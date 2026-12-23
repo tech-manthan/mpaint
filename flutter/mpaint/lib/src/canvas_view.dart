@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -44,6 +45,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onHoldPick,
     this.onHoldPickEnd,
     this.onFourFingerTap,
+    this.panWithMouse = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -99,6 +101,11 @@ class MPaintCanvasView extends StatefulWidget {
   final bool tapGestures;
   final Color deskColor;
 
+  /// When true, dragging with the main mouse button moves the canvas instead
+  /// of drawing: for holding Space on a computer. The middle button always
+  /// moves it.
+  final bool panWithMouse;
+
   /// Space kept clear around the canvas when it is fitted to the view, in
   /// logical pixels, so toolbars drawn over the view don't cover it.
   final EdgeInsets fitPadding;
@@ -153,6 +160,77 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (!t.isValid) return;
     _userMoved = true;
     _setView(t);
+  }
+
+  /// Zooms by [factor] around [at] (logical pixels in this widget; the
+  /// middle when null).
+  void zoomBy(double factor, {Offset? at}) {
+    if (!factor.isFinite || factor <= 0) return;
+    final s = (_view.scale * factor).clamp(minScale, maxScale) / _view.scale;
+    _changeView(ViewTransform.about(_focal(at), scale: s));
+  }
+
+  /// Turns the canvas by [radians] around the middle of the view.
+  void rotateBy(double radians) {
+    if (!radians.isFinite) return;
+    _changeView(ViewTransform.about(_focal(null), rotation: radians));
+  }
+
+  /// Moves the canvas by [delta] logical pixels.
+  void panBy(Offset delta) {
+    final d = delta * _dpr;
+    _changeView(ViewTransform(1, 0, 0, 1, d.dx, d.dy));
+  }
+
+  /// Smallest and largest zoom the mouse, trackpad and keys allow.
+  static const minScale = 0.02, maxScale = 64.0;
+
+  Offset _focal(Offset? at) => at != null ? at * _dpr : Offset(_physical.width / 2, _physical.height / 2);
+
+  void _changeView(ViewTransform step) {
+    final t = _view.then(step);
+    if (!t.isValid) return;
+    _userMoved = true;
+    _setView(t);
+  }
+
+  // A drag that moves the canvas with the mouse, and a trackpad gesture.
+  int? _mousePan;
+  Offset _mousePanLast = Offset.zero;
+  double _padScale = 1, _padRotation = 0;
+  Offset _padPan = Offset.zero;
+
+  void _onSignal(PointerSignalEvent e) {
+    if (e is PointerScrollEvent) {
+      final keys = HardwareKeyboard.instance;
+      if (keys.isControlPressed || keys.isMetaPressed) {
+        zoomBy(math.exp(-e.scrollDelta.dy / 300), at: e.localPosition);
+      } else if (keys.isShiftPressed && e.scrollDelta.dx == 0) {
+        panBy(Offset(-e.scrollDelta.dy, 0));
+      } else {
+        panBy(-e.scrollDelta);
+      }
+    } else if (e is PointerScaleEvent) {
+      zoomBy(e.scale, at: e.localPosition);
+    }
+  }
+
+  void _onPadStart(PointerPanZoomStartEvent e) {
+    _padScale = 1;
+    _padRotation = 0;
+    _padPan = Offset.zero;
+  }
+
+  void _onPadUpdate(PointerPanZoomUpdateEvent e) {
+    panBy(e.pan - _padPan);
+    _padPan = e.pan;
+    if (e.scale > 0 && _padScale > 0) zoomBy(e.scale / _padScale, at: e.localPosition);
+    _padScale = e.scale;
+    final turn = e.rotation - _padRotation;
+    _padRotation = e.rotation;
+    if (turn != 0) {
+      _changeView(ViewTransform.about(e.localPosition * _dpr, rotation: turn));
+    }
   }
 
   /// Fits the whole canvas in the view again.
@@ -271,6 +349,14 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _onDown(PointerDownEvent e) {
+    if (e.kind == PointerDeviceKind.mouse &&
+        _mousePan == null &&
+        _drawing == null &&
+        ((e.buttons & kMiddleMouseButton) != 0 || (widget.panWithMouse && (e.buttons & kPrimaryMouseButton) != 0))) {
+      _mousePan = e.pointer;
+      _mousePanLast = e.localPosition;
+      return;
+    }
     if (e.kind == PointerDeviceKind.stylus || e.kind == PointerDeviceKind.invertedStylus) _stylusSeen = true;
     final pos = e.localPosition * _dpr;
     _active[e.pointer] = pos;
@@ -407,6 +493,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _onMove(PointerMoveEvent e) {
+    if (e.pointer == _mousePan) {
+      panBy(e.localPosition - _mousePanLast);
+      _mousePanLast = e.localPosition;
+      return;
+    }
     final origin = _tapOrigin[e.pointer];
     if (origin != null && (e.localPosition * _dpr - origin).distance > 12 * _dpr) _tapMoved = true;
     if (e.pointer == _drawing) {
@@ -460,6 +551,10 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _onUp(PointerEvent e, {required bool cancelled}) {
+    if (e.pointer == _mousePan) {
+      _mousePan = null;
+      return;
+    }
     _active.remove(e.pointer);
     if (_tapOrigin.remove(e.pointer) != null && _tapOrigin.isEmpty) {
       final quick = _tapStart != null && e.timeStamp - _tapStart! < const Duration(milliseconds: 300);
@@ -529,6 +624,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
           onPointerMove: _onMove,
           onPointerUp: (e) => _onUp(e, cancelled: false),
           onPointerCancel: (e) => _onUp(e, cancelled: true),
+          onPointerSignal: _onSignal,
+          onPointerPanZoomStart: _onPadStart,
+          onPointerPanZoomUpdate: _onPadUpdate,
           child: _textureId == null
               ? ColoredBox(color: widget.deskColor, child: const SizedBox.expand())
               : SizedBox.expand(

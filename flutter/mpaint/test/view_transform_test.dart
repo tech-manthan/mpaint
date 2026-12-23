@@ -18,6 +18,14 @@ void main() {
     expect(t.apply(const Offset(100, 50)), const Offset(400, 300));
   });
 
+  test('about keeps its focal point still', () {
+    const f = Offset(40, -15);
+    final t = ViewTransform.about(f, scale: 3, rotation: 1.1);
+    expect((t.apply(f) - f).distance, lessThan(1e-9));
+    expect(t.scale, closeTo(3, 1e-9));
+    expect(t.rotation, closeTo(1.1, 1e-9));
+  });
+
   test('then composes in order', () {
     final a = ViewTransform.from(scale: 2);
     final b = ViewTransform.from(tx: 10);
