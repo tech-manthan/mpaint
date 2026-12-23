@@ -27,6 +27,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.eraser = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
+    this.fitPadding = EdgeInsets.zero,
     this.onViewChanged,
     this.onStrokeEnd,
   });
@@ -39,6 +40,10 @@ class MPaintCanvasView extends StatefulWidget {
   final bool eraser;
   final bool tapGestures;
   final Color deskColor;
+
+  /// Space kept clear around the canvas when it is fitted to the view, in
+  /// logical pixels, so toolbars drawn over the view don't cover it.
+  final EdgeInsets fitPadding;
   final ValueChanged<ViewTransform>? onViewChanged;
   final VoidCallback? onStrokeEnd;
 
@@ -92,6 +97,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   void didUpdateWidget(MPaintCanvasView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.deskColor != widget.deskColor) widget.canvas.deskColor = widget.deskColor;
+    if (oldWidget.fitPadding != widget.fitPadding && !_userMoved) _fit();
   }
 
   @override
@@ -113,13 +119,17 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
 
   void _fit() {
     if (_physical.isEmpty) return;
-    _setView(
-      ViewTransform.fit(
-        Size(widget.canvas.width.toDouble(), widget.canvas.height.toDouble()),
-        _physical,
-        margin: 24 * _dpr,
-      ),
+    final p = widget.fitPadding * _dpr;
+    final area = Size(
+      (_physical.width - p.horizontal).clamp(1.0, double.infinity),
+      (_physical.height - p.vertical).clamp(1.0, double.infinity),
     );
+    final t = ViewTransform.fit(
+      Size(widget.canvas.width.toDouble(), widget.canvas.height.toDouble()),
+      area,
+      margin: 12 * _dpr,
+    );
+    _setView(ViewTransform(t.a, t.b, t.c, t.d, t.tx + p.left, t.ty + p.top));
   }
 
   void _ensureTarget(Size physical) {

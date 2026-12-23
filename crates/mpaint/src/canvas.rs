@@ -68,6 +68,9 @@ pub struct CanvasStats {
     pub redo_steps: u32,
     /// Goes up whenever the layer list or a layer's properties change.
     pub layers_revision: u64,
+    /// Time the last frame waited for the display to free a buffer. Part of
+    /// input-to-frame; on a 60 Hz screen it can reach about 16 ms.
+    pub wait_ms: f32,
 }
 
 enum Command {
@@ -135,6 +138,7 @@ impl Canvas {
             view: ViewTransform::IDENTITY,
             dirty: false,
             pending_inputs: Vec::new(),
+            pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
         let thread = std::thread::Builder::new()
@@ -325,26 +329,54 @@ struct Worker {
     view: ViewTransform,
     dirty: bool,
     pending_inputs: Vec<Instant>,
+    pending_dabs: Vec<mpaint_core::Dab>,
     latencies: Vec<f32>,
 }
 
 impl Worker {
     fn run(mut self) {
-        while let Ok(first) = self.rx.recv() {
-            if !self.handle(first) {
+        loop {
+            // Wait for work. If the last frame couldn't be shown (the surface
+            // wasn't ready), only wait a moment and try again, so a frame is
+            // never held back until the next input.
+            let first = if self.dirty && self.target.is_some() {
+                match self.rx.recv_timeout(Duration::from_millis(4)) {
+                    Ok(c) => Some(c),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match self.rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => return,
+                }
+            };
+            if let Some(first) = first
+                && !self.handle(first)
+            {
                 return;
             }
             // Take everything already queued before drawing, so a burst of
-            // samples becomes one frame.
+            // samples becomes one stamp and one frame.
             while let Ok(next) = self.rx.try_recv() {
                 if !self.handle(next) {
                     return;
                 }
             }
+            self.flush_dabs();
             if self.dirty {
                 self.render();
             }
             self.publish_counters();
+        }
+    }
+
+    /// Stamps the dabs gathered from queued samples in one GPU submission.
+    fn flush_dabs(&mut self) {
+        if !self.pending_dabs.is_empty() {
+            let dabs = std::mem::take(&mut self.pending_dabs);
+            self.gpu.stamp(&self.ctx, &dabs);
+            self.dirty = true;
         }
     }
 
@@ -372,6 +404,11 @@ impl Worker {
 
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
+        // Anything but more samples must see the stroke's dabs already on
+        // the canvas.
+        if !matches!(c, Command::Samples(..)) {
+            self.flush_dabs();
+        }
         match c {
             Command::SetBrush(b) => self.brush = *b,
             Command::SetColor(c) => self.color = c,
@@ -416,11 +453,7 @@ impl Worker {
             Command::RecordLayerProps(id, before) => self.gpu.record_layer_props(id, before),
             Command::Samples(samples, at) => {
                 if let Some(b) = self.stroke.as_mut() {
-                    let dabs = b.push(&samples);
-                    if !dabs.is_empty() {
-                        self.gpu.stamp(&self.ctx, &dabs);
-                        self.dirty = true;
-                    }
+                    self.pending_dabs.extend(b.push(&samples));
                     self.pending_inputs.push(at);
                 }
             }
@@ -545,6 +578,7 @@ impl Worker {
         if let Ok(mut s) = self.shared.stats.lock() {
             s.frames += 1;
             s.frame_ms = done.duration_since(started).as_secs_f32() * 1000.0;
+            s.wait_ms = self.gpu.stats().acquire_ms;
             if !self.latencies.is_empty() {
                 s.input_to_frame_ms =
                     self.latencies.iter().sum::<f32>() / self.latencies.len() as f32;

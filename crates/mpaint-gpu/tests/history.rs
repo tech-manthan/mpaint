@@ -281,3 +281,102 @@ fn removed_layer_tiles_count_as_history() {
     assert!(g.remove_layer(5));
     assert_eq!(g.stats().history_tiles, before + tiles);
 }
+
+/// Undo, erase and extra layers must only rebuild the tiles they touch, never
+/// the whole canvas (the emulator test saw slow frames on those paths).
+#[test]
+fn small_changes_recomposite_only_their_tiles() {
+    let Some(ctx) = context() else { return };
+    let mut g = GpuCanvas::new(&ctx, 4096, 4096, Color::WHITE).unwrap();
+    let view = ctx
+        .device
+        .create_texture(&mpaint_gpu::wgpu::TextureDescriptor {
+            label: None,
+            size: mpaint_gpu::wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: mpaint_gpu::wgpu::TextureDimension::D2,
+            format: mpaint_gpu::wgpu::TextureFormat::Rgba8Unorm,
+            usage: mpaint_gpu::wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+    let mut target = mpaint_gpu::RenderTarget::texture(view);
+    let t = mpaint_core::ViewTransform::fit(4096.0, 4096.0, 64.0, 64.0, 0.0);
+    let small = |y: f32| -> Vec<Dab> {
+        (0..20)
+            .map(|i| Dab {
+                x: 100.0 + i as f32 * 5.0,
+                y,
+                radius: 8.0,
+                hardness: 1.0,
+                color: [0.0, 0.0, 0.0, 1.0],
+                angle: 0.0,
+                roundness: 1.0,
+                _pad: [0.0; 2],
+            })
+            .collect()
+    };
+    // A big background of painted tiles on the first layer.
+    g.begin_stroke(1, 1.0);
+    let big: Vec<Dab> = (0..200)
+        .map(|i| Dab {
+            x: (i % 20) as f32 * 200.0 + 100.0,
+            y: (i / 20) as f32 * 400.0 + 100.0,
+            radius: 150.0,
+            hardness: 0.5,
+            color: [0.3, 0.3, 0.9, 1.0],
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
+        })
+        .collect();
+    g.stamp(&ctx, &big);
+    g.end_stroke(&ctx);
+    g.present(&ctx, &mut target, &t);
+    assert!(g.stats().composited_tiles > 50);
+
+    let check = |g: &mut GpuCanvas, target: &mut mpaint_gpu::RenderTarget, what: &str| {
+        g.present(&ctx, target, &t);
+        let s = g.stats();
+        assert!(
+            s.composited_tiles <= 2,
+            "{what} rebuilt {} tiles",
+            s.composited_tiles
+        );
+    };
+    g.begin_stroke(1, 1.0);
+    g.stamp(&ctx, &small(100.0));
+    check(&mut g, &mut target, "a stroke");
+    g.end_stroke(&ctx);
+    check(&mut g, &mut target, "ending a stroke");
+    g.undo();
+    check(&mut g, &mut target, "undo");
+    g.redo();
+    check(&mut g, &mut target, "redo");
+    g.begin_erase(1);
+    g.stamp(&ctx, &small(100.0));
+    check(&mut g, &mut target, "erasing");
+    g.end_stroke(&ctx);
+    check(&mut g, &mut target, "ending an erase");
+    assert!(g.insert_layer(9, 1));
+    g.present(&ctx, &mut target, &t);
+    assert_eq!(
+        g.stats().composited_tiles,
+        0,
+        "an empty new layer changes nothing"
+    );
+    g.begin_stroke(9, 1.0);
+    g.stamp(&ctx, &small(100.0));
+    check(&mut g, &mut target, "a stroke on a second layer");
+    g.present(&ctx, &mut target, &t);
+    assert_eq!(
+        g.stats().composited_tiles,
+        0,
+        "an idle frame rebuilds nothing"
+    );
+}

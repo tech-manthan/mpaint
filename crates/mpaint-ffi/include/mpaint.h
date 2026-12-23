@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 4. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 5. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -32,6 +32,7 @@ typedef struct MpStats {
   uint32_t undo_steps;
   uint32_t redo_steps;
   uint64_t layers_revision; /* goes up when layers change */
+  float wait_ms;            /* last frame's wait for a display buffer */
 } MpStats;
 
 typedef struct MpLayer {

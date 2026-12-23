@@ -59,6 +59,7 @@ pub struct MpStats {
     pub undo_steps: u32,
     pub redo_steps: u32,
     pub layers_revision: u64,
+    pub wait_ms: f32,
 }
 
 /// One layer, filled by `mpaint_canvas_layer_at`.
@@ -104,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    4
+    5
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -539,6 +540,7 @@ pub unsafe extern "C" fn mpaint_canvas_stats(canvas: *const MpCanvas, out: *mut 
                 undo_steps: s.undo_steps,
                 redo_steps: s.redo_steps,
                 layers_revision: s.layers_revision,
+                wait_ms: s.wait_ms,
             };
         }
         true

@@ -27,6 +27,8 @@ final class MpStats extends Struct {
   external int redoSteps;
   @Uint64()
   external int layersRevision;
+  @Float()
+  external double waitMs;
 }
 
 final class MpLayer extends Struct {

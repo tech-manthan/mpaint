@@ -218,6 +218,11 @@ impl RenderTarget {
 /// Counters for benchmarks and the debug overlay.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuStats {
+    /// Tiles rebuilt by the last frame's compositing, and passes it took.
+    pub composited_tiles: u32,
+    pub composite_passes: u32,
+    /// Time the last surface frame waited to get a buffer from the display.
+    pub acquire_ms: f32,
     pub undo_steps: u32,
     pub redo_steps: u32,
     /// Tiles held by undo history.
@@ -1074,6 +1079,8 @@ impl GpuCanvas {
     /// Rebuilds the composite of every dirty tile.
     fn update_composite(&mut self, ctx: &GpuContext, enc: &mut wgpu::CommandEncoder) {
         if self.dirty.is_empty() {
+            self.stats.composited_tiles = 0;
+            self.stats.composite_passes = 0;
             return;
         }
         let mut dirty: Vec<TileCoord> = self.dirty.drain().collect();
@@ -1117,6 +1124,8 @@ impl GpuCanvas {
             };
             jobs.push(TileJob { target, passes });
         }
+        self.stats.composited_tiles = jobs.len() as u32;
+        self.stats.composite_passes = jobs.iter().map(|j| j.passes.len() as u32).sum();
         let bg = self.background.premultiplied();
         self.compositor.run(
             ctx,
@@ -1239,7 +1248,10 @@ impl GpuCanvas {
                 true
             }
             RenderTarget::Surface { surface, config } => {
-                let frame = match surface.get_current_texture() {
+                let asked = std::time::Instant::now();
+                let acquired = surface.get_current_texture();
+                self.stats.acquire_ms = asked.elapsed().as_secs_f32() * 1000.0;
+                let frame = match acquired {
                     wgpu::CurrentSurfaceTexture::Success(f)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                     wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {

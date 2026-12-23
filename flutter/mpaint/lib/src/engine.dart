@@ -70,7 +70,12 @@ class MPaintStats {
     required this.undoSteps,
     required this.redoSteps,
     required this.layersRevision,
+    required this.waitMs,
   });
+
+  /// How long the last frame waited for the display to free a buffer. It is
+  /// part of [inputToFrameMs]; on a 60 Hz screen it can reach about 16 ms.
+  final double waitMs;
   final int frames, dabs, gpuBytes, layerTiles, undoSteps, redoSteps;
 
   /// Goes up whenever the layer list changes; re-read [MPaintCanvas.layers].
@@ -294,6 +299,7 @@ class MPaintCanvas {
         undoSteps: r.undoSteps,
         redoSteps: r.redoSteps,
         layersRevision: r.layersRevision,
+        waitMs: r.waitMs,
       );
     } finally {
       calloc.free(s);
