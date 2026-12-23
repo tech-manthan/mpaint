@@ -561,5 +561,10 @@ fn clipping_mask_and_alpha_lock_match_cpu() {
         false,
     );
     let g = gpu.read_pixels(ctx).unwrap();
-    assert!(g.as_chunks::<4>().0.iter().all(|p| *p == [255, 255, 255, 255]));
+    assert!(
+        g.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [255, 255, 255, 255])
+    );
 }
