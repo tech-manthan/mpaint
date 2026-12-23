@@ -73,6 +73,10 @@ API; every change is listed here.
   the middle mouse button drags the canvas, and `panWithMouse` (for holding
   Space) makes the main button drag it too. New `zoomBy`, `rotateBy` and
   `panBy`, and `ViewTransform.about`.
+- macOS: the Flutter plugin now runs on Macs, drawing into IOSurface pixel
+  buffers as on iOS; `tool/build_macos.sh` builds a universal
+  `mpaint_ffi.xcframework`. The Mobile builds workflow can build MPaint
+  Studio for macOS.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

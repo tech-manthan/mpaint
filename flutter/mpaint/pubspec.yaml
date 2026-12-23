@@ -26,3 +26,5 @@ flutter:
         pluginClass: MpaintPlugin
       ios:
         pluginClass: MpaintPlugin
+      macos:
+        pluginClass: MpaintPlugin

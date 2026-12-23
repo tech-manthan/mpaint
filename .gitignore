@@ -11,3 +11,4 @@ build/
 # Native libraries built by tool/build_*.sh
 flutter/mpaint/android/src/main/jniLibs/
 flutter/mpaint/ios/mpaint/Frameworks/
+flutter/mpaint/macos/mpaint/Frameworks/

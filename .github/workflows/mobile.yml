@@ -1,8 +1,8 @@
 # Builds the MPaint Studio app (from the public mpaint-studio repository) on
-# this engine for Android (APK) and iOS (unsigned app), so they can be
-# installed on test devices. Android runs on pushes to main; iOS uses a macOS
-# runner, which costs ten times the minutes, so it runs only when started by
-# hand or when native iOS code changes.
+# this engine for Android (APK), iOS (unsigned app) and macOS, so they can be
+# installed on test devices. Android runs on pushes to main; iOS and macOS use
+# a macOS runner, which costs ten times the minutes, so each runs only when
+# started by hand or when its own native code changes.
 name: Mobile builds
 
 on:
@@ -12,6 +12,10 @@ on:
         description: Also build for iOS
         type: boolean
         default: true
+      macos:
+        description: Also build for macOS
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -27,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ios: ${{ steps.filter.outputs.ios }}
+      macos: ${{ steps.filter.outputs.macos }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -35,10 +40,19 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "ios=${{ inputs.ios }}" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD~1 HEAD | grep -qE '^(flutter/mpaint/ios/|crates/mpaint-ffi/src/apple|tool/build_ios)'; then
+            echo "macos=${{ inputs.macos }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD~1 HEAD)"
+          if grep -qE '^(flutter/mpaint/ios/|crates/mpaint-ffi/src/apple|tool/build_ios)' <<<"$changed"; then
             echo "ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "ios=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(flutter/mpaint/macos/|tool/build_macos)' <<<"$changed"; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
           fi
 
   android:
@@ -117,4 +131,43 @@ jobs:
         with:
           name: mpaint-studio-ios-unsigned
           path: mpaint-studio/build/ios/iphoneos/mpaint-studio-unsigned.ipa
+          retention-days: 14
+
+  macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: mpaint
+      - uses: actions/checkout@v5
+        with:
+          repository: tech-manthan/mpaint-studio
+          path: mpaint-studio
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+          workspaces: mpaint
+      - name: Build the engine framework
+        run: mpaint/tool/build_macos.sh release
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build MPaint Studio for macOS
+        working-directory: mpaint-studio
+        run: flutter build macos --release
+      - name: Zip the app
+        run: |
+          cd mpaint-studio/build/macos/Build/Products/Release
+          ditto -c -k --keepParent "MPaint Studio.app" mpaint-studio-macos.zip || ditto -c -k --keepParent *.app mpaint-studio-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpaint-studio-macos
+          path: mpaint-studio/build/macos/Build/Products/Release/mpaint-studio-macos.zip
           retention-days: 14
