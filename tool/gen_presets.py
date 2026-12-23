@@ -31,6 +31,22 @@ P = [
  (21,'Stipple','stipple','Stipple','Texture',dict(radius=2,hardness=0.9,flow=1,spacing=2,size_min=0.7,smoothing=0.1,scatter=4,count=3,size_jitter=0.6)),
  (22,'Splatter','splatter','Splatter','Texture',dict(radius=4,hardness=0.85,flow=0.9,spacing=2.5,size_min=0.6,smoothing=0.1,scatter=6,count=3,size_jitter=0.9,flow_jitter=0.3)),
  (23,'Grass','grass','Grass','Texture',dict(radius=11,hardness=0.8,flow=0.9,spacing=0.5,size_min=0.6,smoothing=0.1,angle=1.571,roundness=0.1,scatter=1.5,count=3,size_jitter=0.5,angle_jitter=0.12,lightness_jitter=0.3)),
+ (24,'MechanicalPencil','mechanicalPencil','Mechanical pencil','Sketching',dict(radius=1.5,hardness=0.95,flow=0.7,spacing=0.12,size_min=0.85,flow_min=0.3,flow_gamma=1.2,smoothing=0.15,grain=0.25)),
+ (25,'Graphite','graphite','Graphite stick','Sketching',dict(radius=9,hardness=0.55,flow=0.7,spacing=0.1,size_min=0.4,flow_min=0.15,flow_gamma=1.3,smoothing=0.1,roundness=0.5,tilt_shape=1,grain=0.75,grain_scale=1.3)),
+ (26,'ColouredPencil','colouredPencil','Coloured pencil','Sketching',dict(radius=3.5,hardness=0.75,flow=0.7,spacing=0.1,size_min=0.5,flow_min=0.25,flow_gamma=1.2,smoothing=0.12,tilt_shape=0.6,grain=0.7,grain_scale=0.9,lightness_jitter=0.04)),
+ (27,'SketchLiner','sketchLiner','Sketch liner','Sketching',dict(radius=2,hardness=0.85,flow=0.6,opacity=0.85,spacing=0.1,size_min=0.5,flow_min=0.4,smoothing=0.05,grain=0.15)),
+ (28,'DipPen','dipPen','Dip pen','Inking',dict(radius=5,hardness=1,flow=1,spacing=0.05,size_min=0.05,size_gamma=2,smoothing=0.35,roundness=0.6,follow_direction=0.3)),
+ (29,'Ballpoint','ballpoint','Ballpoint pen','Inking',dict(radius=1.6,hardness=0.95,flow=0.8,spacing=0.08,size_min=0.9,flow_min=0.4,flow_gamma=1.2,smoothing=0.25,grain=0.1)),
+ (30,'FeltTip','feltTip','Felt tip','Inking',dict(radius=4,hardness=0.9,flow=0.9,opacity=0.9,spacing=0.06,size_min=0.85,smoothing=0.3,roundness=0.9)),
+ (31,'Wash','wash','Wash','Painting',dict(radius=40,hardness=0.2,flow=0.1,opacity=0.6,spacing=0.05,size_min=0.6,flow_min=0.5,smoothing=0.35,grain=0.35,grain_scale=4,size_jitter=0.05,lightness_jitter=0.05)),
+ (32,'DryBrush','dryBrush','Dry brush','Painting',dict(radius=18,hardness=0.7,flow=0.8,spacing=0.08,size_min=0.5,flow_min=0.3,smoothing=0.15,roundness=0.4,follow_direction=1,angle=1.571,grain=1,grain_scale=0.8)),
+ (33,'Acrylic','acrylic','Acrylic','Painting',dict(radius=20,hardness=0.8,flow=1,spacing=0.06,size_min=0.45,flow_min=0.7,smoothing=0.2,roundness=0.7,follow_direction=0.5,grain=0.15,grain_scale=2)),
+ (34,'PaletteKnife','paletteKnife','Palette knife','Painting',dict(radius=22,hardness=0.95,flow=1,spacing=0.02,size_min=0.7,flow_min=0.8,smoothing=0.5,roundness=0.2,follow_direction=1,angle=1.571,grain=0.2,grain_scale=3)),
+ (35,'FineAirbrush','fineAirbrush','Fine airbrush','Airbrush',dict(radius=8,hardness=0.2,flow=0.1,spacing=0.06,size_min=0.6,flow_min=0,flow_gamma=1.4,smoothing=0.3)),
+ (36,'Conte','conte','Conté crayon','Texture',dict(radius=8,hardness=0.75,flow=0.8,spacing=0.08,size_min=0.5,flow_min=0.3,smoothing=0.1,roundness=0.35,tilt_shape=0.6,grain=0.85,grain_scale=1.8)),
+ (37,'Sponge','sponge','Sponge','Texture',dict(radius=6,hardness=0.5,flow=0.5,spacing=1,size_min=0.8,flow_min=0.3,smoothing=0.1,scatter=3,count=6,size_jitter=0.6,flow_jitter=0.5,grain=0.6,grain_scale=2)),
+ (38,'Leaves','leaves','Leaves','Texture',dict(radius=9,hardness=0.9,flow=0.95,spacing=1.4,size_min=0.6,smoothing=0.1,roundness=0.4,scatter=2.5,count=2,size_jitter=0.5,angle_jitter=0.5,lightness_jitter=0.35)),
+ (39,'Sparkle','sparkle','Sparkle','Texture',dict(radius=2.5,hardness=0.3,flow=1,spacing=3,size_min=0.8,smoothing=0.1,scatter=8,count=2,size_jitter=0.9,flow_jitter=0.6,lightness_jitter=0.2)),
 ]
 def v(p): d=dict(base); d.update(p[5]); return d
 def f(x):

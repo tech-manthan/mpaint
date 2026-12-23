@@ -166,6 +166,10 @@ API; every change is listed here.
   MPaint Studio was built and drawn in on Linux under Xvfb with the
   software Vulkan driver; a Linux job in Mobile builds runs when the Linux
   code changes.
+- Sixteen more brush presets, 40 in all: mechanical pencil, graphite
+  stick, coloured pencil, sketch liner, dip pen, ballpoint, felt tip, wash,
+  dry brush, acrylic, palette knife, fine airbrush, Conté crayon, sponge,
+  leaves and sparkle. Ids 24 to 39; the earlier ids are unchanged.
 - Windows desktop: the Flutter plugin gains a Windows part (a pixel-buffer
   texture fed by `mpaint_canvas_copy_pixels`, engine functions looked up in
   `mpaint_ffi.dll`), and `tool/build_windows.sh` builds the engine for it. A
