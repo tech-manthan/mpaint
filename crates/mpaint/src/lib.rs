@@ -114,6 +114,11 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
     Ok(match kind {
         FileKind::Project => mpaint_format::load_project(file)?,
         FileKind::OpenRaster => mpaint_format::load_openraster(file)?,
+        FileKind::Psd => {
+            return Err(
+                FormatError::Invalid("Photoshop files can be saved but not opened".into()).into(),
+            );
+        }
         FileKind::Png | FileKind::Jpeg => {
             let mut reader = image::ImageReader::new(file)
                 .with_guessed_format()
@@ -144,6 +149,7 @@ pub fn write_document(doc: &Document, path: &Path, transparent: bool) -> Result<
         match kind {
             FileKind::Project => mpaint_format::save_project(doc, &mut file)?,
             FileKind::OpenRaster => mpaint_format::save_openraster(doc, &mut file)?,
+            FileKind::Psd => mpaint_format::save_psd(doc, &mut file)?,
             FileKind::Png => {
                 let px = mpaint_format::flatten(doc, transparent);
                 file.write_all(&mpaint_format::encode_png(doc.width, doc.height, &px)?)

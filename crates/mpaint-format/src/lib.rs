@@ -5,6 +5,7 @@
 //!   and PNG previews. See [`save_project`] and [`load_project`].
 //! - OpenRaster (`.ora`), so drawings move to and from Krita, MyPaint and
 //!   other apps: [`save_openraster`] and [`load_openraster`].
+//! - Photoshop (`.psd`) export with layers: [`save_psd`].
 //! - Flattened PNG and JPEG export: [`flatten`], [`encode_png`],
 //!   [`encode_jpeg`].
 //!
@@ -26,11 +27,13 @@ mod document;
 mod flatten;
 mod ora;
 mod project;
+mod psd;
 
 pub use document::{Document, LayerData, MAX_LAYERS, MAX_SIDE, TILE_BYTES};
 pub use flatten::{encode_jpeg, encode_png, flatten, thumbnail};
 pub use ora::{load_openraster, save_openraster};
 pub use project::{PROJECT_VERSION, load_project, save_project};
+pub use psd::save_psd;
 
 /// Why a file could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -73,6 +76,8 @@ pub enum FileKind {
     OpenRaster,
     Png,
     Jpeg,
+    /// Photoshop; can be saved, not opened.
+    Psd,
 }
 
 impl FileKind {
@@ -83,6 +88,7 @@ impl FileKind {
             "ora" => Some(FileKind::OpenRaster),
             "png" => Some(FileKind::Png),
             "jpg" | "jpeg" => Some(FileKind::Jpeg),
+            "psd" => Some(FileKind::Psd),
             _ => None,
         }
     }

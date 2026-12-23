@@ -77,6 +77,12 @@ API; every change is listed here.
   buffers as on iOS; `tool/build_macos.sh` builds a universal
   `mpaint_ffi.xcframework`. The Mobile builds workflow can build MPaint
   Studio for macOS.
+- Photoshop export: `mpaint_format::save_psd` writes an 8-bit RGB `.psd`
+  with every layer (cut to its painted area, with its name in Unicode,
+  opacity, visibility and blend mode), the paper as a bottom layer and the
+  flattened picture, all PackBits-packed. Saving to a `.psd` name through
+  `Canvas::save`, the C API or Flutter writes one; opening a PSD is not
+  supported. Checked with the psd-tools reader.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

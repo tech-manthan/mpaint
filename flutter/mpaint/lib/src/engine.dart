@@ -207,8 +207,8 @@ class MPaintCanvas {
 
   /// Saves the drawing; the file type comes from the extension: `.mpaint`
   /// (project, keeps layers), `.ora` (OpenRaster, for Krita and others),
-  /// `.png` or `.jpg` (flattened). With [transparent], a PNG leaves out the
-  /// background colour. The file is written on a background isolate and
+  /// `.psd` (Photoshop, keeps layers), `.png` or `.jpg` (flattened). With
+  /// [transparent], a PNG leaves out the background colour. The file is written on a background isolate and
   /// replaces any old file only once complete. Throws [MPaintException].
   Future<void> save(String path, {bool transparent = false}) async {
     _check();

@@ -301,9 +301,15 @@ fn save_and_open_every_file_type() {
     let clear = image::open(dir.join("clear.png")).unwrap().to_rgba8();
     assert_eq!(clear.get_pixel(5, 5)[3], 0, "unpainted area is see-through");
 
+    // Photoshop files are written but can't be opened.
+    canvas.save(dir.join("drawing.psd")).unwrap();
+    let psd = std::fs::read(dir.join("drawing.psd")).unwrap();
+    assert_eq!(&psd[..4], b"8BPS");
+    assert!(engine.open(dir.join("drawing.psd")).is_err());
+
     // Bad names and files fail cleanly.
     assert!(matches!(
-        canvas.save(dir.join("drawing.psd")),
+        canvas.save(dir.join("drawing.tiff")),
         Err(mpaint::Error::UnknownFileType(_))
     ));
     std::fs::write(dir.join("broken.mpaint"), b"not a zip").unwrap();

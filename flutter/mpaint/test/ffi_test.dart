@@ -157,7 +157,11 @@ void main() {
       expect(png.layers.length, 1);
       png.dispose();
 
-      await expectLater(canvas.save('${dir.path}/x.psd'), throwsA(isA<MPaintException>()));
+      // Photoshop files are written, with their header, but can't be opened.
+      await canvas.save('${dir.path}/layers.psd');
+      expect(File('${dir.path}/layers.psd').readAsBytesSync().take(4), '8BPS'.codeUnits);
+      await expectLater(engine.openCanvas('${dir.path}/layers.psd'), throwsA(isA<MPaintException>()));
+      await expectLater(canvas.save('${dir.path}/x.tiff'), throwsA(isA<MPaintException>()));
       await expectLater(engine.openCanvas('${dir.path}/missing.ora'), throwsA(isA<MPaintException>()));
       // Dispose while a save runs: the save still finishes.
       final pending = canvas.save('${dir.path}/late.ora');
