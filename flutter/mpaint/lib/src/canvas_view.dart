@@ -36,6 +36,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.smudge = false,
     this.onPick,
     this.onPickEnd,
+    this.onTapCanvas,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -60,6 +61,10 @@ class MPaintCanvasView extends StatefulWidget {
 
   /// Called when the pen or finger that was picking colours lifts.
   final VoidCallback? onPickEnd;
+
+  /// When set, a tap reports its canvas position here instead of painting
+  /// (for a fill tool). Gestures still work.
+  final ValueChanged<Offset>? onTapCanvas;
   final bool tapGestures;
   final Color deskColor;
 
@@ -227,6 +232,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _startGesture(touches[0], touches[1]);
       return;
     }
+    if (widget.onTapCanvas != null) {
+      if (_drawing == null && _tapping == null && _g1 == null && _mayDraw(e)) {
+        _tapping = e.pointer;
+        _tapAt = e.localPosition;
+      }
+      return;
+    }
     if (widget.onPick != null) {
       if (_drawing == null && _picking == null && _g1 == null && _mayDraw(e)) {
         _picking = e.pointer;
@@ -247,6 +259,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   bool _drawingIsTouch = false;
 
   int? _picking;
+  int? _tapping;
+  Offset _tapAt = Offset.zero;
   Duration _lastPick = Duration.zero;
   final _pickClock = Stopwatch()..start();
 
@@ -298,6 +312,12 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         if (_tapFingers == 2) widget.canvas.undo();
         if (_tapFingers == 3) widget.canvas.redo();
       }
+    }
+    if (e.pointer == _tapping) {
+      _tapping = null;
+      // Only a tap, not a drag or the start of a two-finger gesture.
+      final still = (e.localPosition - _tapAt).distance < 12;
+      if (!cancelled && still && _g1 == null) widget.onTapCanvas?.call(_toCanvas.apply(e.localPosition * _dpr));
     }
     if (e.pointer == _picking) {
       if (!cancelled) _pick(e.localPosition, force: true);

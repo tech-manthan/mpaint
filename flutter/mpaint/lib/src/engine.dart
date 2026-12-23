@@ -386,6 +386,15 @@ class MPaintCanvas {
     }
   }
 
+  /// Bucket fill at canvas position [p] with the current colour, on [layer]
+  /// (null means the bottom layer). The area is found in that layer, or in
+  /// everything shown with [allLayers], among colours within [tolerance]
+  /// (0 to 255) of the tapped one. Undoable.
+  void fill(Offset p, {int? layer, int tolerance = 32, bool allLayers = true}) {
+    _check();
+    _n.fill(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers);
+  }
+
   /// The colour shown at canvas position [p] (all visible layers over the
   /// background), for an eyedropper; null outside the canvas. Waits for
   /// queued work, so call it at most once a frame.

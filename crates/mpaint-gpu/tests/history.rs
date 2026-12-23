@@ -510,3 +510,69 @@ fn smudge_matches_cpu_and_undoes() {
         "redo gives the smudge back"
     );
 }
+
+#[test]
+fn bucket_fill_stays_inside_lines_and_undoes() {
+    let Some(ctx) = context() else { return };
+    let (w, h) = (400, 300);
+    let mut g = GpuCanvas::new(ctx, w, h, Color::WHITE).unwrap();
+    // A closed ring of ink around (200, 150).
+    let ring: Vec<Dab> = (0..400)
+        .map(|i| {
+            let t = i as f32 / 400.0 * std::f32::consts::TAU;
+            Dab {
+                x: 200.0 + 80.0 * t.cos(),
+                y: 150.0 + 80.0 * t.sin(),
+                radius: 3.0,
+                hardness: 0.8,
+                color: [0.0, 0.0, 0.0, 1.0],
+                angle: 0.0,
+                roundness: 1.0,
+                _pad: [0.0; 2],
+            }
+        })
+        .collect();
+    paint(ctx, &mut g, &ring);
+    let lined = g.read_pixels(ctx).unwrap();
+    let red = Color::rgba(0.9, 0.1, 0.1, 1.0);
+    assert!(g.fill(ctx, 1, 200.0, 150.0, red, 32, false).unwrap());
+    let filled = g.read_pixels(ctx).unwrap();
+    let at = |px: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let i = (y * w as usize + x) * 4;
+        [px[i], px[i + 1], px[i + 2], px[i + 3]]
+    };
+    assert_eq!(at(&filled, 200, 150)[..3], [230, 26, 26]);
+    assert_eq!(at(&filled, 150, 150)[..3], [230, 26, 26]);
+    assert_eq!(
+        at(&filled, 10, 10),
+        [255, 255, 255, 255],
+        "outside the ring stays white"
+    );
+    assert_eq!(at(&filled, 395, 295), [255, 255, 255, 255]);
+    // Just inside the line the fill tucks under the soft edge: no white gap.
+    for deg in (0..360).step_by(15) {
+        let t = (deg as f32).to_radians();
+        let (x, y) = (200.0 + 76.0 * t.cos(), 150.0 + 76.0 * t.sin());
+        let p = at(&filled, x as usize, y as usize);
+        assert!(
+            p[1] < 200,
+            "white gap inside the line at {deg} degrees: {p:?}"
+        );
+    }
+    assert!(g.undo());
+    assert!(
+        g.read_pixels(ctx).unwrap() == lined,
+        "undo removes the fill exactly"
+    );
+    // Filling everything shown, from outside, on a new empty layer.
+    let top = g.add_layer();
+    assert!(g.fill(ctx, top, 5.0, 5.0, Color::BLACK, 32, true).unwrap());
+    let outside = g.read_pixels(ctx).unwrap();
+    assert_eq!(at(&outside, 5, 5)[..3], [0, 0, 0]);
+    assert_eq!(
+        at(&outside, 200, 150),
+        [255, 255, 255, 255],
+        "inside the ring untouched"
+    );
+    assert!(!g.fill(ctx, top, -1.0, 5.0, Color::BLACK, 32, true).unwrap());
+}

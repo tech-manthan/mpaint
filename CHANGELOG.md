@@ -30,5 +30,9 @@ API; every change is listed here.
 - Eyedropper: `Canvas::pick_color` reads the colour shown at a point from
   the cached composite. C API version 9 adds `mpaint_canvas_pick_color`;
   Flutter adds `MPaintCanvas.pickColor` and `MPaintCanvasView.onPick`.
+- Bucket fill: `mpaint_core::fill::flood_fill` (scanline, tolerance, grows
+  under soft line edges) and `Canvas::fill` on one layer or everything
+  shown. Undoable. C API version 10 adds `mpaint_canvas_fill`; Flutter adds
+  `MPaintCanvas.fill` and `MPaintCanvasView.onTapCanvas`.
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

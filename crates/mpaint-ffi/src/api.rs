@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    9
+    10
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -434,6 +434,27 @@ pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, laye
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas.begin_erase(layer);
+        }
+    })
+}
+
+/// Bucket fill on a layer at a canvas position with the current colour.
+/// `tolerance` is 0 to 255; with `all_layers` the area is found in
+/// everything shown. Undoable; queued like a stroke.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_fill(
+    canvas: *const MpCanvas,
+    layer: u64,
+    x: f32,
+    y: f32,
+    tolerance: u32,
+    all_layers: bool,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas
+                .fill(layer, x, y, tolerance.min(255) as u8, all_layers);
         }
     })
 }
@@ -805,7 +826,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 40] = [
+    let list: [*const c_void; 41] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -846,6 +867,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_set_layer_name as *const c_void,
         mpaint_canvas_begin_smudge as *const c_void,
         mpaint_canvas_pick_color as *const c_void,
+        mpaint_canvas_fill as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -915,6 +937,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 40);
+        assert_eq!(mpaint_symbols(), 41);
     }
 }

@@ -1597,6 +1597,183 @@ impl GpuCanvas {
         }
     }
 
+    /// Bucket fill on `layer` from canvas pixel (`x`, `y`) with `color`.
+    /// The area is found in that layer alone, or in everything shown when
+    /// `all_layers`, among pixels within `tolerance` (0 to 255 per channel)
+    /// of the one tapped, grown by a pixel to tuck under soft line edges.
+    /// Undoable. Returns whether anything was filled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill(
+        &mut self,
+        ctx: &GpuContext,
+        layer: LayerId,
+        x: f32,
+        y: f32,
+        color: Color,
+        tolerance: u8,
+        all_layers: bool,
+    ) -> Result<bool, GpuError> {
+        self.cancel_stroke();
+        if self.layer(layer).is_none() || !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return Ok(false);
+        }
+        let (w, h) = (self.width, self.height);
+        let (px, py) = (x.floor() as u32, y.floor() as u32);
+        if px >= w || py >= h {
+            return Ok(false);
+        }
+        let ts = TILE_SIZE as usize;
+        // The picture the area is found in.
+        let source = if all_layers {
+            self.read_pixels(ctx)?
+        } else {
+            let mut img = vec![0u8; w as usize * h as usize * 4];
+            let tiles = self
+                .read_layers(ctx)?
+                .into_iter()
+                .find(|l| l.id == layer)
+                .map(|l| l.tiles)
+                .unwrap_or_default();
+            for (tc, data) in tiles {
+                let (ox, oy) = (tc.x as usize * ts, tc.y as usize * ts);
+                for row in 0..ts {
+                    let cy = oy + row;
+                    if cy >= h as usize || ox >= w as usize {
+                        continue;
+                    }
+                    let n = ts.min(w as usize - ox) * 4;
+                    let dst = (cy * w as usize + ox) * 4;
+                    if let (Some(d), Some(s)) = (
+                        img.get_mut(dst..dst + n),
+                        data.get(row * ts * 4..row * ts * 4 + n),
+                    ) {
+                        d.copy_from_slice(s);
+                    }
+                }
+            }
+            img
+        };
+        let mask = mpaint_core::fill::flood_fill(w, h, &source, px, py, tolerance, 1);
+        // Tiles with something to fill.
+        let (gw, gh) = TileCoord::grid_size(w, h);
+        let mut touched = Vec::new();
+        for ty in 0..gh {
+            for tx in 0..gw {
+                let (ox, oy) = (tx as usize * ts, ty as usize * ts);
+                let any = (oy..(oy + ts).min(h as usize)).any(|yy| {
+                    let a = yy * w as usize + ox;
+                    let b = yy * w as usize + (ox + ts).min(w as usize);
+                    mask.get(a..b).is_some_and(|r| r.contains(&255))
+                });
+                if any {
+                    touched.push(TileCoord::new(tx as i32, ty as i32));
+                }
+            }
+        }
+        if touched.is_empty() {
+            return Ok(false);
+        }
+        // The layer's own tiles there, to paint over.
+        let existing: Vec<(TileCoord, Option<Slot>)> = touched
+            .iter()
+            .map(|tc| {
+                (
+                    *tc,
+                    self.layer(layer).and_then(|l| l.tiles.get(tc)).copied(),
+                )
+            })
+            .collect();
+        let present: Vec<Slot> = existing.iter().filter_map(|(_, s)| *s).collect();
+        let mut current = self.read_slots(ctx, &present)?.into_iter();
+        let fill = color.sanitized().premultiplied();
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut before = Vec::new();
+        let mut writes = Vec::new();
+        for (tc, slot) in existing {
+            let mut data = match slot {
+                Some(_) => current.next().unwrap_or_else(|| vec![0; TILE_BYTES]),
+                None => vec![0; TILE_BYTES],
+            };
+            let (ox, oy) = (tc.x as usize * ts, tc.y as usize * ts);
+            for row in 0..ts {
+                let cy = oy + row;
+                if cy >= h as usize {
+                    break;
+                }
+                for col in 0..ts.min(w as usize - ox) {
+                    if mask.get(cy * w as usize + ox + col) != Some(&255) {
+                        continue;
+                    }
+                    let i = (row * ts + col) * 4;
+                    if let Some(p) = data.get_mut(i..i + 4) {
+                        let k = 1.0 - fill[3];
+                        for (c, v) in p.iter_mut().enumerate() {
+                            let src = fill.get(c).copied().unwrap_or(0.0);
+                            *v = ((src + f32::from(*v) / 255.0 * k).clamp(0.0, 1.0) * 255.0).round()
+                                as u8;
+                        }
+                    }
+                }
+            }
+            before.push((tc, self.snapshot_tile(&ctx.device, &mut enc, layer, tc)));
+            let target = match slot {
+                Some(s) => s,
+                None => match self.layer_pool.alloc(&ctx.device, &mut enc) {
+                    Some(s) => {
+                        if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) {
+                            l.tiles.insert(tc, s);
+                        }
+                        s
+                    }
+                    None => {
+                        log::warn!("mpaint-gpu: layer tile pool full");
+                        continue;
+                    }
+                },
+            };
+            writes.push((target, data));
+            self.dirty.insert(tc);
+        }
+        // Snapshots and clears first, then the new pixels.
+        ctx.queue.submit([enc.finish()]);
+        for (slot, data) in &writes {
+            self.write_tile(ctx, *slot, data);
+        }
+        self.push_history(HistoryEntry::Tiles {
+            layer,
+            tiles: before,
+        });
+        Ok(true)
+    }
+
+    fn write_tile(&self, ctx: &GpuContext, slot: Slot, data: &[u8]) {
+        if let Some(page) = self.layer_pool.page(slot.page) {
+            ctx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &page.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: slot.layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(TILE_SIZE * 4),
+                    rows_per_image: Some(TILE_SIZE),
+                },
+                wgpu::Extent3d {
+                    width: TILE_SIZE,
+                    height: TILE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
     /// The colour shown at canvas pixel (`x`, `y`): every visible layer over
     /// the background, as straight RGBA8, for the eyedropper. A stroke in
     /// progress counts. Outside the canvas gives `None`.

@@ -109,6 +109,7 @@ enum Command {
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
     Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
+    Fill(LayerId, f32, f32, u8, bool),
     Shutdown,
 }
 
@@ -418,6 +419,14 @@ impl Canvas {
         crate::write_document(&self.document()?, path, transparent)
     }
 
+    /// Bucket fill on `layer` at canvas position (`x`, `y`) with the current
+    /// colour. The area is found in that layer, or in everything shown when
+    /// `all_layers`, among colours within `tolerance` (0 to 255) of the
+    /// tapped one. Undoable. Slow on big canvases (it reads them back).
+    pub fn fill(&self, layer: LayerId, x: f32, y: f32, tolerance: u8, all_layers: bool) {
+        self.send(Command::Fill(layer, x, y, tolerance, all_layers));
+    }
+
     /// The colour shown at canvas position (`x`, `y`), for an eyedropper:
     /// all visible layers over the background. `None` outside the canvas.
     /// Waits for queued work first.
@@ -661,6 +670,16 @@ impl Worker {
                 // and stats() once it returns.
                 self.publish_counters();
                 let _ = reply.send(self.gpu.read_pixels(&self.ctx).map_err(Error::from));
+            }
+            Command::Fill(layer, x, y, tolerance, all) => {
+                self.stroke = None;
+                match self
+                    .gpu
+                    .fill(&self.ctx, layer, x, y, self.color, tolerance, all)
+                {
+                    Ok(changed) => self.dirty |= changed,
+                    Err(e) => log::warn!("mpaint: fill failed: {e}"),
+                }
             }
             Command::Pick(x, y, reply) => {
                 let picked = self

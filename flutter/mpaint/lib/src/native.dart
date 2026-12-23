@@ -143,6 +143,11 @@ class Native {
             Bool Function(Pointer<Void>, Float, Float, Pointer<Uint32>),
             bool Function(Pointer<Void>, double, double, Pointer<Uint32>)
           >('mpaint_canvas_pick_color'),
+      fill = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool),
+            void Function(Pointer<Void>, int, double, double, int, bool)
+          >('mpaint_canvas_fill'),
       beginSmudge = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_smudge',
       ),
@@ -269,6 +274,7 @@ class Native {
   final void Function(Pointer<Void>, Pointer<Float>, int) pushSamples;
   final void Function(Pointer<Void>, int) beginErase;
   final void Function(Pointer<Void>, int) beginSmudge;
+  final void Function(Pointer<Void>, int, double, double, int, bool) fill;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;
   final void Function(Pointer<Void>) redo;
