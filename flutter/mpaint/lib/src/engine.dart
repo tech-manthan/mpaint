@@ -1,7 +1,8 @@
-import 'dart:ffi';
+import 'dart:ffi' hide Size;
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' show Color, Offset, Rect;
+import 'dart:ui' show Color, Offset, Rect, Size;
 
 import 'package:ffi/ffi.dart';
 
@@ -112,6 +113,69 @@ class MPaintStats {
   /// Time from samples reaching the engine to their frame being drawn,
   /// averaged. Platform input delay and display scan-out come on top.
   final double inputToFrameMs, inputToFrameMaxMs, frameMs;
+}
+
+/// How strokes repeat; see [MPaintSymmetry].
+enum MPaintSymmetryKind {
+  off,
+
+  /// Mirrored left and right of an up-down line.
+  vertical,
+
+  /// Mirrored above and below a left-right line.
+  horizontal,
+
+  /// Both mirrors: four copies.
+  quadrant,
+
+  /// Turned round the centre [MPaintSymmetry.count] times.
+  radial,
+
+  /// Turned like [radial], each copy mirrored too.
+  kaleidoscope,
+}
+
+/// Strokes repeated mirrored or turned round [center] (canvas pixels).
+class MPaintSymmetry {
+  const MPaintSymmetry(this.kind, {required this.center, this.count = 6});
+
+  static const off = MPaintSymmetry(MPaintSymmetryKind.off, center: Offset.zero);
+
+  final MPaintSymmetryKind kind;
+  final Offset center;
+
+  /// Copies for [MPaintSymmetryKind.radial] and kaleidoscope, 2 to 64.
+  final int count;
+
+  bool get isOff => kind == MPaintSymmetryKind.off;
+
+  MPaintSymmetry copyWith({MPaintSymmetryKind? kind, Offset? center, int? count}) =>
+      MPaintSymmetry(kind ?? this.kind, center: center ?? this.center, count: count ?? this.count);
+
+  /// Lines that show where the symmetry works, in canvas pixels.
+  List<(Offset, Offset)> guides(Size canvas) {
+    final c = center;
+    final vertical = (Offset(c.dx, 0), Offset(c.dx, canvas.height));
+    final horizontal = (Offset(0, c.dy), Offset(canvas.width, c.dy));
+    final reach = canvas.longestSide * 2;
+    final n = count.clamp(2, 64);
+    return switch (kind) {
+      MPaintSymmetryKind.off => const [],
+      MPaintSymmetryKind.vertical => [vertical],
+      MPaintSymmetryKind.horizontal => [horizontal],
+      MPaintSymmetryKind.quadrant => [vertical, horizontal],
+      MPaintSymmetryKind.radial || MPaintSymmetryKind.kaleidoscope => [
+        for (var i = 0; i < n; i++) (c, c + Offset.fromDirection(-math.pi / 2 + i * 2 * math.pi / n, reach)),
+      ],
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is MPaintSymmetry && other.kind == kind && other.center == center && other.count == count;
+
+  @override
+  int get hashCode => Object.hash(kind, center, count);
 }
 
 /// What a stroke snapped to; see [MPaintCanvas.snapShape].
@@ -481,6 +545,18 @@ class MPaintCanvas {
   set predictionMs(double ms) {
     _check();
     _n.setPrediction(handle, ms);
+  }
+
+  MPaintSymmetry _symmetry = MPaintSymmetry.off;
+
+  /// Repeats the following strokes mirrored or turned; painting and erasing
+  /// repeat, smudging doesn't.
+  MPaintSymmetry get symmetry => _symmetry;
+
+  set symmetry(MPaintSymmetry s) {
+    _check();
+    _symmetry = s;
+    _n.setSymmetry(handle, s.kind.index, s.count.clamp(2, 64), s.center.dx, s.center.dy);
   }
 
   /// QuickShape: turns the stroke in progress into the line, ellipse or box

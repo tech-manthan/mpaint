@@ -724,3 +724,47 @@ fn quickshape_straightens_lines_and_rounds_circles() {
     c.undo();
     assert!(c.snapshot().unwrap().iter().all(|v| *v == 255));
 }
+
+#[test]
+fn symmetry_repeats_strokes() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(400, 300).background(Color::WHITE))
+        .unwrap();
+    canvas.set_brush(Brush {
+        smoothing: 0.0,
+        radius: 4.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::BLACK);
+    canvas.set_symmetry(mpaint::Symmetry::new(
+        mpaint::SymmetryKind::Quadrant,
+        mpaint::Point::new(200.0, 150.0),
+    ));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..20)
+            .map(|i| PenSample::new(40.0 + i as f32 * 4.0, 40.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let px = canvas.snapshot().unwrap();
+    let at = |x: usize, y: usize| px[(y * 400 + x) * 4];
+    for (x, y) in [(60, 40), (340, 40), (60, 260), (340, 260)] {
+        assert!(at(x, y) < 60, "copy at {x},{y} is {}", at(x, y));
+    }
+    assert_eq!(at(200, 150), 255);
+    // One undo step takes all four copies.
+    canvas.undo();
+    assert!(canvas.snapshot().unwrap().iter().all(|v| *v == 255));
+    // Turned off, a stroke is drawn once.
+    canvas.set_symmetry(mpaint::Symmetry::default());
+    canvas.begin_stroke(1);
+    canvas.push_samples(vec![
+        PenSample::new(60.0, 40.0, 1.0),
+        PenSample::new(70.0, 40.0, 1.0),
+    ]);
+    canvas.end_stroke();
+    let px = canvas.snapshot().unwrap();
+    assert!(px[(40 * 400 + 65) * 4] < 60 && px[(260 * 400 + 335) * 4] == 255);
+}

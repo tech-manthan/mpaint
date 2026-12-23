@@ -123,6 +123,8 @@ uint32_t mpaint_canvas_background(const MpCanvas *canvas);
 void mpaint_canvas_set_background(const MpCanvas *canvas, uint32_t argb);
 /* How far ahead of the pen (ms) a painting stroke is guessed; 0 is off, at most 50. */
 void mpaint_canvas_set_prediction(const MpCanvas *canvas, float ms);
+/* Repeats strokes: kind 0 off, 1 left-right, 2 top-bottom, 3 both, 4 radial (count), 5 kaleidoscope (count). */
+void mpaint_canvas_set_symmetry(const MpCanvas *canvas, uint32_t kind, uint32_t count, float center_x, float center_y);
 /* QuickShape: the stroke in progress becomes a line (1), ellipse (2) or box (3); 0 leaves it. */
 uint32_t mpaint_canvas_snap_shape(const MpCanvas *canvas);
 /* Caps the bytes layers and undo history may take (at least 16 MiB); old undo steps go first. */

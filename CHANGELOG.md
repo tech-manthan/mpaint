@@ -97,6 +97,13 @@ API; every change is listed here.
   keeps following the pen. C API version 16 adds `mpaint_canvas_snap_shape`;
   Flutter adds `MPaintCanvas.snapShape` and `MPaintCanvasView.onShapeSnapped`,
   which snaps when the pen rests half a second before lifting.
+- Symmetry: `mpaint_core::Symmetry` repeats every dab mirrored left-right,
+  top-bottom, four ways, turned round a centre (radial, 2 to 64 copies) or
+  turned and mirrored (kaleidoscope). `Canvas::set_symmetry` applies it to
+  painting and erasing (not smudge), with one undo step per stroke. C API
+  version 17 adds `mpaint_canvas_set_symmetry`; Flutter adds
+  `MPaintSymmetry`, `MPaintCanvas.symmetry` and guide lines in
+  `MPaintCanvasView`.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.

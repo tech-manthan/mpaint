@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
-use mpaint_core::{Brush, Color, PenSample, Shape, StrokeBuilder, StrokeOptions, ViewTransform};
+use mpaint_core::{
+    Brush, Color, PenSample, Shape, StrokeBuilder, StrokeOptions, Symmetry, ViewTransform,
+};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -130,6 +132,7 @@ enum Command {
     SetPrediction(f32),
     SetMemoryBudget(u64),
     SnapShape(Sender<u32>),
+    SetSymmetry(Symmetry),
     Redraw,
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
@@ -243,6 +246,7 @@ impl Canvas {
             stroke_mode: None,
             stroke_samples: Vec::new(),
             shape: None,
+            symmetry: Symmetry::default(),
             pending_dabs: Vec::new(),
             latencies: Vec::new(),
         };
@@ -384,6 +388,12 @@ impl Canvas {
     /// [`DEFAULT_PREDICTION_MS`].
     pub fn set_prediction(&self, ms: f32) {
         self.send(Command::SetPrediction(ms));
+    }
+
+    /// Repeats every following stroke mirrored or turned round a centre
+    /// (see [`Symmetry`]). Painting and erasing repeat; smudging doesn't.
+    pub fn set_symmetry(&self, symmetry: Symmetry) {
+        self.send(Command::SetSymmetry(symmetry));
     }
 
     /// QuickShape: turns the stroke in progress into the line, ellipse or
@@ -648,6 +658,7 @@ struct Worker {
     stroke_samples: Vec<PenSample>,
     /// The shape the stroke snapped to, and the pressure it is drawn with.
     shape: Option<(Shape, f32)>,
+    symmetry: Symmetry,
 }
 
 impl Worker {
@@ -693,8 +704,19 @@ impl Worker {
     fn flush_dabs(&mut self) {
         if !self.pending_dabs.is_empty() {
             let dabs = std::mem::take(&mut self.pending_dabs);
+            let dabs = self.mirrored(dabs);
             self.gpu.stamp(&self.ctx, &dabs);
             self.dirty = true;
+        }
+    }
+
+    /// The dabs with their symmetric copies. Smudge gets none: each smudge
+    /// dab carries paint from the one before it.
+    fn mirrored(&self, dabs: Vec<mpaint_core::Dab>) -> Vec<mpaint_core::Dab> {
+        match self.stroke_mode {
+            Some((_, StrokeMode::Smudge)) => dabs,
+            _ if self.symmetry.is_off() => dabs,
+            _ => self.symmetry.apply(&dabs),
         }
     }
 
@@ -751,6 +773,7 @@ impl Worker {
         if let Some(b) = self.stroke.as_mut() {
             let dabs = b.push(&shape.samples(pressure, step));
             self.pending_dabs.clear();
+            let dabs = self.mirrored(dabs);
             self.gpu.stamp(&self.ctx, &dabs);
         }
         self.dirty = true;
@@ -768,6 +791,7 @@ impl Worker {
         // At most about 48 screen pixels ahead, whatever the zoom.
         let max_px = 48.0 / self.view.scale().max(0.05);
         let dabs = b.preview(self.predict_ms, max_px);
+        let dabs = self.mirrored(dabs);
         self.gpu.stamp_preview(&self.ctx, &dabs);
     }
 
@@ -905,11 +929,16 @@ impl Worker {
                 }
             }
             Command::EndStroke => {
-                self.stroke_mode = None;
+                let mode = self.stroke_mode.take().map(|(_, m)| m);
                 self.stroke_samples.clear();
                 self.shape = None;
                 if let Some(mut b) = self.stroke.take() {
                     let dabs = b.finish();
+                    let dabs = if mode == Some(StrokeMode::Smudge) {
+                        dabs
+                    } else {
+                        self.symmetry.apply(&dabs)
+                    };
                     self.gpu.stamp(&self.ctx, &dabs);
                     self.gpu.end_stroke(&self.ctx);
                     self.dirty = true;
@@ -971,6 +1000,7 @@ impl Worker {
                 }
             }
             Command::SetMemoryBudget(bytes) => self.gpu.set_memory_budget(bytes),
+            Command::SetSymmetry(sym) => self.symmetry = sym,
             Command::SetPrediction(ms) => {
                 self.predict_ms = if ms.is_finite() {
                     ms.clamp(0.0, 50.0)

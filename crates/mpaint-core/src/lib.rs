@@ -34,6 +34,7 @@ pub mod selection;
 pub mod shape;
 pub mod smoothing;
 pub mod stroke;
+pub mod symmetry;
 pub mod tile;
 pub mod view;
 
@@ -47,5 +48,6 @@ pub use predict::Predictor;
 pub use shape::Shape;
 pub use smoothing::Smoother;
 pub use stroke::{StrokeBuilder, StrokeOptions};
+pub use symmetry::{Symmetry, SymmetryKind};
 pub use tile::{TILE_SIZE, TileCoord};
 pub use view::ViewTransform;

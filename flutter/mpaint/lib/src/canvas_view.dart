@@ -46,6 +46,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onHoldPickEnd,
     this.onFourFingerTap,
     this.onShapeSnapped,
+    this.symmetry = MPaintSymmetry.off,
     this.panWithMouse = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
@@ -101,6 +102,10 @@ class MPaintCanvasView extends StatefulWidget {
   final VoidCallback? onFourFingerTap;
   final bool tapGestures;
   final Color deskColor;
+
+  /// Draws faint lines where [MPaintCanvas.symmetry] repeats strokes. Pass
+  /// the same value as the canvas's.
+  final MPaintSymmetry symmetry;
 
   /// QuickShape: when set, holding the pen still for half a second at the
   /// end of a stroke turns it into the line, ellipse or box it looks like,
@@ -266,7 +271,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   @override
   void didUpdateWidget(MPaintCanvasView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.selectionOutlines, widget.selectionOutlines)) _overlay.value++;
+    if (!identical(oldWidget.selectionOutlines, widget.selectionOutlines) || oldWidget.symmetry != widget.symmetry) {
+      _overlay.value++;
+    }
     if (oldWidget.onLasso != null && widget.onLasso == null && _lasso != null) {
       _lasso = null;
       _lassoing = null;
@@ -687,9 +694,26 @@ class _OutlinePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final outlines = [...state.widget.selectionOutlines, if (state._lasso != null) state._lasso!];
-    if (outlines.isEmpty) return;
     final dpr = state._dpr;
     final view = state._view;
+    final sym = state.widget.symmetry;
+    if (!sym.isOff) {
+      final c = state.widget.canvas;
+      final guide = Paint()
+        ..color = const Color(0x991E6FD9)
+        ..strokeWidth = 1.2;
+      final clip = Offset.zero & Size(c.width.toDouble(), c.height.toDouble());
+      canvas.save();
+      // Keep the lines on the canvas.
+      final corners = [clip.topLeft, clip.topRight, clip.bottomRight, clip.bottomLeft];
+      canvas.clipPath(Path()..addPolygon([for (final p in corners) view.apply(p) / dpr], true));
+      for (final (a, b) in sym.guides(clip.size)) {
+        canvas.drawLine(view.apply(a) / dpr, view.apply(b) / dpr, guide);
+      }
+      canvas.drawCircle(view.apply(sym.center) / dpr, 4, guide);
+      canvas.restore();
+    }
+    if (outlines.isEmpty) return;
     final black = Paint()
       ..color = const Color(0xFF000000)
       ..style = PaintingStyle.stroke

@@ -75,6 +75,13 @@ void main() {
     canvas.pushSamples(line);
     expect(canvas.snapShape(), MPaintShape.line);
     canvas.endStroke();
+    // Symmetry is remembered and its guides cross the canvas.
+    final quad = MPaintSymmetry(MPaintSymmetryKind.quadrant, center: const Offset(150, 60));
+    canvas.symmetry = quad;
+    expect(canvas.symmetry, quad);
+    expect(quad.guides(const Size(300, 120)).length, 2);
+    expect(quad.copyWith(kind: MPaintSymmetryKind.radial, count: 8).guides(const Size(300, 120)).length, 8);
+    canvas.symmetry = MPaintSymmetry.off;
     canvas.snapshot();
     expect(canvas.memory.budget, 64 << 20);
     expect(canvas.memory.tight, isFalse);

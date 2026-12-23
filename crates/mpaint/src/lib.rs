@@ -29,7 +29,7 @@ pub use canvas::{
 pub use mpaint_core::selection::{Selection, SelectionBounds};
 pub use mpaint_core::{
     BlendMode, Brush, BrushPreset, Color, Dab, PenSample, Point, PointerKind, PressureCurve, Rect,
-    ViewTransform,
+    Shape, Symmetry, SymmetryKind, ViewTransform,
 };
 pub use mpaint_format::{self as format, Document, FileKind, FormatError, LayerData};
 pub use mpaint_gpu::{GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};

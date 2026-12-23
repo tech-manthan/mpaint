@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    16
+    17
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -585,6 +585,37 @@ pub unsafe extern "C" fn mpaint_canvas_set_prediction(canvas: *const MpCanvas, m
     })
 }
 
+/// Repeats strokes: `kind` 0 off, 1 left-right mirror, 2 top-bottom mirror,
+/// 3 both, 4 turned `count` times round the centre, 5 the same with each copy
+/// mirrored. The centre is in canvas pixels.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_symmetry(
+    canvas: *const MpCanvas,
+    kind: u32,
+    count: u32,
+    center_x: f32,
+    center_y: f32,
+) {
+    guard((), || {
+        use mpaint::SymmetryKind as K;
+        let kind = match kind {
+            1 => K::Vertical,
+            2 => K::Horizontal,
+            3 => K::Quadrant,
+            4 => K::Radial(count),
+            5 => K::Kaleidoscope(count),
+            _ => K::Off,
+        };
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_symmetry(mpaint::Symmetry::new(
+                kind,
+                mpaint::Point::new(center_x, center_y),
+            ));
+        }
+    })
+}
+
 /// QuickShape: turns the stroke in progress into the line (1), ellipse (2)
 /// or box (3) it looks like, or leaves it (0). Waits for the render thread.
 #[unsafe(no_mangle)]
@@ -1045,7 +1076,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 55] = [
+    let list: [*const c_void; 56] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1101,6 +1132,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_set_memory_budget as *const c_void,
         mpaint_canvas_memory as *const c_void,
         mpaint_canvas_snap_shape as *const c_void,
+        mpaint_canvas_set_symmetry as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1170,6 +1202,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 55);
+        assert_eq!(mpaint_symbols(), 56);
     }
 }
