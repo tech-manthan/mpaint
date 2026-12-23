@@ -91,6 +91,7 @@ enum Command {
     BeginStroke(LayerId, StrokeMode),
     AddLayer(LayerId, usize),
     DuplicateLayer(LayerId, LayerId),
+    SetBackground(Color),
     RemoveLayer(LayerId),
     MoveLayer(LayerId, usize),
     SetLayerProps(LayerId, LayerProps, bool),
@@ -154,7 +155,8 @@ pub struct Canvas {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     size: (u32, u32),
-    background: Color,
+    /// The paper colour, as last set.
+    background: Mutex<Color>,
     next_layer: AtomicU64,
 }
 
@@ -227,7 +229,7 @@ impl Canvas {
             shared,
             thread: Some(thread),
             size: (spec.width, spec.height),
-            background: spec.background.sanitized(),
+            background: Mutex::new(spec.background.sanitized()),
             next_layer,
         })
     }
@@ -280,6 +282,21 @@ impl Canvas {
         }
         self.send(Command::DuplicateLayer(layer, id));
         id
+    }
+
+    /// The paper colour under every layer.
+    pub fn background(&self) -> Color {
+        self.background.lock().map(|c| *c).unwrap_or(Color::WHITE)
+    }
+
+    /// Changes the paper colour (not an undo step). It is saved with the
+    /// drawing.
+    pub fn set_background(&self, c: Color) {
+        let c = c.sanitized();
+        if let Ok(mut b) = self.background.lock() {
+            *b = c;
+        }
+        self.send(Command::SetBackground(c));
     }
 
     /// Removes a layer. Undoable. The last layer stays.
@@ -431,7 +448,7 @@ impl Canvas {
         Ok(Document {
             width: self.size.0,
             height: self.size.1,
-            background: self.background,
+            background: self.background(),
             layers: layers
                 .into_iter()
                 .map(|l| LayerData {
@@ -724,6 +741,10 @@ impl Worker {
             }
             Command::SetHistoryLimit(n) => self.gpu.set_history_limit(n),
             Command::AddLayer(id, index) => self.dirty |= self.gpu.insert_layer(id, index),
+            Command::SetBackground(c) => {
+                self.gpu.set_background(c);
+                self.dirty = true;
+            }
             Command::DuplicateLayer(source, id) => {
                 self.stroke = None;
                 self.dirty |= self.gpu.duplicate_layer(&self.ctx, source, id);

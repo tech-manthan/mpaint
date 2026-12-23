@@ -54,6 +54,11 @@ void main() {
     expect(canvas.pickColor(const Offset(40, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
     expect(canvas.selectionBounds, isNull);
     expect(px[(50 * 200 + 100) * 4], lessThan(40));
+    // The paper colour can change.
+    canvas.background = const Color(0xFF9A9AA0);
+    expect(canvas.background, const Color(0xFF9A9AA0));
+    expect(canvas.pickColor(const Offset(5, 5))!.toARGB32(), 0xFF9A9AA0);
+    canvas.background = const Color(0xFFFFFFFF);
     // A duplicate sits above with the same pixels; undo removes it.
     final copy = canvas.duplicateLayer(canvas.layers.first.id);
     canvas.pickColor(Offset.zero); // waits for the queue

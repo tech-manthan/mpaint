@@ -41,6 +41,9 @@ class MPaintCanvasView extends StatefulWidget {
     this.onLayerTransform,
     this.onLasso,
     this.selectionOutlines = const [],
+    this.onHoldPick,
+    this.onHoldPickEnd,
+    this.onFourFingerTap,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -85,6 +88,14 @@ class MPaintCanvasView extends StatefulWidget {
   /// Outlines in canvas pixels drawn over the canvas as a dashed line, to
   /// show what is selected.
   final List<List<Offset>> selectionOutlines;
+
+  /// When set, holding the pen or finger still on the canvas for a moment
+  /// drops that stroke and picks colours instead until it lifts.
+  final ValueChanged<Color>? onHoldPick;
+  final VoidCallback? onHoldPickEnd;
+
+  /// A tap with four fingers (when [tapGestures] is on).
+  final VoidCallback? onFourFingerTap;
   final bool tapGestures;
   final Color deskColor;
 
@@ -109,6 +120,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   final ValueNotifier<int> _overlay = ValueNotifier(0);
   int? _lassoing;
   List<Offset>? _lasso;
+
+  /// Touch and hold to pick a colour.
+  Timer? _holdTimer;
+  Offset _holdAt = Offset.zero, _holdLast = Offset.zero;
+  bool _holdPicking = false;
   bool _userMoved = false;
   double _dpr = 1;
 
@@ -186,6 +202,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     _releasing[handle] = done;
     unawaited(done.whenComplete(() => _releasing.remove(handle)));
     _overlay.dispose();
+    _holdTimer?.cancel();
     super.dispose();
   }
 
@@ -332,6 +349,20 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       final erase = widget.eraser || e.kind == PointerDeviceKind.invertedStylus;
       widget.canvas.beginStroke(layer: widget.layer, erase: erase, smudge: widget.smudge && !erase);
       _push(e);
+      if (widget.onHoldPick != null) {
+        final pointer = e.pointer;
+        _holdAt = e.localPosition;
+        _holdLast = e.localPosition;
+        _holdTimer?.cancel();
+        _holdTimer = Timer(const Duration(milliseconds: 450), () {
+          if (!mounted || _drawing != pointer) return;
+          widget.canvas.cancelStroke();
+          _drawing = null;
+          _picking = pointer;
+          _holdPicking = true;
+          _pick(_holdLast, force: true);
+        });
+      }
     }
   }
 
@@ -349,10 +380,21 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (!force && now - _lastPick < const Duration(milliseconds: 30)) return;
     _lastPick = now;
     final c = widget.canvas.pickColor(_toCanvas.apply(local * _dpr));
-    if (c != null) widget.onPick?.call(c);
+    if (c != null) (_holdPicking ? widget.onHoldPick : widget.onPick)?.call(c);
+  }
+
+  /// The layer transform being shown (canvas to canvas) while
+  /// [MPaintCanvasView.transformLayer] is on.
+  ViewTransform get layerTransform => _xf;
+
+  /// Replaces the layer transform, as a Flip or Reset button would.
+  void setLayerTransform(ViewTransform t) {
+    _xfStart = t;
+    _setLayerTransform(t);
   }
 
   void _startGesture(int a, int b) {
+    _holdTimer?.cancel();
     // In transform mode the fingers move the layer from where it is now.
     _xfStart = _xf;
     _xfDrag = null;
@@ -368,6 +410,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (origin != null && (e.localPosition * _dpr - origin).distance > 12 * _dpr) _tapMoved = true;
     if (e.pointer == _drawing) {
       _push(e);
+      _holdLast = e.localPosition;
+      if ((e.localPosition - _holdAt).distance > 8) _holdTimer?.cancel();
       return;
     }
     if (e.pointer == _picking) {
@@ -421,6 +465,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       if (widget.tapGestures && !widget.transformLayer && quick && !_tapMoved && !cancelled) {
         if (_tapFingers == 2) widget.canvas.undo();
         if (_tapFingers == 3) widget.canvas.redo();
+        if (_tapFingers == 4) widget.onFourFingerTap?.call();
       }
     }
     if (e.pointer == _xfDrag) _xfDrag = null;
@@ -440,8 +485,14 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (e.pointer == _picking) {
       if (!cancelled) _pick(e.localPosition, force: true);
       _picking = null;
-      widget.onPickEnd?.call();
+      if (_holdPicking) {
+        _holdPicking = false;
+        widget.onHoldPickEnd?.call();
+      } else {
+        widget.onPickEnd?.call();
+      }
     }
+    if (e.pointer == _drawing) _holdTimer?.cancel();
     if (e.pointer == _drawing) {
       if (cancelled) {
         widget.canvas.cancelStroke();

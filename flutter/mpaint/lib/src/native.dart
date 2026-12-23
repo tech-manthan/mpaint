@@ -169,6 +169,12 @@ class Native {
       duplicateLayer = lib.lookupFunction<Uint64 Function(Pointer<Void>, Uint64), int Function(Pointer<Void>, int)>(
         'mpaint_canvas_duplicate_layer',
       ),
+      background = lib.lookupFunction<Uint32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+        'mpaint_canvas_background',
+      ),
+      setBackground = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_set_background',
+      ),
       clearSelected = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_clear_selected',
       ),
@@ -312,6 +318,8 @@ class Native {
   final bool Function(Pointer<Void>, Pointer<Uint32>) selectionBounds;
   final void Function(Pointer<Void>, int) clearSelected;
   final int Function(Pointer<Void>, int) duplicateLayer;
+  final int Function(Pointer<Void>) background;
+  final void Function(Pointer<Void>, int) setBackground;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;
   final void Function(Pointer<Void>) redo;

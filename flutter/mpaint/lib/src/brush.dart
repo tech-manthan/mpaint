@@ -129,6 +129,9 @@ class BrushSettings {
     double? hardness,
     double? spacing,
     double? smoothing,
+    double? angle,
+    double? roundness,
+    double? tiltShape,
     double? grain,
     double? grainScale,
   }) => BrushSettings(
@@ -142,9 +145,9 @@ class BrushSettings {
     flowMin: flowMin ?? this.flowMin,
     flowGamma: flowGamma,
     smoothing: smoothing ?? this.smoothing,
-    angle: angle,
-    roundness: roundness,
-    tiltShape: tiltShape,
+    angle: angle ?? this.angle,
+    roundness: roundness ?? this.roundness,
+    tiltShape: tiltShape ?? this.tiltShape,
     grain: grain ?? this.grain,
     grainScale: grainScale ?? this.grainScale,
   );

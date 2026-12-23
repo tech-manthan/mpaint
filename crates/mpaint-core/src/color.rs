@@ -34,6 +34,13 @@ impl Color {
         Self::from_rgba8(r, g, b, a)
     }
 
+    /// Packs to 0xAARRGGBB, rounding each channel to 8 bits.
+    pub fn to_argb32(self) -> u32 {
+        let c = self.sanitized();
+        let q = |v: f32| (v * 255.0).round() as u8;
+        u32::from_be_bytes([q(c.a), q(c.r), q(c.g), q(c.b)])
+    }
+
     /// Clamps every channel into 0..=1 and replaces NaN with 0.
     pub fn sanitized(self) -> Self {
         let c = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
@@ -52,6 +59,7 @@ mod tests {
     #[test]
     fn argb_unpacks() {
         let c = Color::from_argb32(0xFF_FF_00_80);
+        assert_eq!(c.to_argb32(), 0xFF_FF_00_80);
         assert_eq!(c.a, 1.0);
         assert_eq!(c.r, 1.0);
         assert_eq!(c.g, 0.0);

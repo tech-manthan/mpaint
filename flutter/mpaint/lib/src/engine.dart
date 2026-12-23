@@ -460,6 +460,18 @@ class MPaintCanvas {
     }
   }
 
+  /// The paper colour under every layer.
+  Color get background {
+    _check();
+    return Color(_n.background(handle));
+  }
+
+  /// Changes the paper colour. Not an undo step; saved with the drawing.
+  set background(Color c) {
+    _check();
+    _n.setBackground(handle, c.toARGB32());
+  }
+
   /// Adds a copy of [layer] (pixels, opacity, blend, visibility and name
   /// plus " copy") just above it and returns the copy's id. Undoable.
   int duplicateLayer(int layer) {

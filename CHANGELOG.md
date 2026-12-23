@@ -52,6 +52,13 @@ API; every change is listed here.
 - Duplicate layer: `Canvas::duplicate_layer` copies a layer's tiles,
   properties and name just above it, as one undo step. C API version 13
   adds `mpaint_canvas_duplicate_layer`; Flutter adds `duplicateLayer`.
+- Paper colour: `Canvas::background` and `Canvas::set_background` read and
+  change the paper colour; C API adds `mpaint_canvas_background` and
+  `mpaint_canvas_set_background`; Flutter adds `MPaintCanvas.background`.
+- Flutter `MPaintCanvasView`: `onHoldPick` and `onHoldPickEnd` when a finger
+  or pen holds still for 450 ms (the stroke is dropped), `onFourFingerTap`,
+  and `layerTransform` / `setLayerTransform` for move mode.
+- `Brush.copyWith` takes angle, roundness and tilt shape.
 - Smudge draws each dab only inside its own area of each tile (a scissor
   rect), not the whole tile. Flutter's `BrushSettings.copyWith` takes
   `spacing`.
