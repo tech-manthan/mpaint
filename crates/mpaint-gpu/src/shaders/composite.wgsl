@@ -11,10 +11,42 @@ struct CompositeUniform {
     bg: vec4<f32>,
     // tile origin in canvas pixels
     origin: vec4<f32>,
+    // a layer being transformed: map from canvas to source pixels
+    xf_m: vec4<f32>,
+    // tx, ty, 1 when the layer is transformed, unused
+    xf_t: vec4<f32>,
 };
 
 @group(0) @binding(0) var below_tex: texture_2d<f32>;
 @group(0) @binding(1) var grain_tex: texture_2d<f32>;
+// Full-canvas copy of a layer being transformed.
+@group(0) @binding(2) var source_tex: texture_2d<f32>;
+
+// Same as mpaint_cpu's transform: bilinear between texel centres,
+// transparent outside the source.
+fn source_texel(i: vec2<i32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(source_tex));
+    let inside = all(i >= vec2<i32>(0, 0)) && all(i < size);
+    let t = textureLoad(source_tex, clamp(i, vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0);
+    return select(vec4<f32>(0.0), t, inside);
+}
+
+fn source_bilinear(p: vec2<f32>) -> vec4<f32> {
+    let q = p - 0.5;
+    let i0 = vec2<i32>(floor(q));
+    let f = q - floor(q);
+    let a = mix(source_texel(i0), source_texel(i0 + vec2<i32>(1, 0)), f.x);
+    let b = mix(source_texel(i0 + vec2<i32>(0, 1)), source_texel(i0 + vec2<i32>(1, 1)), f.x);
+    return mix(a, b, f.y);
+}
+
+fn transformed_texel(canvas: vec2<f32>) -> vec4<f32> {
+    let src = vec2<f32>(
+        u.xf_m.x * canvas.x + u.xf_m.z * canvas.y + u.xf_t.x,
+        u.xf_m.y * canvas.x + u.xf_m.w * canvas.y + u.xf_t.y,
+    );
+    return source_bilinear(src);
+}
 @group(1) @binding(0) var layer_tiles: texture_2d_array<f32>;
 @group(2) @binding(0) var stroke_tiles: texture_2d_array<f32>;
 @group(3) @binding(0) var<uniform> u: CompositeUniform;
@@ -141,6 +173,7 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let below = select(textureLoad(below_tex, p, 0), u.bg, u.idx.w == 1);
     let layer_texel = textureLoad(layer_tiles, p, max(u.idx.x, 0), 0);
     var src = select(vec4<f32>(0.0), layer_texel, u.idx.x >= 0);
+    src = select(src, transformed_texel(u.origin.xy + pos.xy), u.xf_t.z > 0.5);
     // Paper grain on the live stroke, as fs_merge applies it when merging.
     let gi = vec2<i32>(floor((u.origin.xy + pos.xy) / max(u.f.w, 0.5)));
     let g = textureLoad(grain_tex, ((gi % 256) + 256) % 256, 0).r;

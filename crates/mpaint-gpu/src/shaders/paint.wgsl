@@ -130,6 +130,44 @@ fn fs_smudge(in: StampOut) -> @location(0) vec4<f32> {
     return mix(here, there, k);
 }
 
+// ------------------------------------------------------------- resample ----
+// Writes a layer tile from the full-canvas copy of a layer through a
+// transform, when a move, scale or rotate is applied.
+
+struct ResampleUniform {
+    origin: vec4<f32>,
+    // canvas to source map: a, b, c, d
+    m: vec4<f32>,
+    // tx, ty, unused, unused
+    t: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> rs: ResampleUniform;
+@group(0) @binding(1) var rs_source: texture_2d<f32>;
+
+// Same as composite.wgsl's source_texel and mpaint_cpu's transform.
+fn rs_texel(i: vec2<i32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(rs_source));
+    let inside = all(i >= vec2<i32>(0, 0)) && all(i < size);
+    let t = textureLoad(rs_source, clamp(i, vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0);
+    return select(vec4<f32>(0.0), t, inside);
+}
+
+@fragment
+fn fs_resample(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let canvas = rs.origin.xy + pos.xy;
+    let src = vec2<f32>(
+        rs.m.x * canvas.x + rs.m.z * canvas.y + rs.t.x,
+        rs.m.y * canvas.x + rs.m.w * canvas.y + rs.t.y,
+    );
+    let q = src - 0.5;
+    let i0 = vec2<i32>(floor(q));
+    let f = q - floor(q);
+    let a = mix(rs_texel(i0), rs_texel(i0 + vec2<i32>(1, 0)), f.x);
+    let b = mix(rs_texel(i0 + vec2<i32>(0, 1)), rs_texel(i0 + vec2<i32>(1, 1)), f.x);
+    return mix(a, b, f.y);
+}
+
 // ---------------------------------------------------------------- merge ----
 
 struct MergeUniform {

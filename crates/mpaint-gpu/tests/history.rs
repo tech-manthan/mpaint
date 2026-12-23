@@ -576,3 +576,67 @@ fn bucket_fill_stays_inside_lines_and_undoes() {
     );
     assert!(!g.fill(ctx, top, -1.0, 5.0, Color::BLACK, 32, true).unwrap());
 }
+
+#[test]
+fn transform_matches_cpu_previews_and_undoes() {
+    use mpaint_core::ViewTransform;
+    let Some(ctx) = context() else { return };
+    let (w, h) = (500, 350);
+    let mut g = GpuCanvas::new(ctx, w, h, Color::WHITE).unwrap();
+    let d = dabs(BrushPreset::Ink, 120.0, Color::rgba(0.1, 0.3, 0.8, 1.0));
+    paint(ctx, &mut g, &d);
+    let mut layer = Layer::new();
+    let mut s = StrokeBuffer::new();
+    s.stamp(&d);
+    layer.merge_stroke(&s, 1.0);
+    let before = g.read_pixels(ctx).unwrap();
+
+    // Turn 20 degrees about (250, 175), shrink to 70% and move right.
+    let m = {
+        let r = ViewTransform::new(0.7, 20f32.to_radians(), 0.0, 0.0);
+        let c = r.apply(mpaint_core::Point::new(250.0, 175.0));
+        ViewTransform {
+            tx: 250.0 - c.x + 60.0,
+            ty: 175.0 - c.y + 30.0,
+            ..r
+        }
+    };
+    assert!(g.begin_transform(ctx, 1));
+    assert!(g.is_transforming());
+    g.set_transform(m);
+    let preview = g.read_pixels(ctx).unwrap();
+    assert!(preview != before, "the preview shows the layer moved");
+    assert!(g.end_transform(ctx, true));
+    let applied = g.read_pixels(ctx).unwrap();
+    let worst = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+    assert!(
+        worst(&preview, &applied) <= 1,
+        "preview and result agree: {}",
+        worst(&preview, &applied)
+    );
+    let cpu = composite(
+        w,
+        h,
+        Color::WHITE,
+        &[&layer.transformed(&m.inverse().unwrap(), w, h)],
+        None,
+    );
+    let diff = worst(&applied, &cpu);
+    eprintln!("transform: worst {diff}");
+    assert!(diff <= 2, "GPU and CPU transforms differ by {diff}");
+    assert!(g.undo());
+    assert!(
+        g.read_pixels(ctx).unwrap() == before,
+        "undo puts the layer back exactly"
+    );
+    assert!(g.redo());
+    assert!(g.read_pixels(ctx).unwrap() == applied);
+    // Cancelling changes nothing and adds no undo step.
+    let steps = g.stats().undo_steps;
+    assert!(g.begin_transform(ctx, 1));
+    g.set_transform(ViewTransform::new(2.0, 0.0, -100.0, 0.0));
+    assert!(!g.end_transform(ctx, false));
+    assert!(g.read_pixels(ctx).unwrap() == applied);
+    assert_eq!(g.stats().undo_steps, steps);
+    assert!(!g.begin_transform(ctx, 999), "no such layer");
+}

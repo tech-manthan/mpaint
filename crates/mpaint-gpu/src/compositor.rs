@@ -18,6 +18,10 @@ struct CompositeUniform {
     f: [f32; 4],
     bg: [f32; 4],
     origin: [f32; 4],
+    /// Inverse layer transform a, b, c, d (canvas to source).
+    xf_m: [f32; 4],
+    /// tx, ty, 1 if the layer is shown transformed, unused.
+    xf_t: [f32; 4],
 }
 
 /// One layer's part in a tile.
@@ -29,6 +33,9 @@ pub(crate) struct LayerPass {
     pub stroke: Option<(Slot, f32, (f32, f32))>,
     pub mode: u32,
     pub opacity: f32,
+    /// The layer is being transformed: read it from the transform source
+    /// through this map from canvas to source pixels (a, b, c, d, tx, ty).
+    pub transformed: Option<[f32; 6]>,
 }
 
 /// Rebuild one composite tile from its layers.
@@ -43,6 +50,9 @@ pub(crate) struct Compositor {
     to_scratch: wgpu::RenderPipeline,
     to_target: wgpu::RenderPipeline,
     below_groups: [wgpu::BindGroup; 2],
+    below_bgl: wgpu::BindGroupLayout,
+    grain: wgpu::TextureView,
+    dummy_source: wgpu::TextureView,
     scratch_views: [wgpu::TextureView; 2],
     array_bgl: wgpu::BindGroupLayout,
     uniform_bgl: wgpu::BindGroupLayout,
@@ -78,6 +88,7 @@ impl Compositor {
             entries: &[
                 texture_entry(0, wgpu::TextureViewDimension::D2),
                 texture_entry(1, wgpu::TextureViewDimension::D2),
+                texture_entry(2, wgpu::TextureViewDimension::D2),
             ],
         });
         let array_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -154,23 +165,24 @@ impl Compositor {
         };
         let s0 = scratch("mpaint composite scratch 0").create_view(&Default::default());
         let s1 = scratch("mpaint composite scratch 1").create_view(&Default::default());
-        let below = |v: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("mpaint composite below"),
-                layout: &below_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(v),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(grain),
-                    },
-                ],
+        let dummy_source = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("mpaint transform source dummy"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: LAYER_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
             })
-        };
-        let below_groups = [below(&s0), below(&s1)];
+            .create_view(&Default::default());
+        let below_groups = Self::below_groups(device, &below_bgl, [&s0, &s1], grain, &dummy_source);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mpaint composite uniforms"),
             size: align * 64,
@@ -209,6 +221,9 @@ impl Compositor {
             to_scratch: pipeline(STROKE_FORMAT),
             to_target: pipeline(LAYER_FORMAT),
             below_groups,
+            below_bgl,
+            grain: grain.clone(),
+            dummy_source,
             scratch_views: [s0, s1],
             array_bgl,
             uniform_bgl,
@@ -219,6 +234,52 @@ impl Compositor {
             dummy_stroke_group,
             align,
         }
+    }
+
+    fn below_groups(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        scratch: [&wgpu::TextureView; 2],
+        grain: &wgpu::TextureView,
+        source: &wgpu::TextureView,
+    ) -> [wgpu::BindGroup; 2] {
+        scratch.map(|v| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mpaint composite below"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(v),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(grain),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                ],
+            })
+        })
+    }
+
+    /// Sets the full-canvas copy of a layer being transformed (None when
+    /// no transform is in progress).
+    pub fn set_transform_source(
+        &mut self,
+        device: &wgpu::Device,
+        source: Option<&wgpu::TextureView>,
+    ) {
+        let [s0, s1] = &self.scratch_views;
+        self.below_groups = Self::below_groups(
+            device,
+            &self.below_bgl,
+            [s0, s1],
+            &self.grain,
+            source.unwrap_or(&self.dummy_source),
+        );
     }
 
     fn uniform_group(
@@ -294,6 +355,10 @@ impl Compositor {
                     ],
                     bg: background,
                     origin: [job.origin[0], job.origin[1], 0.0, 0.0],
+                    xf_m: p
+                        .transformed
+                        .map_or([1.0, 0.0, 0.0, 1.0], |m| [m[0], m[1], m[2], m[3]]),
+                    xf_t: p.transformed.map_or([0.0; 4], |m| [m[4], m[5], 1.0, 0.0]),
                 };
                 bytes.extend_from_slice(bytemuck::bytes_of(&u));
                 bytes.resize(bytes.len().next_multiple_of(self.align as usize), 0);

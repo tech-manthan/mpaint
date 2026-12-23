@@ -110,6 +110,9 @@ enum Command {
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
     Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
     Fill(LayerId, f32, f32, u8, bool),
+    BeginTransform(LayerId),
+    SetTransform(ViewTransform),
+    EndTransform(bool),
     Shutdown,
 }
 
@@ -419,6 +422,26 @@ impl Canvas {
         crate::write_document(&self.document()?, path, transparent)
     }
 
+    /// Starts moving, scaling or rotating a layer. Until
+    /// [`Canvas::end_transform`] the layer is shown through
+    /// [`Canvas::set_transform`]. Any other change to the drawing applies
+    /// the transform first; undo cancels it.
+    pub fn begin_transform(&self, layer: LayerId) {
+        self.send(Command::BeginTransform(layer));
+    }
+
+    /// The map from the layer as it was to where it is shown, in canvas
+    /// pixels.
+    pub fn set_transform(&self, m: ViewTransform) {
+        self.send(Command::SetTransform(m));
+    }
+
+    /// Applies the transform (one undo step) or, with `apply` false, puts
+    /// the layer back as it was.
+    pub fn end_transform(&self, apply: bool) {
+        self.send(Command::EndTransform(apply));
+    }
+
     /// Bucket fill on `layer` at canvas position (`x`, `y`) with the current
     /// colour. The area is found in that layer, or in everything shown when
     /// `all_layers`, among colours within `tolerance` (0 to 255) of the
@@ -541,6 +564,34 @@ impl Worker {
 
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
+        if self.gpu.is_transforming() {
+            match c {
+                // Undo while transforming cancels the transform.
+                Command::Undo => {
+                    self.gpu.end_transform(&self.ctx, false);
+                    self.dirty = true;
+                    self.publish_counters();
+                    return true;
+                }
+                // Anything else that changes or reads the drawing applies it.
+                Command::BeginStroke(..)
+                | Command::Samples(..)
+                | Command::EndStroke
+                | Command::Redo
+                | Command::AddLayer(..)
+                | Command::RemoveLayer(..)
+                | Command::MoveLayer(..)
+                | Command::SetLayerProps(..)
+                | Command::RecordLayerProps(..)
+                | Command::ClearLayer(..)
+                | Command::Fill(..)
+                | Command::ReadLayers(..) => {
+                    self.gpu.end_transform(&self.ctx, true);
+                    self.dirty = true;
+                }
+                _ => {}
+            }
+        }
         // Anything but more samples must see the stroke's dabs already on
         // the canvas.
         if !matches!(c, Command::Samples(..)) {
@@ -670,6 +721,18 @@ impl Worker {
                 // and stats() once it returns.
                 self.publish_counters();
                 let _ = reply.send(self.gpu.read_pixels(&self.ctx).map_err(Error::from));
+            }
+            Command::BeginTransform(layer) => {
+                self.stroke = None;
+                self.dirty |= self.gpu.begin_transform(&self.ctx, layer);
+            }
+            Command::SetTransform(m) => {
+                self.gpu.set_transform(m);
+                self.dirty = true;
+            }
+            Command::EndTransform(apply) => {
+                self.gpu.end_transform(&self.ctx, apply);
+                self.dirty = true;
             }
             Command::Fill(layer, x, y, tolerance, all) => {
                 self.stroke = None;

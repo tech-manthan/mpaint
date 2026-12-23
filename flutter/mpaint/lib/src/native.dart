@@ -143,6 +143,17 @@ class Native {
             Bool Function(Pointer<Void>, Float, Float, Pointer<Uint32>),
             bool Function(Pointer<Void>, double, double, Pointer<Uint32>)
           >('mpaint_canvas_pick_color'),
+      beginTransform = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_begin_transform',
+      ),
+      setTransform = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float),
+            void Function(Pointer<Void>, double, double, double, double, double, double)
+          >('mpaint_canvas_set_transform'),
+      endTransform = lib.lookupFunction<Void Function(Pointer<Void>, Bool), void Function(Pointer<Void>, bool)>(
+        'mpaint_canvas_end_transform',
+      ),
       fill = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool),
@@ -275,6 +286,9 @@ class Native {
   final void Function(Pointer<Void>, int) beginErase;
   final void Function(Pointer<Void>, int) beginSmudge;
   final void Function(Pointer<Void>, int, double, double, int, bool) fill;
+  final void Function(Pointer<Void>, int) beginTransform;
+  final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;
+  final void Function(Pointer<Void>, bool) endTransform;
   final bool Function(Pointer<Void>, double, double, Pointer<Uint32>) pickColor;
   final void Function(Pointer<Void>) undo;
   final void Function(Pointer<Void>) redo;

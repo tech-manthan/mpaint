@@ -302,6 +302,65 @@ impl Layer {
     }
 }
 
+impl Layer {
+    /// The layer moved, scaled or rotated: each pixel of a `width` x
+    /// `height` canvas reads the old layer at `inverse` of its centre,
+    /// bilinearly, transparent outside the canvas, as the GPU does.
+    pub fn transformed(
+        &self,
+        inverse: &mpaint_core::ViewTransform,
+        width: u32,
+        height: u32,
+    ) -> Layer {
+        let (w, h) = (i64::from(width), i64::from(height));
+        let texel = |x: i64, y: i64| -> [f32; 4] {
+            if x < 0 || y < 0 || x >= w || y >= h {
+                [0.0; 4]
+            } else {
+                self.pixel(x, y).map(|v| f32::from(v) / 255.0)
+            }
+        };
+        let lerp = |a: [f32; 4], b: [f32; 4], t: f32| {
+            let [a0, a1, a2, a3] = a;
+            let [b0, b1, b2, b3] = b;
+            [
+                a0 + (b0 - a0) * t,
+                a1 + (b1 - a1) * t,
+                a2 + (b2 - a2) * t,
+                a3 + (b3 - a3) * t,
+            ]
+        };
+        let mut out = Layer {
+            tiles: HashMap::new(),
+            ..self.clone()
+        };
+        let s = i64::from(TILE_SIZE);
+        for y in 0..h {
+            for x in 0..w {
+                let p = inverse.apply(mpaint_core::Point::new(x as f32 + 0.5, y as f32 + 0.5));
+                let (qx, qy) = (p.x - 0.5, p.y - 0.5);
+                let (ix, iy) = (qx.floor() as i64, qy.floor() as i64);
+                let (fx, fy) = (qx - qx.floor(), qy - qy.floor());
+                let top = lerp(texel(ix, iy), texel(ix + 1, iy), fx);
+                let bottom = lerp(texel(ix, iy + 1), texel(ix + 1, iy + 1), fx);
+                let v = lerp(top, bottom, fy).map(to_u8);
+                if v == [0; 4] {
+                    continue;
+                }
+                let tc = TileCoord::new((x / s) as i32, (y / s) as i32);
+                let tile = out
+                    .tiles
+                    .entry(tc)
+                    .or_insert_with(|| vec![[0; 4]; TILE_PIXELS]);
+                if let Some(d) = tile.get_mut(((y % s) * s + x % s) as usize) {
+                    *d = v;
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Composites layers bottom to top over an opaque background into a
 /// `width * height` RGBA8 image. `live` is a stroke in progress shown on the
 /// layer at that index, as the display pass does.

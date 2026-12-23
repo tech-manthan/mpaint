@@ -1,5 +1,5 @@
 /*
- * MPaint C API, version 10. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
+ * MPaint C API, version 11. Layers are named by 64-bit ids that never change. MIT OR Apache-2.0.
  *
  * Every function is safe to call with NULL handles and bad values: it then
  * does nothing and returns 0 or false. Calls on a canvas return at once; the
@@ -107,6 +107,10 @@ void mpaint_canvas_set_desk_color(const MpCanvas *canvas, uint32_t argb);
 void mpaint_canvas_redraw(const MpCanvas *canvas);
 
 bool mpaint_canvas_stats(const MpCanvas *canvas, MpStats *out);
+/* Move, scale or rotate a layer: shown live, then applied (one undo step) or cancelled. */
+void mpaint_canvas_begin_transform(const MpCanvas *canvas, uint64_t layer);
+void mpaint_canvas_set_transform(const MpCanvas *canvas, float a, float b, float c, float d, float tx, float ty);
+void mpaint_canvas_end_transform(const MpCanvas *canvas, bool apply);
 /* Bucket fill with the current colour; tolerance 0..255. Undoable. */
 void mpaint_canvas_fill(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance, bool all_layers);
 /* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */

@@ -105,7 +105,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    10
+    11
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -434,6 +434,51 @@ pub unsafe extern "C" fn mpaint_canvas_begin_erase(canvas: *const MpCanvas, laye
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas.begin_erase(layer);
+        }
+    })
+}
+
+/// Starts moving, scaling or rotating a layer (see the Rust docs).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_begin_transform(canvas: *const MpCanvas, layer: u64) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.begin_transform(layer);
+        }
+    })
+}
+
+/// The layer transform, canvas pixels to canvas pixels:
+/// `x' = a*x + c*y + tx`, `y' = b*x + d*y + ty`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_transform(
+    canvas: *const MpCanvas,
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(cv) = unsafe { canvas_ref(canvas) } {
+            let m = ViewTransform { a, b, c, d, tx, ty };
+            if [a, b, c, d, tx, ty].iter().all(|v| v.is_finite()) {
+                cv.canvas.set_transform(m);
+            }
+        }
+    })
+}
+
+/// Applies the layer transform, or with `apply` false cancels it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_end_transform(canvas: *const MpCanvas, apply: bool) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.end_transform(apply);
         }
     })
 }
@@ -826,7 +871,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 41] = [
+    let list: [*const c_void; 44] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -868,6 +913,9 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_begin_smudge as *const c_void,
         mpaint_canvas_pick_color as *const c_void,
         mpaint_canvas_fill as *const c_void,
+        mpaint_canvas_begin_transform as *const c_void,
+        mpaint_canvas_set_transform as *const c_void,
+        mpaint_canvas_end_transform as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -937,6 +985,6 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 41);
+        assert_eq!(mpaint_symbols(), 44);
     }
 }

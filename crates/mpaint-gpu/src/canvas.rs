@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use mpaint_core::{BlendMode, Color, Dab, Rect, TILE_SIZE, TileCoord, ViewTransform};
+use mpaint_core::{BlendMode, Color, Dab, Point, Rect, TILE_SIZE, TileCoord, ViewTransform};
 
 use crate::GpuError;
 use crate::compositor::{Compositor, LayerPass, TileJob};
 use crate::context::GpuContext;
 use crate::pipelines::{
-    LAYER_FORMAT, MergeUniform, Pipelines, STROKE_FORMAT, SmudgeUniform, TileDraw, TileUniform,
-    ViewUniform,
+    LAYER_FORMAT, MergeUniform, Pipelines, ResampleUniform, STROKE_FORMAT, SmudgeUniform, TileDraw,
+    TileUniform, ViewUniform,
 };
 use crate::pool::{Slot, TilePool};
 
@@ -146,6 +146,20 @@ enum HistoryEntry {
     Props { id: LayerId, props: LayerProps },
 }
 
+/// A layer being moved, scaled or rotated: shown through `inverse` from a
+/// full-canvas copy until it is applied or cancelled.
+struct TransformState {
+    layer: LayerId,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// Source to canvas.
+    forward: ViewTransform,
+    /// Canvas to source.
+    inverse: ViewTransform,
+    /// The layer's painted area in source pixels.
+    content: Rect,
+}
+
 struct GpuLayer {
     id: LayerId,
     tiles: HashMap<TileCoord, Slot>,
@@ -276,6 +290,7 @@ pub struct GpuCanvas {
     smudging: bool,
     /// Where the last smudge dab was.
     smudge_prev: Option<[f32; 2]>,
+    transform: Option<TransformState>,
     /// Scratch copy of the area under a smudge dab.
     smudge_window: Option<(wgpu::Texture, wgpu::TextureView)>,
     smudge_uniforms: GrowBuffer,
@@ -352,6 +367,7 @@ impl GpuCanvas {
             erasing: false,
             smudging: false,
             smudge_prev: None,
+            transform: None,
             smudge_window: None,
             smudge_uniforms: GrowBuffer::new(
                 device,
@@ -1418,12 +1434,24 @@ impl GpuCanvas {
                     } else {
                         None
                     };
-                    (layer.is_some() || stroke.is_some()).then_some(LayerPass {
-                        layer,
-                        stroke,
-                        mode: l.props.blend.as_u32(),
-                        opacity: l.props.opacity,
-                    })
+                    let transformed =
+                        self.transform
+                            .as_ref()
+                            .filter(|t| t.layer == l.id)
+                            .map(|t| {
+                                let m = t.inverse;
+                                [m.a, m.b, m.c, m.d, m.tx, m.ty]
+                            });
+                    let layer = if transformed.is_some() { None } else { layer };
+                    (layer.is_some() || stroke.is_some() || transformed.is_some()).then_some(
+                        LayerPass {
+                            layer,
+                            stroke,
+                            mode: l.props.blend.as_u32(),
+                            opacity: l.props.opacity,
+                            transformed,
+                        },
+                    )
                 })
                 .collect();
             if passes.is_empty() {
@@ -1595,6 +1623,259 @@ impl GpuCanvas {
                 true
             }
         }
+    }
+
+    /// Starts moving, scaling or rotating `layer`: until [`end_transform`],
+    /// the layer is shown through [`set_transform`] from a copy. Returns
+    /// false if the layer is missing or the canvas is bigger than the GPU
+    /// can hold in one texture.
+    ///
+    /// [`end_transform`]: GpuCanvas::end_transform
+    /// [`set_transform`]: GpuCanvas::set_transform
+    pub fn begin_transform(&mut self, ctx: &GpuContext, layer: LayerId) -> bool {
+        self.cancel_stroke();
+        self.end_transform(ctx, false);
+        let max = ctx.device.limits().max_texture_dimension_2d;
+        let Some(l) = self.layer(layer) else {
+            return false;
+        };
+        if self.width > max || self.height > max {
+            log::warn!("mpaint-gpu: canvas too big to transform a layer on this GPU");
+            return false;
+        }
+        let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mpaint transform source"),
+            size: wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LAYER_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        {
+            // Start transparent: tiles not painted stay empty.
+            let _clear = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mpaint transform clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        let mut content = Rect::EMPTY;
+        for (tc, slot) in &l.tiles {
+            let Some(page) = self.layer_pool.page(slot.page) else {
+                continue;
+            };
+            let (ox, oy) = tc.origin();
+            let w = (i64::from(self.width) - ox).min(i64::from(TILE_SIZE));
+            let h = (i64::from(self.height) - oy).min(i64::from(TILE_SIZE));
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            content = content.union(&tc.rect().intersect(&self.canvas_rect()));
+            enc.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &page.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: slot.layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: ox as u32,
+                        y: oy as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: w as u32,
+                    height: h as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        ctx.queue.submit([enc.finish()]);
+        self.compositor
+            .set_transform_source(&ctx.device, Some(&view));
+        self.transform = Some(TransformState {
+            layer,
+            texture,
+            view,
+            forward: ViewTransform::IDENTITY,
+            inverse: ViewTransform::IDENTITY,
+            content,
+        });
+        self.invalidate();
+        true
+    }
+
+    pub fn is_transforming(&self) -> bool {
+        self.transform.is_some()
+    }
+
+    /// The layer being transformed, if any.
+    pub fn transform_layer(&self) -> Option<LayerId> {
+        self.transform.as_ref().map(|t| t.layer)
+    }
+
+    /// Sets the map from the layer as it was to where it is shown, in
+    /// canvas pixels. Ignored when it can't be inverted (a zero scale).
+    pub fn set_transform(&mut self, m: ViewTransform) {
+        let Some(t) = self.transform.as_mut() else {
+            return;
+        };
+        let Some(inv) = m.inverse() else {
+            return;
+        };
+        t.forward = m;
+        t.inverse = inv;
+        self.invalidate();
+    }
+
+    /// Ends a transform. With `apply`, the layer is redrawn through it (one
+    /// undo step); otherwise it goes back as it was. Returns whether the
+    /// layer changed.
+    pub fn end_transform(&mut self, ctx: &GpuContext, apply: bool) -> bool {
+        let Some(t) = self.transform.take() else {
+            return false;
+        };
+        self.compositor.set_transform_source(&ctx.device, None);
+        self.invalidate();
+        if !apply || t.forward == ViewTransform::IDENTITY || self.layer(t.layer).is_none() {
+            return false;
+        }
+        // Where the content lands, cut to the canvas.
+        let corners = [
+            Point::new(t.content.min.x, t.content.min.y),
+            Point::new(t.content.max.x, t.content.min.y),
+            Point::new(t.content.min.x, t.content.max.y),
+            Point::new(t.content.max.x, t.content.max.y),
+        ]
+        .map(|p| t.forward.apply(p));
+        let mut dest = Rect::EMPTY;
+        for p in corners {
+            dest = dest.union(&Rect::around(p, 1.5));
+        }
+        let dest = if t.content.is_empty() {
+            Rect::EMPTY
+        } else {
+            dest.intersect(&self.canvas_rect())
+        };
+        let device = &ctx.device;
+        let mut enc = device.create_command_encoder(&Default::default());
+        // Every old tile goes to the undo step as it is; new tiles are drawn.
+        let old: HashMap<TileCoord, Slot> = self
+            .layers
+            .iter_mut()
+            .find(|l| l.id == t.layer)
+            .map(|l| std::mem::take(&mut l.tiles))
+            .unwrap_or_default();
+        let mut new_tiles: HashMap<TileCoord, Slot> = HashMap::new();
+        let mut uniforms: Vec<u8> = Vec::new();
+        let mut jobs = Vec::new();
+        for tc in TileCoord::covering(&dest) {
+            let Some(slot) = self.layer_pool.alloc(device, &mut enc) else {
+                log::warn!("mpaint-gpu: layer tile pool full");
+                break;
+            };
+            new_tiles.insert(tc, slot);
+            let (ox, oy) = tc.origin();
+            let m = t.inverse;
+            let u = ResampleUniform {
+                origin: [ox as f32, oy as f32, 0.0, 0.0],
+                m: [m.a, m.b, m.c, m.d],
+                t: [m.tx, m.ty, 0.0, 0.0],
+            };
+            let offset = uniforms.len() as u32;
+            uniforms.extend_from_slice(bytemuck::bytes_of(&u));
+            uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
+            jobs.push((slot, offset));
+        }
+        if !uniforms.is_empty() {
+            self.merge_uniforms.write(ctx, &uniforms);
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mpaint resample"),
+                layout: &self.pipelines.resample_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.merge_uniforms.buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(
+                                std::mem::size_of::<ResampleUniform>() as u64
+                            ),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&t.view),
+                    },
+                ],
+            });
+            for (slot, offset) in &jobs {
+                let Some(view) = self.layer_pool.view(*slot) else {
+                    continue;
+                };
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mpaint resample"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipelines.resample);
+                pass.set_bind_group(0, &bg, &[*offset]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        ctx.queue.submit([enc.finish()]);
+        drop(t.texture);
+        let mut coords: Vec<TileCoord> = old.keys().chain(new_tiles.keys()).copied().collect();
+        coords.sort();
+        coords.dedup();
+        let tiles: Vec<(TileCoord, Option<Slot>)> = coords
+            .iter()
+            .map(|tc| (*tc, old.get(tc).copied()))
+            .collect();
+        if let Some(l) = self.layers.iter_mut().find(|l| l.id == t.layer) {
+            l.tiles = new_tiles;
+        }
+        self.push_history(HistoryEntry::Tiles {
+            layer: t.layer,
+            tiles,
+        });
+        true
     }
 
     /// Bucket fill on `layer` from canvas pixel (`x`, `y`) with `color`.

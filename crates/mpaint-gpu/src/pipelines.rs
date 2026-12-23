@@ -42,6 +42,14 @@ pub(crate) struct TileUniform {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ResampleUniform {
+    pub origin: [f32; 4],
+    pub m: [f32; 4],
+    pub t: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct SmudgeUniform {
     pub origins: [f32; 4],
     pub delta_size: [f32; 4],
@@ -77,6 +85,8 @@ pub(crate) struct Pipelines {
     pub erase: wgpu::RenderPipeline,
     pub smudge: wgpu::RenderPipeline,
     pub smudge_bgl: wgpu::BindGroupLayout,
+    pub resample: wgpu::RenderPipeline,
+    pub resample_bgl: wgpu::BindGroupLayout,
     pub stamp_bgl: wgpu::BindGroupLayout,
     pub merge: wgpu::RenderPipeline,
     pub merge_bgl: wgpu::BindGroupLayout,
@@ -229,6 +239,44 @@ impl Pipelines {
             cache: None,
         });
 
+        let resample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mpaint resample"),
+            entries: &[
+                uniform_entry(0, true, wgpu::ShaderStages::FRAGMENT),
+                texture_2d_entry(1),
+            ],
+        });
+        let resample_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mpaint resample"),
+            bind_group_layouts: &[Some(&resample_bgl)],
+            immediate_size: 0,
+        });
+        let resample = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mpaint resample"),
+            layout: Some(&resample_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_resample"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: LAYER_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let merge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mpaint merge"),
             entries: &[
@@ -304,6 +352,8 @@ impl Pipelines {
             erase,
             smudge,
             smudge_bgl,
+            resample,
+            resample_bgl,
             stamp_bgl,
             merge,
             merge_bgl,

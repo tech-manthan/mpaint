@@ -34,5 +34,11 @@ API; every change is listed here.
   under soft line edges) and `Canvas::fill` on one layer or everything
   shown. Undoable. C API version 10 adds `mpaint_canvas_fill`; Flutter adds
   `MPaintCanvas.fill` and `MPaintCanvasView.onTapCanvas`.
+- Layer transform: move, turn and resize a layer with a live preview drawn
+  from a full-canvas copy, applied on the GPU with bilinear sampling as one
+  undo step (matches the CPU reference). Other edits apply it first; undo
+  cancels it. C API version 11 adds begin, set and end transform; Flutter
+  adds `beginTransform`, `layerTransform`, `endTransform` and
+  `MPaintCanvasView.transformLayer` (drag to move, pinch to turn and resize).
 - Flutter package `mpaint`: canvas widget with pen pressure, palm rejection and
   two-finger move, zoom and rotate; demo app.

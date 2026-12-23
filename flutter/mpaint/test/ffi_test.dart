@@ -36,6 +36,13 @@ void main() {
     canvas.undo();
     expect(canvas.pickColor(const Offset(100, 10))!.toARGB32(), 0xFFFFFFFF);
     canvas.color = const Color(0xFF000000);
+    // Move the layer 40 px down: the line follows; undo while moving cancels.
+    canvas.beginTransform();
+    canvas.layerTransform = const ViewTransform(1, 0, 0, 1, 0, 40);
+    expect(canvas.pickColor(const Offset(100, 90))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
+    expect(canvas.pickColor(const Offset(100, 50))!.toARGB32(), 0xFFFFFFFF);
+    canvas.undo();
+    expect(canvas.pickColor(const Offset(100, 50))!.toARGB32() & 0xFFFFFF, lessThan(0x303030));
     expect(px[(50 * 200 + 100) * 4], lessThan(40));
     expect(px[(5 * 200 + 100) * 4], 255);
     expect(canvas.stats.dabs, greaterThan(10));

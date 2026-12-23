@@ -386,6 +386,27 @@ class MPaintCanvas {
     }
   }
 
+  /// Starts moving, scaling or rotating [layer] (null means the bottom
+  /// layer). It is shown through [layerTransform] until [endTransform].
+  /// Any other change to the drawing applies it first; undo cancels it.
+  void beginTransform({int? layer}) {
+    _check();
+    _n.beginTransform(handle, layer ?? _firstLayerId());
+  }
+
+  /// Where the layer being transformed is shown: a map from where it was,
+  /// in canvas pixels.
+  set layerTransform(ViewTransform t) {
+    _check();
+    if (t.isValid) _n.setTransform(handle, t.a, t.b, t.c, t.d, t.tx, t.ty);
+  }
+
+  /// Applies the transform as one undo step, or puts the layer back.
+  void endTransform({bool apply = true}) {
+    _check();
+    _n.endTransform(handle, apply);
+  }
+
   /// Bucket fill at canvas position [p] with the current colour, on [layer]
   /// (null means the bottom layer). The area is found in that layer, or in
   /// everything shown with [allLayers], among colours within [tolerance]

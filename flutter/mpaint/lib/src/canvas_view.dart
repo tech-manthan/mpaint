@@ -37,6 +37,8 @@ class MPaintCanvasView extends StatefulWidget {
     this.onPick,
     this.onPickEnd,
     this.onTapCanvas,
+    this.transformLayer = false,
+    this.onLayerTransform,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -65,6 +67,13 @@ class MPaintCanvasView extends StatefulWidget {
   /// When set, a tap reports its canvas position here instead of painting
   /// (for a fill tool). Gestures still work.
   final ValueChanged<Offset>? onTapCanvas;
+
+  /// While true, one pointer drags the layer being transformed and two
+  /// fingers move, turn and resize it, instead of the canvas. Start the
+  /// transform with [MPaintCanvas.beginTransform] first; the view sends
+  /// each new map to [MPaintCanvas.layerTransform] and to [onLayerTransform].
+  final bool transformLayer;
+  final ValueChanged<ViewTransform>? onLayerTransform;
   final bool tapGestures;
   final Color deskColor;
 
@@ -120,9 +129,26 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     _fit();
   }
 
+  /// The layer transform being built, canvas to canvas.
+  ViewTransform _xf = ViewTransform.identity;
+  ViewTransform _xfStart = ViewTransform.identity;
+  int? _xfDrag;
+  Offset _xfDragStart = Offset.zero;
+
+  void _setLayerTransform(ViewTransform t) {
+    if (!t.isValid) return;
+    _xf = t;
+    widget.canvas.layerTransform = t;
+    widget.onLayerTransform?.call(t);
+  }
+
   @override
   void didUpdateWidget(MPaintCanvasView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.transformLayer != widget.transformLayer) {
+      _xf = ViewTransform.identity;
+      _xfDrag = null;
+    }
     if (oldWidget.deskColor != widget.deskColor) widget.canvas.deskColor = widget.deskColor;
     if (oldWidget.fitPadding != widget.fitPadding && !_userMoved) _fit();
   }
@@ -232,6 +258,22 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _startGesture(touches[0], touches[1]);
       return;
     }
+    if (widget.transformLayer) {
+      final pointers = _active.keys.toList();
+      if (pointers.length >= 2) {
+        _xfDrag = null;
+        _xfStart = _xf;
+        _g1 = pointers[0];
+        _g2 = pointers[1];
+        _gStart1 = _active[_g1!] ?? Offset.zero;
+        _gStart2 = _active[_g2!] ?? Offset.zero;
+      } else if (_g1 == null) {
+        _xfDrag = e.pointer;
+        _xfDragStart = _toCanvas.apply(pos);
+        _xfStart = _xf;
+      }
+      return;
+    }
     if (widget.onTapCanvas != null) {
       if (_drawing == null && _tapping == null && _g1 == null && _mayDraw(e)) {
         _tapping = e.pointer;
@@ -274,6 +316,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _startGesture(int a, int b) {
+    // In transform mode the fingers move the layer from where it is now.
+    _xfStart = _xf;
+    _xfDrag = null;
     _g1 = a;
     _g2 = b;
     _gStart1 = _active[a] ?? Offset.zero;
@@ -293,6 +338,24 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       return;
     }
     _active[e.pointer] = e.localPosition * _dpr;
+    if (widget.transformLayer) {
+      if (e.pointer == _xfDrag) {
+        final d = _toCanvas.apply(e.localPosition * _dpr) - _xfDragStart;
+        _setLayerTransform(_xfStart.then(ViewTransform(1, 0, 0, 1, d.dx, d.dy)));
+      } else if (_g1 != null && (e.pointer == _g1 || e.pointer == _g2)) {
+        final now1 = _active[_g1!], now2 = _active[_g2!];
+        if (now1 == null || now2 == null) return;
+        // The fingers' motion in canvas pixels, applied to the layer.
+        final delta = ViewTransform.twoPoint(
+          _toCanvas.apply(_gStart1),
+          _toCanvas.apply(_gStart2),
+          _toCanvas.apply(now1),
+          _toCanvas.apply(now2),
+        );
+        if (delta != null) _setLayerTransform(_xfStart.then(delta));
+      }
+      return;
+    }
     if (_g1 != null && (e.pointer == _g1 || e.pointer == _g2)) {
       final now1 = _active[_g1!], now2 = _active[_g2!];
       if (now1 == null || now2 == null) return;
@@ -308,11 +371,12 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     _active.remove(e.pointer);
     if (_tapOrigin.remove(e.pointer) != null && _tapOrigin.isEmpty) {
       final quick = _tapStart != null && e.timeStamp - _tapStart! < const Duration(milliseconds: 300);
-      if (widget.tapGestures && quick && !_tapMoved && !cancelled) {
+      if (widget.tapGestures && !widget.transformLayer && quick && !_tapMoved && !cancelled) {
         if (_tapFingers == 2) widget.canvas.undo();
         if (_tapFingers == 3) widget.canvas.redo();
       }
     }
+    if (e.pointer == _xfDrag) _xfDrag = null;
     if (e.pointer == _tapping) {
       _tapping = null;
       // Only a tap, not a drag or the start of a two-finger gesture.

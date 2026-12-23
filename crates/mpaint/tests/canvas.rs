@@ -396,3 +396,55 @@ fn eyedropper_picks_what_is_shown() {
     let pink = canvas.pick_color(200.0, 280.0).unwrap().unwrap();
     assert!((pink.g - 0.5).abs() < 0.02 && pink.r > 0.97, "{pink:?}");
 }
+
+#[test]
+fn layer_transform_through_the_queue() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(300, 200)).unwrap();
+    canvas.set_brush(Brush {
+        radius: 10.0,
+        hardness: 1.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..20)
+            .map(|i| PenSample::new(40.0 + i as f32 * 2.0, 50.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 300 + x) * 4];
+    let before = canvas.snapshot().unwrap();
+    assert!(at(&before, 50, 50) < 30);
+
+    // Move it 100 px right, then cancel with undo: nothing changes.
+    canvas.begin_transform(1);
+    canvas.set_transform(ViewTransform::new(1.0, 0.0, 100.0, 0.0));
+    let preview = canvas.snapshot().unwrap();
+    assert!(at(&preview, 150, 50) < 30 && at(&preview, 50, 50) == 255);
+    let picked = canvas.pick_color(150.0, 50.0).unwrap().unwrap();
+    assert!(
+        picked.r < 0.1,
+        "the eyedropper sees the moved layer: {picked:?}"
+    );
+    canvas.undo();
+    assert!(canvas.snapshot().unwrap() == before);
+    let steps = canvas.stats().undo_steps;
+
+    // Move it again; a new stroke applies the move first.
+    canvas.begin_transform(1);
+    canvas.set_transform(ViewTransform::new(1.0, 0.0, 100.0, 0.0));
+    canvas.begin_stroke(1);
+    canvas.push_samples(vec![PenSample::new(250.0, 150.0, 1.0)]);
+    canvas.end_stroke();
+    let after = canvas.snapshot().unwrap();
+    assert!(at(&after, 150, 50) < 30 && at(&after, 50, 50) == 255);
+    assert_eq!(
+        canvas.stats().undo_steps,
+        steps + 2,
+        "the move and the stroke"
+    );
+    canvas.undo();
+    canvas.undo();
+    assert!(canvas.snapshot().unwrap() == before);
+}
