@@ -19,6 +19,7 @@ use mpaint_core::{BlendMode, Color, TileCoord};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+use crate::document::GroupData;
 use crate::{
     Document, FormatError, LayerData, MAX_LAYERS, TILE_BYTES, encode_png, flatten, invalid,
     thumbnail,
@@ -41,6 +42,19 @@ struct Manifest {
     /// Straight RGBA, 0..1.
     background: [f32; 4],
     layers: Vec<ManifestLayer>,
+    /// Added in MPaint 0.2; older files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<ManifestGroup>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ManifestGroup {
+    id: u32,
+    name: String,
+    visible: bool,
+    opacity: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +69,15 @@ struct ManifestLayer {
     clipped: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     alpha_locked: bool,
+    /// Added in MPaint 0.2; older files read as false and 0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mask: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    group: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 fn stored() -> SimpleFileOptions {
@@ -95,6 +118,19 @@ pub fn save_project<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Forma
                 blend: l.blend.key().into(),
                 clipped: l.clipped,
                 alpha_locked: l.alpha_locked,
+                mask: l.mask,
+                group: l.group,
+            })
+            .collect(),
+        groups: doc
+            .groups
+            .iter()
+            .map(|g| ManifestGroup {
+                id: g.id,
+                name: g.name.clone(),
+                visible: g.visible,
+                opacity: g.opacity,
+                collapsed: g.collapsed,
             })
             .collect(),
     };
@@ -182,7 +218,20 @@ pub fn load_project<R: Read + Seek>(input: R) -> Result<Document, FormatError> {
                 blend: BlendMode::from_key(&l.blend).unwrap_or_default(),
                 clipped: l.clipped,
                 alpha_locked: l.alpha_locked,
+                mask: l.mask,
+                group: l.group,
                 tiles: Default::default(),
+            })
+            .collect(),
+        groups: manifest
+            .groups
+            .iter()
+            .map(|g| GroupData {
+                id: g.id,
+                name: g.name.clone(),
+                visible: g.visible,
+                opacity: g.opacity,
+                collapsed: g.collapsed,
             })
             .collect(),
     };

@@ -1157,3 +1157,106 @@ fn liquify_previews_then_keeps_one_undo_step_or_cancels() {
         "undo reached the picture, not a liquify"
     );
 }
+
+#[test]
+fn layer_masks_and_groups_show_save_and_export() {
+    use mpaint::{Edit, GroupData, Picture};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(300, 300).background(Color::WHITE))
+        .unwrap();
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 300 + x) * 4..(y * 300 + x) * 4 + 3].to_vec();
+    let square = |x: i32, rgba: [u8; 4]| {
+        Edit::Picture(Picture {
+            x,
+            y: 100,
+            width: 100,
+            height: 100,
+            rgba: rgba.repeat(100 * 100),
+        })
+    };
+    // A blue square on layer 1, and a mask above it hiding its left half.
+    canvas.edit(1, square(100, [0, 0, 255, 255]));
+    let mask = canvas.add_layer(1);
+    canvas.set_layer_props(
+        mask,
+        LayerProps {
+            mask: true,
+            ..LayerProps::default()
+        },
+        true,
+    );
+    canvas.edit(
+        mask,
+        Edit::Picture(Picture {
+            x: 100,
+            y: 100,
+            width: 50,
+            height: 100,
+            rgba: [0, 0, 0, 255].repeat(50 * 100),
+        }),
+    );
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 120, 150), vec![255, 255, 255], "hidden by the mask");
+    assert_eq!(at(&px, 180, 150), vec![0, 0, 255], "the rest shows");
+    // The mask itself never shows as paint.
+    assert_eq!(at(&px, 50, 50), vec![255, 255, 255]);
+
+    // Turning the mask off shows everything again.
+    canvas.set_layer_props(
+        mask,
+        LayerProps {
+            mask: true,
+            visible: false,
+            ..LayerProps::default()
+        },
+        true,
+    );
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 120, 150), vec![0, 0, 255], "mask off");
+    canvas.undo();
+
+    // A red square in a group; hiding the group hides it, its opacity fades it.
+    let red = canvas.add_layer(2);
+    canvas.edit(red, square(0, [255, 0, 0, 255]));
+    canvas.set_layer_props(
+        red,
+        LayerProps {
+            group: 3,
+            ..LayerProps::default()
+        },
+        true,
+    );
+    let mut g = GroupData::new(3, "Sky");
+    g.visible = false;
+    canvas.set_groups(vec![g.clone()]);
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 50, 150), vec![255, 255, 255], "group hidden");
+    g.visible = true;
+    g.opacity = 0.5;
+    canvas.set_groups(vec![g.clone()]);
+    let px = canvas.snapshot().unwrap();
+    let faded = at(&px, 50, 150);
+    assert!(
+        faded[0] == 255 && (120..=135).contains(&faded[1]),
+        "half see-through: {faded:?}"
+    );
+    assert_eq!(canvas.groups(), vec![g.clone()]);
+
+    // Saved and opened again: same picture, groups and mask kept. The PNG
+    // export applies them too.
+    let dir = temp_dir("masks");
+    canvas.save(dir.join("m.mpaint")).unwrap();
+    canvas.save(dir.join("m.ora")).unwrap();
+    canvas.save(dir.join("m.png")).unwrap();
+    for name in ["m.mpaint", "m.ora"] {
+        let back = engine.open(dir.join(name)).unwrap();
+        assert_eq!(back.groups(), vec![g.clone()], "{name}");
+        assert!(back.layers().iter().any(|l| l.props.mask), "{name}");
+        let b = back.snapshot().unwrap();
+        assert!(max_diff(&b, &px) <= 2, "{name}");
+    }
+    let png = image::open(dir.join("m.png")).unwrap().to_rgba8();
+    assert!(max_diff(png.as_raw(), &px) <= 2, "PNG");
+    let _ = std::fs::remove_dir_all(dir);
+}

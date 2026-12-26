@@ -410,4 +410,36 @@ void main() {
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('layer masks and groups', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 64, height: 64);
+    final base = canvas.layers.first.id;
+    final blue = Uint8List(32 * 32 * 4);
+    for (var i = 0; i < blue.length; i += 4) {
+      blue.setAll(i, [0, 0, 255, 255]);
+    }
+    canvas.pasteRgba(blue, 32, 32, at: const Offset(16, 16), layer: base);
+    final mask = canvas.addLayer();
+    canvas.setLayerMaskAndGroup(mask, mask: true, group: 0);
+    canvas.pasteRgba(blue, 32, 32, at: const Offset(0, 0), layer: mask);
+    expect(canvas.pickColor(const Offset(20, 20))!.toARGB32(), 0xFFFFFFFF, reason: 'masked');
+    expect(canvas.layers.last.mask, isTrue);
+    expect(canvas.pickColor(const Offset(40, 40))!.toARGB32(), 0xFF0000FF);
+    canvas.undo(); // the mask's paint
+    canvas.undo(); // the mask setting
+    canvas.pickColor(Offset.zero);
+    expect(canvas.layers.last.mask, isFalse);
+
+    canvas.setLayerMaskAndGroup(base, mask: false, group: 5);
+    canvas.setGroups(const [MPaintGroup(id: 5, name: 'Sky ☁️', visible: false)]);
+    expect(canvas.groups, const [MPaintGroup(id: 5, name: 'Sky ☁️', visible: false)]);
+    expect(canvas.pickColor(const Offset(40, 40))!.toARGB32(), 0xFFFFFFFF, reason: 'group hidden');
+    expect(canvas.layers.first.group, 5);
+    canvas.setGroups(const []);
+    expect(canvas.groups, isEmpty);
+    expect(canvas.pickColor(const Offset(40, 40))!.toARGB32(), 0xFF0000FF);
+    canvas.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

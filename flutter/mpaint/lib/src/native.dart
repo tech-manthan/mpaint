@@ -97,6 +97,21 @@ final class MpLayer extends Struct {
   external bool clipped;
   @Bool()
   external bool alphaLocked;
+  @Bool()
+  external bool mask;
+  @Uint32()
+  external int group;
+}
+
+final class MpGroup extends Struct {
+  @Uint32()
+  external int id;
+  @Float()
+  external double opacity;
+  @Bool()
+  external bool visible;
+  @Bool()
+  external bool collapsed;
 }
 
 DynamicLibrary _open() {
@@ -249,6 +264,29 @@ class Native {
             Void Function(Pointer<Void>, Uint64, Bool, Bool),
             void Function(Pointer<Void>, int, bool, bool)
           >('mpaint_canvas_set_layer_flags'),
+      setLayerMaskGroup = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Bool, Uint32),
+            void Function(Pointer<Void>, int, bool, int)
+          >('mpaint_canvas_set_layer_mask_group'),
+      groupCount = lib.lookupFunction<Uint32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+        'mpaint_canvas_group_count',
+      ),
+      groupAt = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Uint32, Pointer<MpGroup>),
+            bool Function(Pointer<Void>, int, Pointer<MpGroup>)
+          >('mpaint_canvas_group_at'),
+      groupName = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Uint32, Pointer<Utf8>, Size),
+            int Function(Pointer<Void>, int, Pointer<Utf8>, int)
+          >('mpaint_canvas_group_name'),
+      setGroups = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Pointer<MpGroup>, Size, Pointer<Utf8>, Pointer<UintPtr>),
+            void Function(Pointer<Void>, Pointer<MpGroup>, int, Pointer<Utf8>, Pointer<UintPtr>)
+          >('mpaint_canvas_set_groups'),
       setSymmetry = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint32, Uint32, Float, Float),
@@ -500,6 +538,11 @@ class Native {
   final int Function(Pointer<Void>) snapShape;
   final void Function(Pointer<Void>, int, int, double, double) setSymmetry;
   final void Function(Pointer<Void>, int, bool, bool) setLayerFlags;
+  final void Function(Pointer<Void>, int, bool, int) setLayerMaskGroup;
+  final int Function(Pointer<Void>) groupCount;
+  final bool Function(Pointer<Void>, int, Pointer<MpGroup>) groupAt;
+  final int Function(Pointer<Void>, int, Pointer<Utf8>, int) groupName;
+  final void Function(Pointer<Void>, Pointer<MpGroup>, int, Pointer<Utf8>, Pointer<UintPtr>) setGroups;
   final void Function(Pointer<Void>, int, double, double, double, double, bool) setGuides;
   final int Function(Pointer<Void>, Pointer<Utf8>, int, int) startTimelapse;
   final int Function(Pointer<Void>) stopTimelapse;

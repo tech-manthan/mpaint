@@ -1,3 +1,4 @@
+import 'dart:convert' show utf8;
 import 'dart:ffi' hide Size;
 import 'dart:io' show Directory, File;
 import 'dart:isolate';
@@ -487,6 +488,8 @@ class MPaintCanvas {
               name: _layerName(out.ref.id),
               clipped: out.ref.clipped,
               alphaLocked: out.ref.alphaLocked,
+              mask: out.ref.mask,
+              group: out.ref.group,
             ),
       ];
     } finally {
@@ -696,6 +699,64 @@ class MPaintCanvas {
   void setLayerFlags(int id, {required bool clipped, required bool alphaLocked}) {
     _check();
     _n.setLayerFlags(handle, id, clipped, alphaLocked);
+  }
+
+  /// Makes a layer a layer mask on the layer below it, or not, and puts it
+  /// in [group] (0: none). Undoable.
+  void setLayerMaskAndGroup(int id, {required bool mask, required int group}) {
+    _check();
+    _n.setLayerMaskGroup(handle, id, mask, group);
+  }
+
+  /// The layer groups.
+  List<MPaintGroup> get groups {
+    _check();
+    final out = calloc<MpGroup>();
+    try {
+      final n = _n.groupCount(handle);
+      return [
+        for (var i = 0; i < n; i++)
+          if (_n.groupAt(handle, i, out))
+            MPaintGroup(
+              id: out.ref.id,
+              name: _n.readLong((b, l) => _n.groupName(handle, out.ref.id, b, l)),
+              visible: out.ref.visible,
+              opacity: out.ref.opacity,
+              collapsed: out.ref.collapsed,
+            ),
+      ];
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// Replaces the layer groups. Not undoable; which group a layer is in is
+  /// a layer setting ([setLayerMaskAndGroup]) and is.
+  void setGroups(List<MPaintGroup> groups) {
+    _check();
+    final names = [for (final g in groups) utf8.encode(g.name)];
+    final total = names.fold<int>(0, (a, n) => a + n.length);
+    final gs = calloc<MpGroup>(groups.isEmpty ? 1 : groups.length);
+    final lens = calloc<UintPtr>(groups.isEmpty ? 1 : groups.length);
+    final bytes = calloc<Uint8>(total == 0 ? 1 : total);
+    try {
+      var at = 0;
+      for (final (i, g) in groups.indexed) {
+        gs[i]
+          ..id = g.id
+          ..opacity = g.opacity
+          ..visible = g.visible
+          ..collapsed = g.collapsed;
+        lens[i] = names[i].length;
+        bytes.asTypedList(total == 0 ? 1 : total).setAll(at, names[i]);
+        at += names[i].length;
+      }
+      _n.setGroups(handle, gs, groups.length, bytes.cast(), lens);
+    } finally {
+      calloc.free(gs);
+      calloc.free(lens);
+      calloc.free(bytes);
+    }
   }
 
   void recordLayerProps(int id, MPaintLayer before) {

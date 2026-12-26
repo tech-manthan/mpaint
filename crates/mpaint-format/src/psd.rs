@@ -223,8 +223,16 @@ fn unicode_name(name: &str) -> Vec<u8> {
 
 /// Writes `doc` as a Photoshop file.
 pub fn save_psd<W: Write>(doc: &Document, mut out: W) -> Result<(), FormatError> {
-    let mut doc = doc.clone();
+    // Masks are applied to their layers, and groups' visibility and
+    // opacity to theirs.
+    let mut doc = doc.with_masks_applied();
     doc.validate()?;
+    for l in &mut doc.layers {
+        if let Some(g) = doc.groups.iter().find(|g| g.id == l.group && l.group != 0) {
+            l.visible &= g.visible;
+            l.opacity *= g.opacity;
+        }
+    }
     if doc.width > PSD_MAX_SIDE || doc.height > PSD_MAX_SIDE {
         return Err(invalid("too big for a PSD file"));
     }

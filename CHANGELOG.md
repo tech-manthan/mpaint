@@ -218,3 +218,13 @@ API; every change is listed here.
   clipping, transparency lock and layer masks (applied to the pixels);
   PackBits and ZIP packing. Groups open as their layers. `Engine::open`
   and Flutter's `openCanvas` take them.
+- Layer masks: a layer with `LayerProps::mask` hides the layer right below
+  it where it has paint (erasing brings it back); shown as a red overlay
+  while painted on. Hiding the mask turns it off.
+- Layer groups: `LayerProps::group` and `Canvas::set_groups` (`GroupData`:
+  name, visibility, opacity, folded). Groups pass blending through. Both
+  are kept in `.mpaint` and `.ora` (as OpenRaster stacks); PSD and PNG
+  exports apply them. C API version 25 adds `mask` and `group` to
+  `MpLayer`, `mpaint_canvas_set_layer_mask_group` and the group calls;
+  Flutter adds `MPaintGroup`, `groups`, `setGroups` and
+  `setLayerMaskAndGroup`.

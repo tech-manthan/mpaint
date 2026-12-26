@@ -78,6 +78,20 @@ pub struct MpLayer {
     pub clipped: bool,
     /// Strokes keep its see-through parts see-through (API 18).
     pub alpha_locked: bool,
+    /// A layer mask on the layer below (API 25); `visible` turns it on.
+    pub mask: bool,
+    /// Its group; 0 is none (API 25).
+    pub group: u32,
+}
+
+/// One layer group (API 25), filled by `mpaint_canvas_group_at`.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct MpGroup {
+    pub id: u32,
+    pub opacity: f32,
+    pub visible: bool,
+    pub collapsed: bool,
 }
 
 pub(crate) unsafe fn canvas_ref<'a>(c: *const MpCanvas) -> Option<&'a MpCanvas> {
@@ -112,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    24
+    25
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -1572,6 +1586,8 @@ pub unsafe extern "C" fn mpaint_canvas_layer_at(
                 visible: l.props.visible,
                 clipped: l.props.clipped,
                 alpha_locked: l.props.alpha_locked,
+                mask: l.props.mask,
+                group: l.props.group,
             };
         }
         true
@@ -1608,14 +1624,17 @@ pub unsafe extern "C" fn mpaint_canvas_move_layer(canvas: *const MpCanvas, layer
 }
 
 /// New opacity, visibility and blend, keeping the layer's other settings.
+/// A layer as it is now, waiting for queued work if it was only just added.
+fn current_layer(c: &MpCanvas, layer: u64) -> Option<mpaint::LayerInfo> {
+    let find = || c.canvas.layers().into_iter().find(|l| l.id == layer);
+    find().or_else(|| {
+        c.canvas.sync();
+        find()
+    })
+}
+
 fn props(c: &MpCanvas, layer: u64, opacity: f32, visible: bool, blend: u32) -> LayerProps {
-    let current = c
-        .canvas
-        .layers()
-        .into_iter()
-        .find(|l| l.id == layer)
-        .map(|l| l.props)
-        .unwrap_or_default();
+    let current = current_layer(c, layer).map(|l| l.props).unwrap_or_default();
     LayerProps {
         opacity,
         visible,
@@ -1635,7 +1654,7 @@ pub unsafe extern "C" fn mpaint_canvas_set_layer_flags(
 ) {
     guard((), || {
         if let Some(c) = unsafe { canvas_ref(canvas) } {
-            let Some(current) = c.canvas.layers().into_iter().find(|l| l.id == layer) else {
+            let Some(current) = current_layer(c, layer) else {
                 return;
             };
             let props = LayerProps {
@@ -1645,6 +1664,147 @@ pub unsafe extern "C" fn mpaint_canvas_set_layer_flags(
             };
             c.canvas.set_layer_props(layer, props, true);
         }
+    })
+}
+
+/// Makes a layer a layer mask on the layer below it, or not, and puts it in
+/// a group (0: none). Keeps the other settings. Undoable (API 25).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_layer_mask_group(
+    canvas: *const MpCanvas,
+    layer: u64,
+    mask: bool,
+    group: u32,
+) {
+    guard((), || {
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            let Some(current) = current_layer(c, layer) else {
+                return;
+            };
+            let props = LayerProps {
+                mask,
+                group,
+                ..current.props
+            };
+            c.canvas.set_layer_props(layer, props, true);
+        }
+    })
+}
+
+/// How many layer groups there are (API 25).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_group_count(canvas: *const MpCanvas) -> u32 {
+    guard(0, || {
+        unsafe { canvas_ref(canvas) }.map_or(0, |c| c.canvas.groups().len() as u32)
+    })
+}
+
+/// Fills `out` with group `index` (API 25).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_group_at(
+    canvas: *const MpCanvas,
+    index: u32,
+    out: *mut MpGroup,
+) -> bool {
+    guard(false, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let groups = c.canvas.groups();
+        let (Some(g), false) = (groups.get(index as usize), out.is_null()) else {
+            return false;
+        };
+        // SAFETY: the caller gives a writable MpGroup.
+        unsafe {
+            *out = MpGroup {
+                id: g.id,
+                opacity: g.opacity,
+                visible: g.visible,
+                collapsed: g.collapsed,
+            };
+        }
+        true
+    })
+}
+
+/// A group's name, UTF-8; returns its full length in bytes (API 25).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_group_name(
+    canvas: *const MpCanvas,
+    id: u32,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return 0;
+        };
+        let name = c
+            .canvas
+            .groups()
+            .into_iter()
+            .find(|g| g.id == id)
+            .map(|g| g.name)
+            .unwrap_or_default();
+        copy_str(&name, buf, len)
+    })
+}
+
+/// Replaces the layer groups (API 25): `count` groups, with their names in
+/// `names` one after another, `name_lens[i]` bytes each. Not an undo step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_groups(
+    canvas: *const MpCanvas,
+    groups: *const MpGroup,
+    count: usize,
+    names: *const c_char,
+    name_lens: *const usize,
+) {
+    guard((), || {
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        if count > 1000 || (count > 0 && (groups.is_null() || name_lens.is_null())) {
+            return;
+        }
+        let (gs, lens) = if count == 0 {
+            (&[][..], &[][..])
+        } else {
+            // SAFETY: the caller gives `count` groups and name lengths.
+            unsafe {
+                (
+                    std::slice::from_raw_parts(groups, count),
+                    std::slice::from_raw_parts(name_lens, count),
+                )
+            }
+        };
+        let total: usize = lens.iter().fold(0usize, |a, &n| a.saturating_add(n));
+        let bytes = if total == 0 || names.is_null() || total > 1 << 20 {
+            &[][..]
+        } else {
+            // SAFETY: the caller gives the names, `total` bytes.
+            unsafe { std::slice::from_raw_parts(names.cast::<u8>(), total) }
+        };
+        let mut at = 0usize;
+        let out = gs
+            .iter()
+            .zip(lens)
+            .map(|(g, &n)| {
+                let name = bytes
+                    .get(at..at.saturating_add(n))
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .unwrap_or_default();
+                at = at.saturating_add(n);
+                mpaint::GroupData {
+                    id: g.id,
+                    name,
+                    visible: g.visible,
+                    opacity: g.opacity,
+                    collapsed: g.collapsed,
+                }
+            })
+            .collect();
+        c.canvas.set_groups(out);
     })
 }
 
@@ -1849,7 +2009,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 77] = [
+    let list: [*const c_void; 82] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1927,6 +2087,11 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_liquify_begin as *const c_void,
         mpaint_canvas_liquify as *const c_void,
         mpaint_canvas_liquify_end as *const c_void,
+        mpaint_canvas_set_layer_mask_group as *const c_void,
+        mpaint_canvas_group_count as *const c_void,
+        mpaint_canvas_group_at as *const c_void,
+        mpaint_canvas_group_name as *const c_void,
+        mpaint_canvas_set_groups as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1996,7 +2161,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 77);
+        assert_eq!(mpaint_symbols(), 82);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

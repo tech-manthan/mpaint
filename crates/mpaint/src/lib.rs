@@ -34,7 +34,7 @@ pub use mpaint_core::{
     Guides, LiquifyMode, PenSample, Picture, Point, PointerKind, PressureCurve, Rect, Shape,
     Symmetry, SymmetryKind, ViewTransform,
 };
-pub use mpaint_format::{self as format, Document, FileKind, FormatError, LayerData};
+pub use mpaint_format::{self as format, Document, FileKind, FormatError, GroupData, LayerData};
 pub use mpaint_gpu::{FrameShow, GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};
 pub use timelapse::{frame_name, timelapse_frames};
 

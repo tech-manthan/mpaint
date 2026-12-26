@@ -16,7 +16,8 @@ struct CompositeUniform {
     // tx, ty, 1 when the layer is transformed, 1 when the transformed part
     // is a lifted selection shown over what is left of the layer
     xf_t: vec4<f32>,
-    // clip base array index (-1 none), 1 if clipped, 1 if alpha locked
+    // clip base array index (-1 none), 1 if clipped, 1 if alpha locked,
+    // layer mask array index (-1 none)
     clip: vec4<i32>,
     // onion skin: rgb tint and how much of it (0 = none), display only
     tint: vec4<f32>,
@@ -55,6 +56,8 @@ fn transformed_texel(canvas: vec2<f32>) -> vec4<f32> {
 @group(1) @binding(0) var layer_tiles: texture_2d_array<f32>;
 // The clip base layer's page, for a clipping mask.
 @group(1) @binding(1) var clip_tiles: texture_2d_array<f32>;
+// The layer mask's page: its paint hides the layer.
+@group(1) @binding(2) var mask_tiles: texture_2d_array<f32>;
 @group(2) @binding(0) var stroke_tiles: texture_2d_array<f32>;
 @group(3) @binding(0) var<uniform> u: CompositeUniform;
 
@@ -195,6 +198,9 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // Clipping mask: shown only through the base layer's paint.
     let base = textureLoad(clip_tiles, p, max(u.clip.x, 0), 0).a;
     src = select(src, src * base, u.clip.y == 1);
+    // Layer mask: hidden where the mask has paint.
+    let hidden = textureLoad(mask_tiles, p, max(u.clip.w, 0), 0).a;
+    src = select(src, src * (1.0 - hidden), u.clip.w >= 0);
     // Onion skin: neighbouring animation frames show tinted.
     src = vec4<f32>(mix(src.rgb, u.tint.rgb * src.a, u.tint.a), src.a);
     return composite(u.idx.z, below, src, u.f.x);

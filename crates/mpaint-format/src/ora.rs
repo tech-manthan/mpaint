@@ -22,6 +22,7 @@ use quick_xml::{
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+use crate::document::GroupData;
 use crate::{
     Document, FormatError, LayerData, MAX_LAYERS, MAX_SIDE, document::put_image, encode_png,
     flatten, invalid, thumbnail,
@@ -161,11 +162,24 @@ pub fn save_openraster<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Fo
         })?;
         zip.start_file(&src, stored())?;
         zip.write_all(&png)?;
-        entries.push(format!(
-            r#"    <layer name="{}" src="{src}" x="{x0}" y="{y0}" opacity="{:.4}" visibility="{}" composite-op="{}"{}/>"#,
+        // A mask is kept hidden, so other apps don't show it as paint.
+        let (visible, mask) = if layer.mask {
+            (
+                false,
+                if layer.visible {
+                    r#" mpaint:mask="on""#
+                } else {
+                    r#" mpaint:mask="off""#
+                },
+            )
+        } else {
+            (layer.visible, "")
+        };
+        let entry = format!(
+            r#"<layer name="{}" src="{src}" x="{x0}" y="{y0}" opacity="{:.4}" visibility="{}" composite-op="{}"{}{mask}/>"#,
             esc(&layer.name),
             layer.opacity,
-            if layer.visible { "visible" } else { "hidden" },
+            if visible { "visible" } else { "hidden" },
             ora_op(layer.blend),
             match (layer.clipped, layer.alpha_locked) {
                 (false, false) => "",
@@ -173,7 +187,8 @@ pub fn save_openraster<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Fo
                 (false, true) => r#" mpaint:alpha-locked="true""#,
                 (true, true) => r#" mpaint:clipped="true" mpaint:alpha-locked="true""#,
             },
-        ));
+        );
+        entries.push((layer.group, entry));
     }
 
     let bg = doc.background;
@@ -185,18 +200,47 @@ pub fn save_openraster<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Fo
     })?;
     zip.start_file("data/background.png", stored())?;
     zip.write_all(&png)?;
-    entries.push(
+    // stack.xml lists the top layer first; each run of layers in a group
+    // goes in a stack of its own, as OpenRaster keeps groups.
+    let mut lines = Vec::new();
+    let mut open: u32 = 0;
+    for (group, entry) in entries.iter().rev() {
+        let g = doc.groups.iter().find(|g| g.id == *group && *group != 0);
+        let id = g.map_or(0, |g| g.id);
+        if id != open {
+            if open != 0 {
+                lines.push("    </stack>".to_string());
+            }
+            if let Some(g) = g {
+                lines.push(format!(
+                    r#"    <stack name="{}" opacity="{:.4}" visibility="{}" mpaint:group="{}"{}>"#,
+                    esc(&g.name),
+                    g.opacity,
+                    if g.visible { "visible" } else { "hidden" },
+                    g.id,
+                    if g.collapsed {
+                        r#" mpaint:collapsed="true""#
+                    } else {
+                        ""
+                    },
+                ));
+            }
+            open = id;
+        }
+        lines.push(format!("    {}{entry}", if open != 0 { "  " } else { "" }));
+    }
+    if open != 0 {
+        lines.push("    </stack>".to_string());
+    }
+    lines.push(
         r#"    <layer name="Background" src="data/background.png" x="0" y="0" opacity="1.0000" visibility="visible" composite-op="svg:src-over" mpaint:background="true"/>"#
             .to_string(),
     );
-
-    // stack.xml lists the top layer first.
-    entries.reverse();
     let xml = format!(
         "<?xml version='1.0' encoding='UTF-8'?>\n<image version=\"0.0.5\" w=\"{}\" h=\"{}\" xmlns:mpaint=\"{NS}\">\n  <stack>\n{}\n  </stack>\n</image>\n",
         doc.width,
         doc.height,
-        entries.join("\n")
+        lines.join("\n")
     );
     zip.start_file(
         "stack.xml",
@@ -225,6 +269,9 @@ struct OraLayer {
     background: bool,
     clipped: bool,
     alpha_locked: bool,
+    /// A layer mask: on or off.
+    mask: Option<bool>,
+    group: u32,
 }
 
 fn attr(e: &BytesStart, key: &str) -> Option<String> {
@@ -239,12 +286,15 @@ fn attr(e: &BytesStart, key: &str) -> Option<String> {
     })
 }
 
-fn parse_stack(xml: &[u8]) -> Result<(u32, u32, Vec<OraLayer>), FormatError> {
+type Stack = (u32, u32, Vec<OraLayer>, Vec<GroupData>);
+
+fn parse_stack(xml: &[u8]) -> Result<Stack, FormatError> {
     let mut reader = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut size = None;
-    // Opacity and visibility of each open stack.
-    let mut groups: Vec<(f32, bool)> = Vec::new();
+    // Opacity and visibility of each open stack, and the MPaint group it is.
+    let mut groups: Vec<(f32, bool, u32)> = Vec::new();
+    let mut kept: Vec<GroupData> = Vec::new();
     let mut layers = Vec::new();
     loop {
         let ev = reader
@@ -254,7 +304,7 @@ fn parse_stack(xml: &[u8]) -> Result<(u32, u32, Vec<OraLayer>), FormatError> {
             Event::Eof => break,
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let empty = matches!(ev, Event::Empty(_));
-                let (go, gv) = groups.last().copied().unwrap_or((1.0, true));
+                let (go, gv, gid) = groups.last().copied().unwrap_or((1.0, true, 0));
                 let opacity = attr(e, "opacity")
                     .and_then(|v| v.trim().parse::<f32>().ok())
                     .filter(|v| v.is_finite())
@@ -270,7 +320,33 @@ fn parse_stack(xml: &[u8]) -> Result<(u32, u32, Vec<OraLayer>), FormatError> {
                         };
                         size = Some((num("w")?, num("h")?));
                     }
-                    "stack" if !empty => groups.push((go * opacity, gv && visible)),
+                    "stack" if !empty => {
+                        // An MPaint group keeps its settings as a group; any
+                        // other stack folds into its layers.
+                        let id = attr(e, "mpaint:group")
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            .filter(|&id| id > 0 && gid == 0);
+                        match id {
+                            Some(id) => {
+                                if !kept.iter().any(|g| g.id == id) {
+                                    kept.push(GroupData {
+                                        id,
+                                        name: attr(e, "name")
+                                            .unwrap_or_default()
+                                            .chars()
+                                            .take(256)
+                                            .collect(),
+                                        visible,
+                                        opacity,
+                                        collapsed: attr(e, "mpaint:collapsed").as_deref()
+                                            == Some("true"),
+                                    });
+                                }
+                                groups.push((go, gv, id));
+                            }
+                            None => groups.push((go * opacity, gv && visible, gid)),
+                        }
+                    }
                     "layer" => {
                         if layers.len() >= MAX_LAYERS {
                             return Err(invalid(format!("more than {MAX_LAYERS} layers")));
@@ -297,6 +373,8 @@ fn parse_stack(xml: &[u8]) -> Result<(u32, u32, Vec<OraLayer>), FormatError> {
                             background: attr(e, "mpaint:background").as_deref() == Some("true"),
                             clipped: attr(e, "mpaint:clipped").as_deref() == Some("true"),
                             alpha_locked: attr(e, "mpaint:alpha-locked").as_deref() == Some("true"),
+                            mask: attr(e, "mpaint:mask").map(|v| v == "on"),
+                            group: gid,
                         });
                     }
                     _ => {}
@@ -310,7 +388,7 @@ fn parse_stack(xml: &[u8]) -> Result<(u32, u32, Vec<OraLayer>), FormatError> {
         buf.clear();
     }
     let (w, h) = size.ok_or_else(|| invalid("stack.xml has no image"))?;
-    Ok((w, h, layers))
+    Ok((w, h, layers, kept))
 }
 
 fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), FormatError> {
@@ -343,12 +421,13 @@ pub fn load_openraster<R: Read + Seek>(input: R) -> Result<Document, FormatError
     {
         return Err(invalid("not an OpenRaster file"));
     }
-    let (w, h, ora_layers) = parse_stack(&read(&mut zip, "stack.xml")?)?;
+    let (w, h, ora_layers, groups) = parse_stack(&read(&mut zip, "stack.xml")?)?;
     let mut doc = Document {
         width: w,
         height: h,
         background: Color::WHITE,
         layers: Vec::new(),
+        groups,
     };
     doc.validate()?;
     // Bottom first.
@@ -370,10 +449,12 @@ pub fn load_openraster<R: Read + Seek>(input: R) -> Result<Document, FormatError
                 ol.name
             },
             opacity: ol.opacity,
-            visible: ol.visible,
+            visible: ol.mask.unwrap_or(ol.visible),
             blend: mode_from_op(&ol.op),
             clipped: ol.clipped,
             alpha_locked: ol.alpha_locked,
+            mask: ol.mask.is_some(),
+            group: ol.group,
             tiles: Default::default(),
         };
         put_image(&mut layer, w, h, &rgba, iw, ih, ol.x, ol.y)?;
@@ -404,12 +485,60 @@ mod tests {
             <stack opacity="0.5" visibility="hidden"><layer src="a.png" opacity="0.5"/></stack>
             <layer src="b.png" name="B &amp; C"/>
         </stack></image>"#;
-        let (w, h, l) = parse_stack(xml).unwrap();
+        let (w, h, l, _) = parse_stack(xml).unwrap();
         assert_eq!((w, h), (10, 5));
         assert_eq!(l.len(), 2);
         assert!((l[0].opacity - 0.25).abs() < 1e-6);
         assert!(!l[0].visible);
         assert!(l[1].visible);
         assert_eq!(l[1].name, "B & C");
+    }
+
+    #[test]
+    fn mpaint_groups_and_masks_round_trip() {
+        let mut doc = Document::new(300, 300, Color::WHITE);
+        let mut a = LayerData::new("A");
+        a.group = 7;
+        put_image(
+            &mut a,
+            300,
+            300,
+            &[0, 0, 255, 255].repeat(100),
+            10,
+            10,
+            0,
+            0,
+        )
+        .unwrap();
+        let mut m = LayerData::new("Mask");
+        m.mask = true;
+        m.group = 7;
+        put_image(&mut m, 300, 300, &[0, 0, 0, 255].repeat(25), 5, 5, 0, 0).unwrap();
+        let b = LayerData::new("B");
+        doc.layers = vec![a, m, b];
+        doc.groups = vec![GroupData {
+            id: 7,
+            name: "Sky & sea".into(),
+            visible: false,
+            opacity: 0.5,
+            collapsed: true,
+        }];
+        let mut bytes = Cursor::new(Vec::new());
+        save_openraster(&doc, &mut bytes).unwrap();
+        let back = load_openraster(Cursor::new(bytes.into_inner())).unwrap();
+        assert_eq!(back.groups, doc.groups);
+        let names: Vec<_> = back
+            .layers
+            .iter()
+            .map(|l| (l.name.as_str(), l.group, l.mask, l.visible))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("A", 7, false, true),
+                ("Mask", 7, true, true),
+                ("B", 0, false, true)
+            ]
+        );
     }
 }

@@ -84,6 +84,14 @@ pub struct LayerProps {
     /// Strokes only change paint that is already there; see-through parts
     /// stay see-through. Erasing still erases.
     pub alpha_locked: bool,
+    /// A layer mask on the layer right below: its paint hides that layer
+    /// where it is painted (and erasing brings it back). Not shown itself,
+    /// except as a red overlay while a stroke is drawn on it. Hiding the
+    /// mask turns it off.
+    pub mask: bool,
+    /// The group the layer is in; 0 is none. A group's visibility and
+    /// opacity apply to its layers (see [`GpuCanvas::set_groups`]).
+    pub group: u32,
 }
 
 impl Default for LayerProps {
@@ -94,8 +102,18 @@ impl Default for LayerProps {
             blend: BlendMode::Normal,
             clipped: false,
             alpha_locked: false,
+            mask: false,
+            group: 0,
         }
     }
+}
+
+/// How a layer group is shown: applied on top of each of its layers' own
+/// settings (groups pass blending through; they are not flattened first).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroupShow {
+    pub visible: bool,
+    pub opacity: f32,
 }
 
 impl LayerProps {
@@ -319,6 +337,8 @@ pub struct GpuCanvas {
     transform: Option<TransformState>,
     /// An animation view: the frames shown instead of the visible layers.
     frames: Option<HashMap<LayerId, FrameShow>>,
+    /// Layer groups by id.
+    groups: HashMap<u32, GroupShow>,
     /// Scratch copy of the area under a smudge dab.
     smudge_window: Option<(wgpu::Texture, wgpu::TextureView)>,
     smudge_uniforms: GrowBuffer,
@@ -410,6 +430,7 @@ impl GpuCanvas {
             smudge_prev: None,
             transform: None,
             frames: None,
+            groups: HashMap::new(),
             smudge_window: None,
             smudge_uniforms: GrowBuffer::new(
                 device,
@@ -1689,6 +1710,26 @@ impl GpuCanvas {
         }
     }
 
+    /// Sets how each layer group is shown. Layers in a group that isn't
+    /// listed show as if not grouped.
+    pub fn set_groups(&mut self, groups: HashMap<u32, GroupShow>) {
+        if self.groups != groups {
+            self.groups = groups;
+            self.invalidate();
+        }
+    }
+
+    /// Whether a layer shows, and its opacity, with its group's settings.
+    fn shown_with_group(&self, props: &LayerProps) -> (bool, f32) {
+        match (props.group, self.groups.get(&props.group)) {
+            (0, _) | (_, None) => (props.visible, props.opacity),
+            (_, Some(g)) => (
+                props.visible && g.visible,
+                props.opacity * g.opacity.clamp(0.0, 1.0),
+            ),
+        }
+    }
+
     /// Marks every tile of the canvas for recompositing.
     pub fn invalidate(&mut self) {
         let (gw, gh) = TileCoord::grid_size(self.width, self.height);
@@ -1718,21 +1759,39 @@ impl GpuCanvas {
                 .layers
                 .iter()
                 .map(|l| {
-                    if !l.props.clipped {
+                    if !l.props.clipped && !l.props.mask {
                         let shown = match &self.frames {
                             Some(view) => view.contains_key(&l.id),
-                            None => l.props.visible,
+                            None => self.shown_with_group(&l.props).0,
                         };
                         base = shown.then(|| l.tiles.get(&tc).copied());
                     }
                     base
                 })
                 .collect();
+            // Each layer's mask tile here: the mask layer right above it,
+            // when that is on.
+            let masks: Vec<Option<Slot>> = (0..self.layers.len())
+                .map(|i| {
+                    self.layers.get(i).filter(|l| !l.props.mask)?;
+                    let m = self
+                        .layers
+                        .get(i + 1)
+                        .filter(|m| m.props.mask && m.props.visible)?;
+                    m.tiles.get(&tc).copied()
+                })
+                .collect();
             let passes: Vec<LayerPass> = self
                 .layers
                 .iter()
                 .zip(bases)
-                .filter_map(|(l, base)| {
+                .zip(masks)
+                .filter_map(|((l, base), mask)| {
+                    // A mask shows only as a red overlay while it is painted on.
+                    if l.props.mask {
+                        let painting = self.stroke_layer == Some(l.id);
+                        return painting.then_some((l, None, 0.5, [0.86, 0.15, 0.15, 1.0], None));
+                    }
                     // An animation view shows only its frames, with their
                     // own opacity and tint, without changing the layers.
                     let (shown, opacity, tint) = match &self.frames {
@@ -1740,12 +1799,15 @@ impl GpuCanvas {
                             Some(f) => (true, l.props.opacity * f.opacity, f.tint),
                             None => (false, 0.0, [0.0; 4]),
                         },
-                        None => (l.props.visible, l.props.opacity, [0.0; 4]),
+                        None => {
+                            let (v, o) = self.shown_with_group(&l.props);
+                            (v, o, [0.0; 4])
+                        }
                     };
-                    (shown && opacity > 0.0).then_some((l, base, opacity, tint))
+                    (shown && opacity > 0.0).then_some((l, base, opacity, tint, mask))
                 })
-                .filter_map(|(l, base, opacity, tint)| {
-                    let clip = if l.props.clipped {
+                .filter_map(|(l, base, opacity, tint, mask)| {
+                    let clip = if l.props.clipped && !l.props.mask {
                         // Hidden base, or no base paint here: nothing shows.
                         Some(base.flatten()?)
                     } else {
@@ -1779,6 +1841,7 @@ impl GpuCanvas {
                             transformed,
                             lifted,
                             clip,
+                            mask,
                             alpha_locked: l.props.alpha_locked,
                             tint,
                         },

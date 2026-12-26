@@ -42,7 +42,10 @@ pub fn animation_frames(
                 .layers
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| *i == f || always.contains(i))
+                .filter(|(i, l)| {
+                    // A frame keeps its layer mask.
+                    *i == f || always.contains(i) || (l.mask && i.checked_sub(1) == Some(f))
+                })
                 .map(|(_, l)| {
                     let mut l = l.clone();
                     l.visible = true;
@@ -54,6 +57,7 @@ pub fn animation_frames(
                 height: h,
                 background: doc.background,
                 layers,
+                groups: Vec::new(),
             };
             let rgba = flatten(&one, false);
             let rgba = if scale < 1.0 {
@@ -148,6 +152,7 @@ mod tests {
             height: 200,
             background: Color::WHITE,
             layers: Vec::new(),
+            groups: Vec::new(),
         };
         for i in 0..n {
             let mut l = LayerData::new(format!("Frame {i}"));

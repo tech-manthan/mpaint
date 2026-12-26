@@ -26,7 +26,7 @@ struct CompositeUniform {
     /// selection over the rest of the layer.
     xf_t: [f32; 4],
     /// Clip base array index (-1: no base paint here), 1 if clipped, 1 if
-    /// alpha locked, unused.
+    /// alpha locked, mask array index (-1: none).
     clip: [i32; 4],
     /// Onion skin tint (rgb) and amount; display only.
     tint: [f32; 4],
@@ -50,6 +50,8 @@ pub(crate) struct LayerPass {
     /// A clipping mask: shown only through the alpha of this tile of its
     /// base layer.
     pub clip: Option<Slot>,
+    /// A layer mask: hidden by the alpha of this tile of its mask layer.
+    pub mask: Option<Slot>,
     /// The live stroke keeps the layer's alpha.
     pub alpha_locked: bool,
     /// Onion skin tint (rgb) and amount (0 = none).
@@ -78,7 +80,7 @@ pub(crate) struct Compositor {
     uniform_bgl: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
-    layer_groups: HashMap<(u32, u32), wgpu::BindGroup>,
+    layer_groups: HashMap<(u32, u32, u32), wgpu::BindGroup>,
     stroke_groups: Vec<wgpu::BindGroup>,
     dummy_stroke_group: wgpu::BindGroup,
     align: u64,
@@ -120,6 +122,7 @@ impl Compositor {
             entries: &[
                 texture_entry(0, wgpu::TextureViewDimension::D2Array),
                 texture_entry(1, wgpu::TextureViewDimension::D2Array),
+                texture_entry(2, wgpu::TextureViewDimension::D2Array),
             ],
         });
         let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -354,10 +357,13 @@ impl Compositor {
         layers: &TilePool,
         page: u32,
         clip_page: u32,
+        mask_page: u32,
     ) -> Option<&wgpu::BindGroup> {
-        if !self.layer_groups.contains_key(&(page, clip_page)) {
+        let key = (page, clip_page, mask_page);
+        if !self.layer_groups.contains_key(&key) {
             let a = layers.page(page)?;
             let b = layers.page(clip_page)?;
+            let m = layers.page(mask_page)?;
             let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mpaint composite layer page"),
                 layout: &self.pair_bgl,
@@ -370,11 +376,15 @@ impl Compositor {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&b.array_view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&m.array_view),
+                    },
                 ],
             });
-            self.layer_groups.insert((page, clip_page), g);
+            self.layer_groups.insert(key, g);
         }
-        self.layer_groups.get(&(page, clip_page))
+        self.layer_groups.get(&key)
     }
 
     /// Records every job into `enc`. `background` is premultiplied.
@@ -420,7 +430,7 @@ impl Compositor {
                         p.clip.map_or(-1, |s| s.layer as i32),
                         i32::from(p.clip.is_some()),
                         i32::from(p.alpha_locked),
-                        0,
+                        p.mask.map_or(-1, |s| s.layer as i32),
                     ],
                     tint: p.tint,
                 };
@@ -481,7 +491,10 @@ impl Compositor {
                 pass.set_bind_group(0, if read == 0 { b0 } else { b1 }, &[]);
                 let page = p.layer.map_or(0, |s| s.page);
                 let clip_page = p.clip.map_or(page, |s| s.page);
-                let Some(layer_group) = self.layer_group(device, layers, page, clip_page) else {
+                let mask_page = p.mask.map_or(page, |s| s.page);
+                let Some(layer_group) =
+                    self.layer_group(device, layers, page, clip_page, mask_page)
+                else {
                     continue;
                 };
                 pass.set_bind_group(1, layer_group, &[]);

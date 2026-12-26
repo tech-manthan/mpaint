@@ -14,9 +14,10 @@ use mpaint_core::{
 use std::collections::HashMap;
 use std::path::Path;
 
-use mpaint_format::{Document, FormatError, LayerData};
+use mpaint_format::{Document, FormatError, GroupData, LayerData};
 use mpaint_gpu::{
-    FrameShow, GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, LayerTiles, RenderTarget,
+    FrameShow, GpuCanvas, GpuContext, GroupShow, LayerId, LayerInfo, LayerProps, LayerTiles,
+    RenderTarget,
 };
 
 use crate::Error;
@@ -157,6 +158,7 @@ enum Command {
     Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
     Fill(LayerId, f32, f32, u8, bool),
     Edit(LayerId, Box<Edit>),
+    SetGroups(HashMap<u32, GroupShow>),
     LiquifyBegin(LayerId, Sender<bool>),
     Liquify(LiquifyMove),
     LiquifyEnd(bool),
@@ -166,6 +168,21 @@ enum Command {
     Select(SelectOp),
     ClearSelected(LayerId),
     Shutdown,
+}
+
+fn group_shows(groups: &[GroupData]) -> HashMap<u32, GroupShow> {
+    groups
+        .iter()
+        .map(|g| {
+            (
+                g.id,
+                GroupShow {
+                    visible: g.visible,
+                    opacity: g.opacity,
+                },
+            )
+        })
+        .collect()
 }
 
 /// One liquify brush move, in canvas pixels.
@@ -229,6 +246,8 @@ struct Shared {
     selection: Mutex<Option<Arc<Selection>>>,
     /// The latest frame of a [`Target::Pixels`] target: RGBA8, width, height.
     pixels: Mutex<(Vec<u8>, u32, u32)>,
+    /// Layer groups.
+    groups: Mutex<Vec<GroupData>>,
 }
 
 /// A canvas. Cheap calls that queue work for the canvas's render thread.
@@ -251,7 +270,10 @@ impl Canvas {
         // Made here so size errors reach the caller.
         let mut gpu = GpuCanvas::new(&ctx, spec.width, spec.height, spec.background)?;
         let mut names = HashMap::new();
-        if let Some(doc) = doc {
+        let mut groups = Vec::new();
+        if let Some(mut doc) = doc {
+            groups = std::mem::take(&mut doc.groups);
+            gpu.set_groups(group_shows(&groups));
             let (w, h) = (doc.width, doc.height);
             if (w, h) != (spec.width, spec.height) {
                 return Err(Error::SizeMismatch(spec.width, spec.height, w, h));
@@ -269,6 +291,8 @@ impl Canvas {
                                 blend: l.blend,
                                 clipped: l.clipped,
                                 alpha_locked: l.alpha_locked,
+                                mask: l.mask,
+                                group: l.group,
                             },
                             tiles: l.tiles.into_iter().collect(),
                         },
@@ -287,6 +311,7 @@ impl Canvas {
             names: Mutex::new(names),
             selection: Mutex::new(None),
             pixels: Mutex::new((Vec::new(), 0, 0)),
+            groups: Mutex::new(groups),
         });
         let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
@@ -637,6 +662,7 @@ impl Canvas {
         let doc = Document {
             width: self.size.0,
             height: self.size.1,
+            groups: self.groups(),
             background: self.background(),
             layers: layers
                 .into_iter()
@@ -647,6 +673,8 @@ impl Canvas {
                     blend: l.props.blend,
                     clipped: l.props.clipped,
                     alpha_locked: l.props.alpha_locked,
+                    mask: l.props.mask,
+                    group: l.props.group,
                     tiles: l.tiles.into_iter().collect(),
                 })
                 .collect(),
@@ -797,6 +825,33 @@ impl Canvas {
     /// goes back to how it was.
     pub fn liquify_end(&self, keep: bool) {
         self.send(Command::LiquifyEnd(keep));
+    }
+
+    /// The layer groups. Layers say which they are in by
+    /// [`LayerProps::group`].
+    pub fn groups(&self) -> Vec<GroupData> {
+        self.shared
+            .groups
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replaces the layer groups: names, visibility, opacity and whether
+    /// they are folded. Not an undo step; which group a layer is in is a
+    /// layer setting and is undoable.
+    pub fn set_groups(&self, groups: Vec<GroupData>) {
+        let mut doc = Document::new(1, 1, Color::WHITE);
+        doc.groups = groups;
+        // The same checks as a file gets.
+        let groups = match doc.validate() {
+            Ok(()) => doc.groups,
+            Err(_) => return,
+        };
+        self.send(Command::SetGroups(group_shows(&groups)));
+        if let Ok(mut g) = self.shared.groups.lock() {
+            *g = groups;
+        }
     }
 
     /// Shorthand for [`Canvas::edit`] with a filter.
@@ -1622,6 +1677,10 @@ impl Worker {
                 }
             }
             Command::LiquifyEnd(keep) => self.end_liquify(keep),
+            Command::SetGroups(groups) => {
+                self.gpu.set_groups(groups);
+                self.dirty = true;
+            }
             Command::SetFrames(frames) => {
                 self.gpu.set_frames(frames);
                 self.dirty = true;

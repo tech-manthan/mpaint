@@ -22,6 +22,33 @@ pub struct Document {
     pub height: u32,
     pub background: Color,
     pub layers: Vec<LayerData>,
+    /// Layer groups; layers name theirs by [`LayerData::group`].
+    pub groups: Vec<GroupData>,
+}
+
+/// A layer group: a named folder of layers whose visibility and opacity
+/// apply to every layer in it. Blending passes through the group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupData {
+    /// Above 0; layers in the group have it as [`LayerData::group`].
+    pub id: u32,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f32,
+    /// Shown folded in a layer list.
+    pub collapsed: bool,
+}
+
+impl GroupData {
+    pub fn new(id: u32, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            collapsed: false,
+        }
+    }
 }
 
 /// One layer. `tiles` holds each painted tile as [`TILE_BYTES`] of
@@ -37,6 +64,11 @@ pub struct LayerData {
     pub clipped: bool,
     /// Strokes keep see-through parts see-through.
     pub alpha_locked: bool,
+    /// A layer mask on the layer right below: its paint hides that layer.
+    /// Hidden means the mask is off.
+    pub mask: bool,
+    /// The group it is in; 0 is none.
+    pub group: u32,
     pub tiles: BTreeMap<TileCoord, Vec<u8>>,
 }
 
@@ -49,6 +81,8 @@ impl LayerData {
             blend: BlendMode::Normal,
             clipped: false,
             alpha_locked: false,
+            mask: false,
+            group: 0,
             tiles: BTreeMap::new(),
         }
     }
@@ -72,6 +106,7 @@ impl Document {
             height,
             background,
             layers: vec![LayerData::new("Layer 1")],
+            groups: Vec::new(),
         }
     }
 
@@ -118,6 +153,24 @@ impl Document {
                 }
             }
             layer.tiles.retain(|_, t| t.iter().any(|&b| b != 0));
+        }
+        // Groups: ids above 0 and unique, sane opacity; layers in a group
+        // that isn't listed are in none.
+        let mut seen = std::collections::BTreeSet::new();
+        self.groups.retain(|g| g.id > 0 && seen.insert(g.id));
+        self.groups.truncate(MAX_LAYERS);
+        for g in &mut self.groups {
+            g.opacity = if g.opacity.is_finite() {
+                g.opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            g.name = g.name.chars().take(256).collect();
+        }
+        for layer in &mut self.layers {
+            if !seen.contains(&layer.group) {
+                layer.group = 0;
+            }
         }
         Ok(())
     }
@@ -179,4 +232,43 @@ pub(crate) fn put_image(
         }
     }
     Ok(())
+}
+
+impl Document {
+    /// A copy with each layer mask applied to the layer under it and the
+    /// mask layers taken out, for files and apps that keep no masks.
+    pub fn with_masks_applied(&self) -> Document {
+        let mut out = self.clone();
+        let mut i = 0;
+        while i < out.layers.len() {
+            if !out.layers.get(i).is_some_and(|l| l.mask) {
+                i += 1;
+                continue;
+            }
+            let mask = out.layers.remove(i);
+            let owner = i.checked_sub(1).and_then(|j| out.layers.get_mut(j));
+            if let (true, Some(owner)) = (mask.visible, owner)
+                && !owner.mask
+            {
+                for (tc, tile) in &mut owner.tiles {
+                    let Some(m) = mask.tiles.get(tc) else {
+                        continue;
+                    };
+                    for (px, mp) in tile
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(m.as_chunks::<4>().0)
+                    {
+                        let keep = 255 - u16::from(mp[3]);
+                        for v in px.iter_mut() {
+                            *v = ((u16::from(*v) * keep + 127) / 255) as u8;
+                        }
+                    }
+                }
+                owner.tiles.retain(|_, t| t.iter().any(|&b| b != 0));
+            }
+        }
+        out
+    }
 }

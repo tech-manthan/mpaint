@@ -44,7 +44,17 @@ typedef struct MpLayer {
   bool visible;
   bool clipped;      /* clipping mask on the layer below (API 18) */
   bool alpha_locked; /* strokes keep see-through parts see-through (API 18) */
+  bool mask;         /* a layer mask on the layer below; visible turns it on (API 25) */
+  uint32_t group;    /* its group, 0 for none (API 25) */
 } MpLayer;
+
+/* A layer group (API 25): its visibility and opacity apply to its layers. */
+typedef struct MpGroup {
+  uint32_t id;
+  float opacity;
+  bool visible;
+  bool collapsed;
+} MpGroup;
 
 /* Floats per sample: x, y, pressure, tilt_x, tilt_y, time_ms, kind
  * (0 pen, 1 finger, 2 mouse, 3 eraser). x and y are canvas pixels. */
@@ -132,6 +142,14 @@ void mpaint_canvas_record_layer_props(const MpCanvas *canvas, uint64_t layer, fl
                                       uint32_t blend);
 /* Clipping mask and alpha lock; keeps the other settings. Undoable (API 18). */
 void mpaint_canvas_set_layer_flags(const MpCanvas *canvas, uint64_t layer, bool clipped, bool alpha_locked);
+/* Layer mask on the layer below, and group (0 none); keeps the other settings. Undoable (API 25). */
+void mpaint_canvas_set_layer_mask_group(const MpCanvas *canvas, uint64_t layer, bool mask, uint32_t group);
+/* Layer groups (API 25). set_groups replaces them all; names come one after another, name_lens[i] bytes each. */
+uint32_t mpaint_canvas_group_count(const MpCanvas *canvas);
+bool mpaint_canvas_group_at(const MpCanvas *canvas, uint32_t index, MpGroup *out);
+size_t mpaint_canvas_group_name(const MpCanvas *canvas, uint32_t id, char *buf, size_t len);
+void mpaint_canvas_set_groups(const MpCanvas *canvas, const MpGroup *groups, size_t count, const char *names,
+                              const size_t *name_lens);
 /* Layer names are UTF-8. layer_name returns the full length in bytes. */
 size_t mpaint_canvas_layer_name(const MpCanvas *canvas, uint64_t layer, char *buf, size_t len);
 void mpaint_canvas_set_layer_name(const MpCanvas *canvas, uint64_t layer, const char *name, size_t len);

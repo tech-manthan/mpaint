@@ -35,13 +35,28 @@ pub fn flatten(doc: &Document, transparent: bool) -> Vec<u8> {
             acc.fill(bg);
             // The layer clipped layers are clipped to, if it is shown.
             let mut base: Option<&LayerData> = None;
-            for layer in &doc.layers {
-                if !layer.clipped {
-                    base = layer.visible.then_some(layer);
-                }
-                if !layer.visible || layer.opacity <= 0.0 {
+            for (li, layer) in doc.layers.iter().enumerate() {
+                if layer.mask {
                     continue;
                 }
+                let (visible, opacity) = match doc.groups.iter().find(|g| g.id == layer.group) {
+                    Some(g) if layer.group != 0 => {
+                        (layer.visible && g.visible, layer.opacity * g.opacity)
+                    }
+                    _ => (layer.visible, layer.opacity),
+                };
+                if !layer.clipped {
+                    base = visible.then_some(layer);
+                }
+                if !visible || opacity <= 0.0 {
+                    continue;
+                }
+                // Its layer mask's tile here, when the mask is on.
+                let hide = doc
+                    .layers
+                    .get(li + 1)
+                    .filter(|m| m.mask && m.visible)
+                    .and_then(|m| m.tiles.get(&tc));
                 // A layer with no tile here changes nothing.
                 let Some(tile) = layer.tiles.get(&tc) else {
                     continue;
@@ -64,7 +79,11 @@ pub fn flatten(doc: &Document, transparent: bool) -> Vec<u8> {
                         let k = f32::from(m.get(i * 4 + 3).copied().unwrap_or(0)) / 255.0;
                         src = src.map(|v| v * k);
                     }
-                    *a = blend::composite(layer.blend, *a, src, layer.opacity);
+                    if let Some(m) = hide {
+                        let k = 1.0 - f32::from(m.get(i * 4 + 3).copied().unwrap_or(0)) / 255.0;
+                        src = src.map(|v| v * k);
+                    }
+                    *a = blend::composite(layer.blend, *a, src, opacity);
                 }
             }
             let x0 = tx as usize * ts;
