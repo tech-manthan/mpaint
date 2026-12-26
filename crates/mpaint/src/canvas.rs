@@ -1247,12 +1247,15 @@ impl Worker {
 
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
-        // Reads see the liquify as it is shown.
+        // Reads see the liquify as it is shown, and callers waiting on one
+        // see the layer list and selection as they are now.
         if matches!(
             c,
             Command::Snapshot(_) | Command::ReadLayers(_) | Command::Pick(..) | Command::Sync(_)
         ) {
             self.flush_liquify();
+            self.publish_counters();
+            self.publish_selection();
         }
         // Anything else that changes pixels keeps a liquify in progress first.
         if self.liquify.is_some()
