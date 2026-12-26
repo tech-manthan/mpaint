@@ -861,6 +861,84 @@ class MPaintCanvas {
     _n.fill(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers);
   }
 
+  /// Applies an adjustment or filter to a layer (the bottom one when
+  /// [layer] is null), inside the selection if there is one. One undo step.
+  void applyFilter(MPaintFilter filter, {int? layer}) {
+    _check();
+    final values = filter.params;
+    final buf = calloc<Float>(values.isEmpty ? 1 : values.length);
+    try {
+      for (var i = 0; i < values.length; i++) {
+        buf[i] = values[i];
+      }
+      _n.applyFilter(handle, layer ?? _firstLayerId(), filter.kind, buf, values.length);
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// Paints a gradient from [from] to [to] (canvas pixels) over a layer,
+  /// inside the selection if there is one. One undo step.
+  void fillGradient(
+    Offset from,
+    Offset to,
+    Color start,
+    Color end, {
+    MPaintGradientKind kind = MPaintGradientKind.linear,
+    int? layer,
+  }) {
+    _check();
+    _n.fillGradient(
+      handle,
+      layer ?? _firstLayerId(),
+      kind.index,
+      from.dx,
+      from.dy,
+      to.dx,
+      to.dy,
+      start.toARGB32(),
+      end.toARGB32(),
+    );
+  }
+
+  /// Lays a picture over a layer with its top-left corner at [at] (canvas
+  /// pixels). [rgba] is straight RGBA8, `width * height * 4` bytes, such as
+  /// `ui.Image.toByteData(format: ImageByteFormat.rawStraightRgba)`. One
+  /// undo step.
+  void pasteRgba(Uint8List rgba, int width, int height, {Offset at = Offset.zero, int? layer}) {
+    _check();
+    if (width <= 0 || height <= 0 || rgba.length != width * height * 4) {
+      throw ArgumentError('rgba must hold width * height * 4 bytes');
+    }
+    final buf = calloc<Uint8>(rgba.length);
+    try {
+      buf.asTypedList(rgba.length).setAll(0, rgba);
+      _n.pasteRgba(handle, layer ?? _firstLayerId(), at.dx.round(), at.dy.round(), width, height, buf, rgba.length);
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// Magic wand: selects the area around [p] within [tolerance] (0 to 255)
+  /// of its colour, looking at one layer or, with [allLayers], everything
+  /// shown.
+  void selectWand(
+    Offset p, {
+    int tolerance = 32,
+    bool allLayers = true,
+    SelectMode mode = SelectMode.replace,
+    int? layer,
+  }) {
+    _check();
+    _n.selectWand(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers, mode.index);
+  }
+
+  /// Softens the selection's edge over about [radius] pixels.
+  void featherSelection(double radius) {
+    _check();
+    _n.featherSelection(handle, radius);
+  }
+
   /// The colour shown at canvas position [p] (all visible layers over the
   /// background), for an eyedropper; null outside the canvas. Waits for
   /// queued work, so call it at most once a frame.
@@ -909,6 +987,72 @@ class MPaintCanvas {
 }
 
 /// How a new lasso combines with the selection already there.
+/// The shape of a gradient fill.
+enum MPaintGradientKind {
+  /// Straight bands from start to end.
+  linear,
+
+  /// Rings around the start point.
+  radial,
+
+  /// Turning around the start point.
+  sweep,
+}
+
+/// An adjustment or filter for [MPaintCanvas.applyFilter].
+class MPaintFilter {
+  const MPaintFilter._(this.kind, this.params);
+
+  /// Hue in degrees (-180 to 180); saturation and lightness from -1 to 1.
+  factory MPaintFilter.hueSaturation({double hue = 0, double saturation = 0, double lightness = 0}) =>
+      MPaintFilter._(0, [hue, saturation, lightness]);
+
+  /// Both from -1 to 1.
+  factory MPaintFilter.brightnessContrast({double brightness = 0, double contrast = 0}) =>
+      MPaintFilter._(1, [brightness, contrast]);
+
+  /// Input black and white points (0 to 1) and the middle gamma (0.1 to 10).
+  factory MPaintFilter.levels({double black = 0, double white = 1, double gamma = 1}) =>
+      MPaintFilter._(2, [black, white, gamma]);
+
+  /// A tone curve through (input, output) points, each 0 to 1.
+  factory MPaintFilter.curves(List<Offset> points) => MPaintFilter._(3, [
+    for (final p in points.take(64)) ...[p.dx, p.dy],
+  ]);
+
+  /// Red, green and blue pushes (-1 to 1) for each tonal range.
+  factory MPaintFilter.colorBalance({
+    List<double> shadows = const [0, 0, 0],
+    List<double> midtones = const [0, 0, 0],
+    List<double> highlights = const [0, 0, 0],
+  }) => MPaintFilter._(4, [...shadows.take(3), ...midtones.take(3), ...highlights.take(3)]);
+
+  /// Dark parts take [dark], light parts [light].
+  factory MPaintFilter.gradientMap(Color dark, Color light) =>
+      MPaintFilter._(5, [dark.r, dark.g, dark.b, dark.a, light.r, light.g, light.b, light.a]);
+
+  /// Every colour turned to its opposite.
+  static const invert = MPaintFilter._(6, []);
+
+  /// Gaussian blur of [radius] pixels.
+  factory MPaintFilter.blur(double radius) => MPaintFilter._(7, [radius]);
+
+  /// Blur along a line [distance] pixels long at [angle] radians.
+  factory MPaintFilter.motionBlur(double distance, double angle) => MPaintFilter._(8, [distance, angle]);
+
+  /// Unsharp mask: [amount] 0 to 5, [radius] in pixels.
+  factory MPaintFilter.sharpen({double amount = 1, double radius = 2}) => MPaintFilter._(9, [amount, radius]);
+
+  /// Random grain, [amount] 0 to 1.
+  factory MPaintFilter.noise(double amount, {int seed = 1}) => MPaintFilter._(10, [amount, seed.toDouble()]);
+
+  /// The C API's filter number.
+  final int kind;
+
+  /// Its values, as the C API reads them.
+  final List<double> params;
+}
+
 enum SelectMode {
   /// The lasso becomes the selection.
   replace,

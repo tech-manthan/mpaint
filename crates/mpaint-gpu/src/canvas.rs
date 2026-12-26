@@ -2706,6 +2706,171 @@ impl GpuCanvas {
         Ok(true)
     }
 
+    /// One layer's pixels as a whole-canvas premultiplied RGBA8 image.
+    pub fn layer_image(&self, ctx: &GpuContext, layer: LayerId) -> Result<Vec<u8>, GpuError> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let ts = TILE_SIZE as usize;
+        let mut img = vec![0u8; w * h * 4];
+        let tiles = self
+            .read_layers(ctx)?
+            .into_iter()
+            .find(|l| l.id == layer)
+            .map(|l| l.tiles)
+            .unwrap_or_default();
+        for (tc, data) in tiles {
+            let (ox, oy) = (tc.x as usize * ts, tc.y as usize * ts);
+            if ox >= w {
+                continue;
+            }
+            let n = ts.min(w - ox) * 4;
+            for row in 0..ts {
+                let cy = oy + row;
+                if cy >= h {
+                    break;
+                }
+                let dst = (cy * w + ox) * 4;
+                if let (Some(d), Some(s)) = (
+                    img.get_mut(dst..dst + n),
+                    data.get(row * ts * 4..row * ts * 4 + n),
+                ) {
+                    d.copy_from_slice(s);
+                }
+            }
+        }
+        Ok(img)
+    }
+
+    /// The picture a magic wand or fill looks at: one layer, or everything
+    /// shown.
+    pub fn source_pixels(
+        &mut self,
+        ctx: &GpuContext,
+        layer: LayerId,
+        all_layers: bool,
+    ) -> Result<Vec<u8>, GpuError> {
+        if all_layers {
+            self.read_pixels(ctx)
+        } else {
+            self.layer_image(ctx, layer)
+        }
+    }
+
+    /// Changes a layer's pixels on the CPU: `edit` gets the whole layer as
+    /// a premultiplied RGBA8 image and changes it in place. The change is
+    /// kept only inside the selection, keeps the layer's alpha when it is
+    /// alpha-locked, and is one undo step. Returns whether anything changed.
+    pub fn edit_layer(
+        &mut self,
+        ctx: &GpuContext,
+        layer: LayerId,
+        edit: impl FnOnce(u32, u32, &mut [u8]) -> bool,
+    ) -> Result<bool, GpuError> {
+        self.cancel_stroke();
+        let Some(locked) = self.layer(layer).map(|l| l.props.alpha_locked) else {
+            return Ok(false);
+        };
+        let (w, h) = (self.width, self.height);
+        let before_img = self.layer_image(ctx, layer)?;
+        let mut img = before_img.clone();
+        if !edit(w, h, &mut img) || img.len() != before_img.len() {
+            return Ok(false);
+        }
+        let sel = self.selection.clone();
+        {
+            let (new, _) = img.as_chunks_mut::<4>();
+            let (old, _) = before_img.as_chunks::<4>();
+            for (i, (n, o)) in new.iter_mut().zip(old).enumerate() {
+                if let Some(sel) = &sel {
+                    let k = u16::from(sel.mask().get(i).copied().unwrap_or(0));
+                    for (nv, ov) in n.iter_mut().zip(o) {
+                        let (nv16, ov16) = (u16::from(*nv), u16::from(*ov));
+                        *nv = ((nv16 * k + ov16 * (255 - k) + 127) / 255) as u8;
+                    }
+                }
+                if locked {
+                    let (na, oa) = (u16::from(n[3]), u16::from(o[3]));
+                    match std::num::NonZeroU16::new(na) {
+                        None => *n = *o,
+                        Some(nz) => {
+                            for v in n.iter_mut().take(3) {
+                                *v = ((u16::from(*v) * oa + na / 2) / nz).min(oa) as u8;
+                            }
+                            n[3] = oa as u8;
+                        }
+                    }
+                }
+            }
+        }
+        // Tiles that changed.
+        let ts = TILE_SIZE as usize;
+        let (wu, hu) = (w as usize, h as usize);
+        let (gw, gh) = TileCoord::grid_size(w, h);
+        let mut changed: Vec<(TileCoord, Vec<u8>)> = Vec::new();
+        for ty in 0..gh {
+            for tx in 0..gw {
+                let (ox, oy) = (tx as usize * ts, ty as usize * ts);
+                let n = ts.min(wu.saturating_sub(ox)) * 4;
+                let mut differs = false;
+                let mut any = false;
+                let mut data = vec![0u8; TILE_BYTES];
+                for row in 0..ts.min(hu.saturating_sub(oy)) {
+                    let a = ((oy + row) * wu + ox) * 4;
+                    let (Some(src), Some(old), Some(dst)) = (
+                        img.get(a..a + n),
+                        before_img.get(a..a + n),
+                        data.get_mut(row * ts * 4..row * ts * 4 + n),
+                    ) else {
+                        continue;
+                    };
+                    differs |= src != old;
+                    any |= src.iter().skip(3).step_by(4).any(|v| *v != 0);
+                    dst.copy_from_slice(src);
+                }
+                let tc = TileCoord::new(tx as i32, ty as i32);
+                let has = self.layer(layer).is_some_and(|l| l.tiles.contains_key(&tc));
+                if differs && (any || has) {
+                    changed.push((tc, data));
+                }
+            }
+        }
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut before = Vec::new();
+        let mut writes = Vec::new();
+        for (tc, data) in changed {
+            before.push((tc, self.snapshot_tile(&ctx.device, &mut enc, layer, tc)));
+            let existing = self.layer(layer).and_then(|l| l.tiles.get(&tc)).copied();
+            let target = match existing {
+                Some(s) => s,
+                None => match self.layer_pool.alloc(&ctx.device, &mut enc) {
+                    Some(s) => {
+                        if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) {
+                            l.tiles.insert(tc, s);
+                        }
+                        s
+                    }
+                    None => {
+                        log::warn!("mpaint-gpu: layer tile pool full");
+                        continue;
+                    }
+                },
+            };
+            writes.push((target, data));
+            self.dirty.insert(tc);
+        }
+        ctx.queue.submit([enc.finish()]);
+        for (slot, data) in &writes {
+            self.write_tile(ctx, *slot, data);
+        }
+        self.push_history(HistoryEntry::Tiles {
+            layer,
+            tiles: before,
+        });
+        Ok(true)
+    }
+
     fn write_tile(&self, ctx: &GpuContext, slot: Slot, data: &[u8]) {
         if let Some(page) = self.layer_pool.page(slot.page) {
             ctx.queue.write_texture(

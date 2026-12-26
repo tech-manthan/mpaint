@@ -16,6 +16,14 @@ pub struct Selection {
     mask: Vec<u8>,
 }
 
+/// How a new selection meets the one already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombineMode {
+    Replace,
+    Add,
+    Subtract,
+}
+
 /// Pixel bounds of a selection: `x0..x1`, `y0..y1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectionBounds {
@@ -170,6 +178,40 @@ impl Selection {
         }
     }
 
+    /// Softens the edge over about `radius` pixels.
+    pub fn feather(&mut self, radius: f32) {
+        if !radius.is_finite() || radius < 0.5 {
+            return;
+        }
+        let mut img: Vec<u8> = self.mask.iter().flat_map(|v| [*v; 4]).collect();
+        crate::filter::gaussian(&mut img, self.width, self.height, radius.min(250.0));
+        for (m, p) in self.mask.iter_mut().zip(img.as_chunks::<4>().0) {
+            *m = p[3];
+        }
+    }
+
+    /// Combines `other` in as `mode` says: replace, add or subtract.
+    pub fn combine(
+        current: Option<&Selection>,
+        other: Selection,
+        mode: CombineMode,
+    ) -> Option<Selection> {
+        match (mode, current) {
+            (CombineMode::Add, Some(s)) => {
+                let mut s = s.clone();
+                s.add(&other);
+                Some(s)
+            }
+            (CombineMode::Subtract, Some(s)) => {
+                let mut s = s.clone();
+                s.subtract(&other);
+                Some(s)
+            }
+            (CombineMode::Subtract, None) => None,
+            _ => Some(other),
+        }
+    }
+
     fn same_size(&self, other: &Selection) -> bool {
         self.width == other.width && self.height == other.height
     }
@@ -290,5 +332,44 @@ mod tests {
         assert_eq!(d, b);
         assert_eq!(Selection::none(4, 4).bounds(), None);
         assert!(Selection::from_mask(4, 4, vec![0; 15]).is_none());
+    }
+
+    #[test]
+    fn feather_softens_the_edge_only() {
+        let mut s = Selection::none(40, 40);
+        for y in 10..30 {
+            for x in 10..30 {
+                s.mask[y * 40 + x] = 255;
+            }
+        }
+        s.feather(3.0);
+        assert_eq!(s.at(20, 20), 255);
+        assert_eq!(s.at(0, 0), 0);
+        let edge = s.at(10, 20);
+        assert!(edge > 60 && edge < 200, "{edge}");
+        assert!(s.at(8, 20) > 0);
+    }
+
+    #[test]
+    fn combine_modes() {
+        let a = Selection::all(4, 4);
+        let b = Selection::none(4, 4);
+        assert_eq!(
+            Selection::combine(Some(&a), b.clone(), CombineMode::Add),
+            Some(a.clone())
+        );
+        assert!(
+            Selection::combine(Some(&a), a.clone(), CombineMode::Subtract)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            Selection::combine(None, b.clone(), CombineMode::Subtract),
+            None
+        );
+        assert_eq!(
+            Selection::combine(Some(&a), b.clone(), CombineMode::Replace),
+            Some(b)
+        );
     }
 }

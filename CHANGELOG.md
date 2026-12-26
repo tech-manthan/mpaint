@@ -166,6 +166,18 @@ API; every change is listed here.
   MPaint Studio was built and drawn in on Linux under Xvfb with the
   software Vulkan driver; a Linux job in Mobile builds runs when the Linux
   code changes.
+- Adjustments, filters, gradients and pictures (`mpaint_core::filter`):
+  hue and saturation, brightness and contrast, levels, curves, colour
+  balance, gradient map, invert, blur, motion blur, sharpen and noise;
+  linear, radial and sweep gradient fills; pasting a picture. They run on
+  the CPU over the layer through `GpuCanvas::edit_layer`, which keeps the
+  change inside the selection, respects alpha lock and makes one undo step.
+  `Canvas::edit`, `apply_filter`, `select_wand` (magic wand) and
+  `feather_selection` (soft edges, `Selection::feather`). C API 23 adds
+  `mpaint_canvas_apply_filter`, `_fill_gradient`, `_paste_rgba`,
+  `_select_wand` and `_feather_selection`; Dart: `applyFilter`
+  (`MPaintFilter`), `fillGradient`, `pasteRgba`, `selectWand`,
+  `featherSelection`.
 - Docs: the README now covers every feature and platform, `docs/GUIDE.md`
   walks through each part of the API in Rust and Flutter, and
   `examples/tour.rs` in the `mpaint` crate paints, uses layers, symmetry and

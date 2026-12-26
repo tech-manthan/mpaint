@@ -294,4 +294,40 @@ void main() {
       engine.dispose();
     }
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('filters, gradients, pictures and the magic wand', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 100, height: 100);
+    final red = Uint8List(40 * 40 * 4);
+    for (var i = 0; i < red.length; i += 4) {
+      red.setAll(i, [255, 0, 0, 255]);
+    }
+    canvas.pasteRgba(red, 40, 40, at: const Offset(30, 30));
+    expect(canvas.pickColor(const Offset(50, 50))!.toARGB32(), 0xFFFF0000);
+    canvas.applyFilter(MPaintFilter.invert);
+    expect(canvas.pickColor(const Offset(50, 50))!.toARGB32(), 0xFF00FFFF);
+    canvas.applyFilter(MPaintFilter.hueSaturation(saturation: -1));
+    final grey = canvas.pickColor(const Offset(50, 50))!;
+    expect(grey.r, closeTo(grey.g, 0.01));
+    canvas.undo();
+    canvas.undo();
+    expect(canvas.pickColor(const Offset(50, 50))!.toARGB32(), 0xFFFF0000);
+    canvas.selectWand(const Offset(50, 50), tolerance: 10);
+    canvas.snapshot();
+    expect(canvas.selectionBounds, const Rect.fromLTRB(30, 30, 70, 70));
+    canvas.featherSelection(3);
+    canvas.deselect();
+    canvas.fillGradient(
+      Offset.zero,
+      const Offset(100, 0),
+      const Color(0xFF000000),
+      const Color(0xFFFFFFFF),
+      layer: canvas.addLayer(),
+    );
+    expect(canvas.pickColor(const Offset(2, 2))!.r, lessThan(0.1));
+    expect(canvas.pickColor(const Offset(98, 2))!.r, greaterThan(0.9));
+    expect(() => canvas.pasteRgba(Uint8List(3), 2, 2), throwsArgumentError);
+    canvas.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

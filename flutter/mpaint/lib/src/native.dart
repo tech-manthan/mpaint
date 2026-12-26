@@ -276,6 +276,29 @@ class Native {
             Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool),
             void Function(Pointer<Void>, int, double, double, int, bool)
           >('mpaint_canvas_fill'),
+      applyFilter = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Uint32, Pointer<Float>, Size),
+            void Function(Pointer<Void>, int, int, Pointer<Float>, int)
+          >('mpaint_canvas_apply_filter'),
+      fillGradient = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Uint32, Float, Float, Float, Float, Uint32, Uint32),
+            void Function(Pointer<Void>, int, int, double, double, double, double, int, int)
+          >('mpaint_canvas_fill_gradient'),
+      pasteRgba = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Int32, Int32, Uint32, Uint32, Pointer<Uint8>, Size),
+            void Function(Pointer<Void>, int, int, int, int, int, Pointer<Uint8>, int)
+          >('mpaint_canvas_paste_rgba'),
+      selectWand = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool, Uint32),
+            void Function(Pointer<Void>, int, double, double, int, bool, int)
+          >('mpaint_canvas_select_wand'),
+      featherSelection = lib.lookupFunction<Void Function(Pointer<Void>, Float), void Function(Pointer<Void>, double)>(
+        'mpaint_canvas_feather_selection',
+      ),
       beginSmudge = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_smudge',
       ),
@@ -411,6 +434,11 @@ class Native {
   final void Function(Pointer<Void>, int) beginErase;
   final void Function(Pointer<Void>, int) beginSmudge;
   final void Function(Pointer<Void>, int, double, double, int, bool) fill;
+  final void Function(Pointer<Void>, int, int, Pointer<Float>, int) applyFilter;
+  final void Function(Pointer<Void>, int, int, double, double, double, double, int, int) fillGradient;
+  final void Function(Pointer<Void>, int, int, int, int, int, Pointer<Uint8>, int) pasteRgba;
+  final void Function(Pointer<Void>, int, double, double, int, bool, int) selectWand;
+  final void Function(Pointer<Void>, double) featherSelection;
   final void Function(Pointer<Void>, int) beginTransform;
   final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;
   final void Function(Pointer<Void>, bool) endTransform;

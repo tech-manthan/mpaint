@@ -3,8 +3,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 use mpaint::{
-    BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Engine, EngineConfig, GuideKind,
-    Guides, LayerProps, PenSample, Point, PressureCurve, SelectMode, ViewTransform,
+    BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Edit, Engine, EngineConfig, Filter,
+    Gradient, GradientKind, GuideKind, Guides, LayerProps, PenSample, Picture, Point,
+    PressureCurve, SelectMode, ViewTransform,
 };
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -111,7 +112,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    22
+    23
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -999,6 +1000,209 @@ pub unsafe extern "C" fn mpaint_canvas_fill(
     })
 }
 
+/// Applies an adjustment or filter to a layer (API 23), inside the
+/// selection if there is one; one undo step. `params` holds `count` floats
+/// whose meaning depends on `kind`:
+///
+/// - 0 hue and saturation: hue (-180 to 180), saturation, lightness (-1 to 1)
+/// - 1 brightness and contrast: brightness, contrast (-1 to 1)
+/// - 2 levels: black, white (0 to 1), gamma (0.1 to 10)
+/// - 3 curves: x, y pairs (0 to 1), up to 64 points
+/// - 4 colour balance: red, green, blue for shadows, midtones, highlights
+/// - 5 gradient map: dark r, g, b, a, then light r, g, b, a (0 to 1)
+/// - 6 invert: none
+/// - 7 blur: radius
+/// - 8 motion blur: distance, angle in radians
+/// - 9 sharpen: amount (0 to 5), radius
+/// - 10 noise: amount (0 to 1), seed
+///
+/// Missing values count as 0. Unknown kinds do nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_apply_filter(
+    canvas: *const MpCanvas,
+    layer: u64,
+    kind: u32,
+    params: *const f32,
+    count: usize,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        let p: &[f32] = if params.is_null() || count == 0 || count > 256 {
+            &[]
+        } else {
+            // SAFETY: the caller gives `count` readable floats.
+            unsafe { std::slice::from_raw_parts(params, count) }
+        };
+        let v = |i: usize| p.get(i).copied().unwrap_or(0.0);
+        let filter = match kind {
+            0 => Filter::HueSaturation {
+                hue: v(0),
+                saturation: v(1),
+                lightness: v(2),
+            },
+            1 => Filter::BrightnessContrast {
+                brightness: v(0),
+                contrast: v(1),
+            },
+            2 => Filter::Levels {
+                black: v(0),
+                white: v(1),
+                gamma: v(2),
+            },
+            3 => Filter::Curves {
+                points: p.as_chunks::<2>().0.to_vec(),
+            },
+            4 => Filter::ColorBalance {
+                shadows: [v(0), v(1), v(2)],
+                midtones: [v(3), v(4), v(5)],
+                highlights: [v(6), v(7), v(8)],
+            },
+            5 => Filter::GradientMap {
+                from: Color::rgba(v(0), v(1), v(2), v(3)),
+                to: Color::rgba(v(4), v(5), v(6), v(7)),
+            },
+            6 => Filter::Invert,
+            7 => Filter::Blur { radius: v(0) },
+            8 => Filter::MotionBlur {
+                distance: v(0),
+                angle: v(1),
+            },
+            9 => Filter::Sharpen {
+                amount: v(0),
+                radius: v(1),
+            },
+            10 => Filter::Noise {
+                amount: v(0),
+                seed: v(1).max(0.0) as u32,
+            },
+            _ => return,
+        };
+        c.canvas.apply_filter(layer, filter);
+    })
+}
+
+/// Paints a gradient over a layer from (`x0`, `y0`) to (`x1`, `y1`) in
+/// canvas pixels (API 23). `kind`: 0 linear, 1 radial, 2 sweep. Colours are
+/// 0xAARRGGBB. Inside the selection if there is one; one undo step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_fill_gradient(
+    canvas: *const MpCanvas,
+    layer: u64,
+    kind: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    start_argb: u32,
+    end_argb: u32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            let kind = match kind {
+                1 => GradientKind::Radial,
+                2 => GradientKind::Sweep,
+                _ => GradientKind::Linear,
+            };
+            c.canvas.edit(
+                layer,
+                Edit::Gradient(Gradient {
+                    kind,
+                    from: Point::new(x0, y0),
+                    to: Point::new(x1, y1),
+                    start: Color::from_argb32(start_argb),
+                    end: Color::from_argb32(end_argb),
+                }),
+            );
+        }
+    })
+}
+
+/// Lays a picture over a layer with its top-left corner at (`x`, `y`)
+/// (API 23). `rgba` holds `width * height * 4` bytes of straight (not
+/// premultiplied) RGBA8, copied before this returns. One undo step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_paste_rgba(
+    canvas: *const MpCanvas,
+    layer: u64,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    rgba: *const u8,
+    len: usize,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        let need = width as usize * height as usize * 4;
+        if rgba.is_null()
+            || width == 0
+            || height == 0
+            || len != need
+            || width > 16384
+            || height > 16384
+        {
+            return;
+        }
+        // SAFETY: the caller gives `len` readable bytes.
+        let data = unsafe { std::slice::from_raw_parts(rgba, len) }.to_vec();
+        c.canvas.edit(
+            layer,
+            Edit::Picture(Picture {
+                x,
+                y,
+                width,
+                height,
+                rgba: data,
+            }),
+        );
+    })
+}
+
+/// Magic wand (API 23): selects the area around (`x`, `y`) within
+/// `tolerance` (0 to 255) of its colour, looking at `layer` or, with
+/// `all_layers`, at everything shown. `mode`: 0 replace, 1 add, 2 subtract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_select_wand(
+    canvas: *const MpCanvas,
+    layer: u64,
+    x: f32,
+    y: f32,
+    tolerance: u32,
+    all_layers: bool,
+    mode: u32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            let mode = match mode {
+                1 => SelectMode::Add,
+                2 => SelectMode::Subtract,
+                _ => SelectMode::Replace,
+            };
+            c.canvas
+                .select_wand(layer, x, y, tolerance.min(255) as u8, all_layers, mode);
+        }
+    })
+}
+
+/// Softens the selection's edge over about `radius` pixels (API 23).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_feather_selection(canvas: *const MpCanvas, radius: f32) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.feather_selection(radius);
+        }
+    })
+}
+
 /// The colour shown at canvas position (`x`, `y`) as 0xAARRGGBB, for an
 /// eyedropper. Returns false outside the canvas or on error. Waits for
 /// queued work, so it is quick but not free: call it at most every frame.
@@ -1402,7 +1606,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 65] = [
+    let list: [*const c_void; 70] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1468,6 +1672,11 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_memory as *const c_void,
         mpaint_canvas_snap_shape as *const c_void,
         mpaint_canvas_set_symmetry as *const c_void,
+        mpaint_canvas_apply_filter as *const c_void,
+        mpaint_canvas_fill_gradient as *const c_void,
+        mpaint_canvas_paste_rgba as *const c_void,
+        mpaint_canvas_select_wand as *const c_void,
+        mpaint_canvas_feather_selection as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1537,7 +1746,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 65);
+        assert_eq!(mpaint_symbols(), 70);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

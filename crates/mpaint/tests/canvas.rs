@@ -905,3 +905,115 @@ fn pixel_target_gives_frames_in_memory() {
     );
     canvas.detach();
 }
+
+#[test]
+fn filters_gradients_and_pictures_edit_layers_and_undo() {
+    use mpaint::{Edit, Filter, Gradient, GradientKind, Picture, Point};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(300, 300).background(Color::WHITE))
+        .unwrap();
+    // A red picture in the middle of layer 1.
+    canvas.edit(
+        1,
+        Edit::Picture(Picture {
+            x: 100,
+            y: 100,
+            width: 100,
+            height: 100,
+            rgba: [255, 0, 0, 255].repeat(100 * 100),
+        }),
+    );
+    let px = canvas.snapshot().unwrap();
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 300 + x) * 4..(y * 300 + x) * 4 + 3].to_vec();
+    assert_eq!(at(&px, 150, 150), vec![255, 0, 0]);
+    assert_eq!(at(&px, 50, 50), vec![255, 255, 255]);
+
+    // Invert only the left half through a selection.
+    canvas.select_lasso(
+        &[[0.0, 0.0], [150.0, 0.0], [150.0, 300.0], [0.0, 300.0]],
+        mpaint::SelectMode::Replace,
+    );
+    canvas.apply_filter(1, Filter::Invert);
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 120, 150), vec![0, 255, 255]);
+    assert_eq!(at(&px, 180, 150), vec![255, 0, 0]);
+    canvas.deselect();
+
+    // A blur spreads the square's edge out.
+    canvas.apply_filter(1, Filter::Blur { radius: 4.0 });
+    let px = canvas.snapshot().unwrap();
+    assert!(at(&px, 96, 150)[0] < 250, "blur reaches outside the square");
+
+    // Undo takes back the blur, then the invert.
+    canvas.undo();
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 96, 150), vec![255, 255, 255]);
+    canvas.undo();
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 120, 150), vec![255, 0, 0]);
+
+    // An alpha-locked layer takes a gradient only where it has paint.
+    canvas.set_layer_props(
+        1,
+        LayerProps {
+            alpha_locked: true,
+            ..LayerProps::default()
+        },
+        true,
+    );
+    canvas.edit(
+        1,
+        Edit::Gradient(Gradient {
+            kind: GradientKind::Linear,
+            from: Point::new(100.0, 0.0),
+            to: Point::new(200.0, 0.0),
+            start: Color::BLACK,
+            end: Color::rgba(0.0, 0.0, 1.0, 1.0),
+        }),
+    );
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(
+        at(&px, 50, 50),
+        vec![255, 255, 255],
+        "no paint, no gradient"
+    );
+    let right = at(&px, 195, 150);
+    assert!(right[2] > 200 && right[0] < 30, "{right:?}");
+}
+
+#[test]
+fn magic_wand_and_feather_select_by_colour() {
+    use mpaint::{Edit, Picture};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(200, 200).background(Color::WHITE))
+        .unwrap();
+    canvas.edit(
+        1,
+        Edit::Picture(Picture {
+            x: 50,
+            y: 50,
+            width: 60,
+            height: 60,
+            rgba: [0, 0, 255, 255].repeat(60 * 60),
+        }),
+    );
+    canvas.select_wand(1, 80.0, 80.0, 10, true, mpaint::SelectMode::Replace);
+    canvas.snapshot().unwrap(); // waits for the queue
+    let b = canvas.selection().expect("wand selects").bounds().unwrap();
+    assert_eq!((b.x0, b.y0, b.x1, b.y1), (50, 50, 110, 110));
+    canvas.feather_selection(4.0);
+    canvas.snapshot().unwrap();
+    let sel = canvas.selection().unwrap();
+    assert_eq!(sel.at(80, 80), 255);
+    assert!(sel.at(48, 80) > 0 && sel.at(48, 80) < 255);
+    // Adding the white area around it selects everything.
+    canvas.select_wand(1, 5.0, 5.0, 10, true, mpaint::SelectMode::Add);
+    canvas.snapshot().unwrap();
+    assert_eq!(canvas.selection().unwrap().at(5, 5), 255);
+    // A tap outside the canvas changes nothing.
+    canvas.select_wand(1, -5.0, 5.0, 10, true, mpaint::SelectMode::Replace);
+    canvas.snapshot().unwrap();
+    assert!(canvas.selection().is_some());
+}

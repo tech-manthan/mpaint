@@ -68,6 +68,22 @@ and the Dart tables.
   alpha lock.
 - `canvas.pick_color(x, y)` returns the colour under a point.
 
+## Adjustments, filters and gradients
+
+```rust
+canvas.apply_filter(layer, Filter::HueSaturation { hue: 30.0, saturation: 0.2, lightness: 0.0 });
+canvas.edit(layer, Edit::Gradient(Gradient { kind: GradientKind::Radial, from, to, start, end }));
+canvas.edit(layer, Edit::Picture(Picture { x, y, width, height, rgba }));
+```
+
+Filters: `HueSaturation`, `BrightnessContrast`, `Levels`, `Curves`,
+`ColorBalance`, `GradientMap`, `Invert`, `Blur`, `MotionBlur`, `Sharpen`
+and `Noise`. Each runs on the CPU over the whole layer, stays inside the
+selection, keeps an alpha-locked layer's shape and is one undo step. A
+gradient is linear, radial or sweep; a picture is straight RGBA8 laid over
+the layer. In Flutter: `canvas.applyFilter(MPaintFilter.blur(4))`,
+`canvas.fillGradient(from, to, start, end)`, `canvas.pasteRgba(bytes, w, h)`.
+
 ## Layers
 
 | | Rust | Flutter |
@@ -90,7 +106,9 @@ canvas with a few strokes is small.
 ## Selection and moving
 
 - `select_lasso(points, SelectMode::Replace | Add | Subtract)`,
+  `select_wand(layer, x, y, tolerance, all_layers, mode)` (magic wand),
   `select_all()`, `invert_selection()`, `deselect()`, `selection()`.
+- `feather_selection(radius)` softens the edge.
 - While something is selected, strokes, fill and clear stay inside it.
 - `begin_transform(layer)`, then `set_transform(view)` as the user drags,
   then `end_transform(apply)`. It moves, turns, scales or flips the layer,

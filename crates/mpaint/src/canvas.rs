@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
 use mpaint_core::{
-    Assist, Brush, Color, Guides, PenSample, Shape, StrokeBuilder, StrokeOptions, Symmetry,
-    ViewTransform,
+    Assist, Brush, Color, Edit, Filter, Guides, PenSample, Shape, StrokeBuilder, StrokeOptions,
+    Symmetry, ViewTransform,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -152,12 +152,23 @@ enum Command {
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
     Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
     Fill(LayerId, f32, f32, u8, bool),
+    Edit(LayerId, Box<Edit>),
     BeginTransform(LayerId),
     SetTransform(ViewTransform),
     EndTransform(bool),
     Select(SelectOp),
     ClearSelected(LayerId),
     Shutdown,
+}
+
+impl From<SelectMode> for mpaint_core::selection::CombineMode {
+    fn from(m: SelectMode) -> Self {
+        match m {
+            SelectMode::Replace => Self::Replace,
+            SelectMode::Add => Self::Add,
+            SelectMode::Subtract => Self::Subtract,
+        }
+    }
 }
 
 /// How a new lasso combines with the selection already there.
@@ -176,6 +187,15 @@ pub enum SelectMode {
 enum SelectOp {
     Set(Option<Arc<Selection>>),
     Lasso(Vec<[f32; 2]>, SelectMode),
+    Wand {
+        layer: LayerId,
+        x: f32,
+        y: f32,
+        tolerance: u8,
+        all_layers: bool,
+        mode: SelectMode,
+    },
+    Feather(f32),
     All,
     Invert,
 }
@@ -652,6 +672,43 @@ impl Canvas {
         self.send(Command::Select(SelectOp::Lasso(points.to_vec(), mode)));
     }
 
+    /// Selects the area around (`x`, `y`) whose colour is within
+    /// `tolerance` of it, on `layer` or on everything shown.
+    pub fn select_wand(
+        &self,
+        layer: LayerId,
+        x: f32,
+        y: f32,
+        tolerance: u8,
+        all_layers: bool,
+        mode: SelectMode,
+    ) {
+        self.send(Command::Select(SelectOp::Wand {
+            layer,
+            x,
+            y,
+            tolerance,
+            all_layers,
+            mode,
+        }));
+    }
+
+    /// Softens the selection's edge over about `radius` pixels.
+    pub fn feather_selection(&self, radius: f32) {
+        self.send(Command::Select(SelectOp::Feather(radius)));
+    }
+
+    /// Applies an adjustment or filter, a gradient or a picture to a layer,
+    /// inside the selection if there is one. One undo step.
+    pub fn edit(&self, layer: LayerId, edit: Edit) {
+        self.send(Command::Edit(layer, Box::new(edit)));
+    }
+
+    /// Shorthand for [`Canvas::edit`] with a filter.
+    pub fn apply_filter(&self, layer: LayerId, filter: Filter) {
+        self.edit(layer, Edit::Filter(filter));
+    }
+
     pub fn select_all(&self) {
         self.send(Command::Select(SelectOp::All));
     }
@@ -989,6 +1046,7 @@ impl Worker {
                 | Command::Redo
                 | Command::ClearLayer(_)
                 | Command::Fill(..)
+                | Command::Edit(..)
                 | Command::EndTransform(true)
                 | Command::ClearSelected(_)
                 | Command::SetBackground(_)
@@ -1269,21 +1327,47 @@ impl Worker {
                     }
                     SelectOp::Lasso(points, mode) => {
                         let lasso = Selection::lasso(w, h, &points);
-                        match (mode, now) {
-                            (SelectMode::Add, Some(s)) => {
-                                let mut s = (*s).clone();
-                                s.add(&lasso);
-                                Some(Arc::new(s))
+                        Selection::combine(now.as_deref(), lasso, mode.into()).map(Arc::new)
+                    }
+                    SelectOp::Wand {
+                        layer,
+                        x,
+                        y,
+                        tolerance,
+                        all_layers,
+                        mode,
+                    } => {
+                        let inside = x.is_finite()
+                            && y.is_finite()
+                            && x >= 0.0
+                            && y >= 0.0
+                            && (x as u32) < w
+                            && (y as u32) < h;
+                        match self.gpu.source_pixels(&self.ctx, layer, all_layers) {
+                            Ok(px) if inside => {
+                                let mask = mpaint_core::fill::flood_fill(
+                                    w, h, &px, x as u32, y as u32, tolerance, 0,
+                                );
+                                match Selection::from_mask(w, h, mask) {
+                                    Some(wand) => {
+                                        Selection::combine(now.as_deref(), wand, mode.into())
+                                            .map(Arc::new)
+                                    }
+                                    None => now,
+                                }
                             }
-                            (SelectMode::Subtract, Some(s)) => {
-                                let mut s = (*s).clone();
-                                s.subtract(&lasso);
-                                Some(Arc::new(s))
+                            Ok(_) => now,
+                            Err(e) => {
+                                log::warn!("mpaint: magic wand failed: {e}");
+                                now
                             }
-                            (SelectMode::Subtract, None) => None,
-                            _ => Some(Arc::new(lasso)),
                         }
                     }
+                    SelectOp::Feather(radius) => now.map(|s| {
+                        let mut s = (*s).clone();
+                        s.feather(radius);
+                        Arc::new(s)
+                    }),
                 };
                 // An empty selection selects nothing at all; drop it instead
                 // of blocking every brush.
@@ -1308,6 +1392,16 @@ impl Worker {
                 {
                     Ok(changed) => self.dirty |= changed,
                     Err(e) => log::warn!("mpaint: fill failed: {e}"),
+                }
+            }
+            Command::Edit(layer, edit) => {
+                self.stroke = None;
+                match self
+                    .gpu
+                    .edit_layer(&self.ctx, layer, |w, h, img| edit.apply(w, h, img))
+                {
+                    Ok(changed) => self.dirty |= changed,
+                    Err(e) => log::warn!("mpaint: edit failed: {e}"),
                 }
             }
             Command::Pick(x, y, reply) => {

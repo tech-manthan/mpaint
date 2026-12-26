@@ -27,10 +27,11 @@ mod timelapse;
 pub use canvas::{
     Canvas, CanvasSpec, CanvasStats, DEFAULT_PREDICTION_MS, FrameCallback, SelectMode, Target,
 };
-pub use mpaint_core::selection::{Selection, SelectionBounds};
+pub use mpaint_core::selection::{CombineMode, Selection, SelectionBounds};
 pub use mpaint_core::{
-    BlendMode, Brush, BrushPreset, Color, Dab, GuideKind, Guides, PenSample, Point, PointerKind,
-    PressureCurve, Rect, Shape, Symmetry, SymmetryKind, ViewTransform,
+    BlendMode, Brush, BrushPreset, Color, Dab, Edit, Filter, Gradient, GradientKind, GuideKind,
+    Guides, PenSample, Picture, Point, PointerKind, PressureCurve, Rect, Shape, Symmetry,
+    SymmetryKind, ViewTransform,
 };
 pub use mpaint_format::{self as format, Document, FileKind, FormatError, LayerData};
 pub use mpaint_gpu::{GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};

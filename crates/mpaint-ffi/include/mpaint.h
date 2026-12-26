@@ -173,6 +173,23 @@ uint64_t mpaint_canvas_duplicate_layer(const MpCanvas *canvas, uint64_t layer);
 void mpaint_canvas_clear_selected(const MpCanvas *canvas, uint64_t layer);
 /* Bucket fill with the current colour; tolerance 0..255. Undoable. */
 void mpaint_canvas_fill(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance, bool all_layers);
+/* Adjustments and filters (API 23), inside the selection; one undo step. kind: 0 hue/saturation (hue, sat,
+ * light), 1 brightness/contrast, 2 levels (black, white, gamma), 3 curves (x, y pairs), 4 colour balance (9 floats),
+ * 5 gradient map (dark rgba, light rgba), 6 invert, 7 blur (radius), 8 motion blur (distance, angle), 9 sharpen
+ * (amount, radius), 10 noise (amount, seed). */
+void mpaint_canvas_apply_filter(const MpCanvas *canvas, uint64_t layer, uint32_t kind, const float *params,
+                                size_t count);
+/* Gradient over a layer (API 23): kind 0 linear, 1 radial, 2 sweep; colours 0xAARRGGBB. Undoable. */
+void mpaint_canvas_fill_gradient(const MpCanvas *canvas, uint64_t layer, uint32_t kind, float x0, float y0, float x1,
+                                 float y1, uint32_t start_argb, uint32_t end_argb);
+/* Lays straight RGBA8 (width*height*4 bytes) over a layer at x, y (API 23). Undoable. */
+void mpaint_canvas_paste_rgba(const MpCanvas *canvas, uint64_t layer, int32_t x, int32_t y, uint32_t width,
+                              uint32_t height, const uint8_t *rgba, size_t len);
+/* Magic wand (API 23): mode 0 replace, 1 add, 2 subtract; tolerance 0..255. */
+void mpaint_canvas_select_wand(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance,
+                               bool all_layers, uint32_t mode);
+/* Softens the selection's edge over about radius pixels (API 23). */
+void mpaint_canvas_feather_selection(const MpCanvas *canvas, float radius);
 /* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */
 bool mpaint_canvas_pick_color(const MpCanvas *canvas, float x, float y, uint32_t *out_argb);
 /* Straight RGBA8, width*height*4 bytes. Blocks until queued work is done. */

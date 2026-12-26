@@ -1,0 +1,851 @@
+//! Adjustments, filters, gradients and pasted pictures: changes worked out
+//! on the CPU over a whole layer, held as premultiplied RGBA8 rows of
+//! `width` x `height` pixels.
+//!
+//! Colour adjustments work on straight (un-premultiplied) colour and keep
+//! each pixel's alpha. Blurs work on premultiplied colour, so edges do not
+//! pick up dark fringes.
+
+use crate::{Color, Point};
+
+/// A change to every pixel of a layer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filter {
+    /// `hue` in degrees (-180 to 180), `saturation` and `lightness` from -1
+    /// to 1 (0 leaves them).
+    HueSaturation {
+        hue: f32,
+        saturation: f32,
+        lightness: f32,
+    },
+    /// Both from -1 to 1.
+    BrightnessContrast { brightness: f32, contrast: f32 },
+    /// Input black and white points (0 to 1) and the middle gamma (0.1 to 10).
+    Levels { black: f32, white: f32, gamma: f32 },
+    /// A tone curve through these (input, output) points, each 0 to 1. The
+    /// ends (0, 0) and (1, 1) are added when missing.
+    Curves { points: Vec<[f32; 2]> },
+    /// Red, green and blue pushes (-1 to 1) for shadows, midtones and
+    /// highlights.
+    ColorBalance {
+        shadows: [f32; 3],
+        midtones: [f32; 3],
+        highlights: [f32; 3],
+    },
+    /// Dark parts take `from`, light parts `to`, in between a blend.
+    GradientMap { from: Color, to: Color },
+    /// Every colour turned to its opposite.
+    Invert,
+    /// Gaussian-like blur of this radius in pixels.
+    Blur { radius: f32 },
+    /// Blur along a line `distance` pixels long at `angle` radians.
+    MotionBlur { distance: f32, angle: f32 },
+    /// Unsharp mask: `amount` (0 to 5) of the difference from a blur of
+    /// `radius` pixels added back.
+    Sharpen { amount: f32, radius: f32 },
+    /// Random light and dark grain, `amount` from 0 to 1.
+    Noise { amount: f32, seed: u32 },
+}
+
+/// The shape of a gradient fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GradientKind {
+    /// Straight bands from `from` to `to`.
+    Linear,
+    /// Rings around `from`, reaching `to` at the end colour.
+    Radial,
+    /// Turning around `from`, starting in the direction of `to`.
+    Sweep,
+}
+
+/// A gradient painted over a layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+    pub kind: GradientKind,
+    pub from: Point,
+    pub to: Point,
+    pub start: Color,
+    pub end: Color,
+}
+
+/// A picture laid over a layer, its top-left corner at (`x`, `y`) in canvas
+/// pixels. `rgba` is straight (not premultiplied) RGBA8.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Anything that changes a layer's pixels on the CPU.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Filter(Filter),
+    Gradient(Gradient),
+    Picture(Picture),
+}
+
+impl Edit {
+    /// Applies the edit to `img` (premultiplied RGBA8, `width` x `height`).
+    /// Returns false when the edit is not valid (wrong sizes, not finite).
+    pub fn apply(&self, width: u32, height: u32, img: &mut [u8]) -> bool {
+        if img.len() != width as usize * height as usize * 4 {
+            return false;
+        }
+        match self {
+            Edit::Filter(f) => apply_filter(f, width, height, img),
+            Edit::Gradient(g) => paint_gradient(g, width, height, img),
+            Edit::Picture(p) => paste_picture(p, width, height, img),
+        }
+    }
+}
+
+fn unit(v: u8) -> f32 {
+    f32::from(v) / 255.0
+}
+
+fn byte(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Straight colour of a premultiplied pixel, and its alpha.
+fn straight(p: [u8; 4]) -> ([f32; 3], f32) {
+    let a = unit(p[3]);
+    if a <= 0.0 {
+        return ([0.0; 3], 0.0);
+    }
+    (
+        [
+            (unit(p[0]) / a).min(1.0),
+            (unit(p[1]) / a).min(1.0),
+            (unit(p[2]) / a).min(1.0),
+        ],
+        a,
+    )
+}
+
+fn premultiplied(c: [f32; 3], a: f32) -> [u8; 4] {
+    let c = c.map(|v| v.clamp(0.0, 1.0));
+    [byte(c[0] * a), byte(c[1] * a), byte(c[2] * a), byte(a)]
+}
+
+/// Runs `f` on the straight colour of every pixel that has some alpha.
+fn map_colour(img: &mut [u8], f: impl Fn([f32; 3]) -> [f32; 3]) {
+    let (px, _) = img.as_chunks_mut::<4>();
+    for p in px {
+        if p[3] == 0 {
+            continue;
+        }
+        let (c, a) = straight(*p);
+        let out = f(c);
+        *p = premultiplied(out, a);
+    }
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn finite(values: &[f32]) -> bool {
+    values.iter().all(|v| v.is_finite())
+}
+
+fn apply_filter(filter: &Filter, width: u32, height: u32, img: &mut [u8]) -> bool {
+    match *filter {
+        Filter::HueSaturation {
+            hue,
+            saturation,
+            lightness,
+        } => {
+            if !finite(&[hue, saturation, lightness]) {
+                return false;
+            }
+            let (s, l) = (saturation.clamp(-1.0, 1.0), lightness.clamp(-1.0, 1.0));
+            map_colour(img, |c| {
+                let (h0, s0, l0) = to_hsl(c);
+                let h1 = (h0 + hue / 360.0).rem_euclid(1.0);
+                let s1 = if s > 0.0 {
+                    s0 + (1.0 - s0) * s
+                } else {
+                    s0 * (1.0 + s)
+                };
+                let l1 = if l > 0.0 {
+                    l0 + (1.0 - l0) * l
+                } else {
+                    l0 * (1.0 + l)
+                };
+                from_hsl(h1, s1, l1)
+            });
+        }
+        Filter::BrightnessContrast {
+            brightness,
+            contrast,
+        } => {
+            if !finite(&[brightness, contrast]) {
+                return false;
+            }
+            let (b, k) = (brightness.clamp(-1.0, 1.0), contrast.clamp(-1.0, 1.0));
+            // Contrast from 0x (flat grey) to about 4x.
+            let gain = if k >= 0.0 { 1.0 + 3.0 * k } else { 1.0 + k };
+            map_colour(img, |c| c.map(|v| (v - 0.5) * gain + 0.5 + b));
+        }
+        Filter::Levels {
+            black,
+            white,
+            gamma,
+        } => {
+            if !finite(&[black, white, gamma]) {
+                return false;
+            }
+            let lo = black.clamp(0.0, 1.0);
+            let hi = white.clamp(0.0, 1.0).max(lo + 1.0 / 255.0);
+            let g = 1.0 / gamma.clamp(0.1, 10.0);
+            let lut = lut(|v| ((v - lo) / (hi - lo)).clamp(0.0, 1.0).powf(g));
+            map_colour(img, |c| c.map(|v| look(&lut, v)));
+        }
+        Filter::Curves { ref points } => {
+            if points.iter().any(|p| !finite(p)) || points.len() > 64 {
+                return false;
+            }
+            let curve = Curve::new(points);
+            let lut = lut(|v| curve.at(v));
+            map_colour(img, |c| c.map(|v| look(&lut, v)));
+        }
+        Filter::ColorBalance {
+            shadows,
+            midtones,
+            highlights,
+        } => {
+            if !finite(&shadows) || !finite(&midtones) || !finite(&highlights) {
+                return false;
+            }
+            let clamp3 = |v: [f32; 3]| v.map(|x| x.clamp(-1.0, 1.0) * 0.4);
+            let (sh, mi, hi) = (clamp3(shadows), clamp3(midtones), clamp3(highlights));
+            map_colour(img, |c| {
+                let l = luma(c);
+                let ws = (1.0 - l) * (1.0 - l);
+                let wh = l * l;
+                let wm = (1.0 - ws - wh).max(0.0);
+                [
+                    c[0] + sh[0] * ws + mi[0] * wm + hi[0] * wh,
+                    c[1] + sh[1] * ws + mi[1] * wm + hi[1] * wh,
+                    c[2] + sh[2] * ws + mi[2] * wm + hi[2] * wh,
+                ]
+            });
+        }
+        Filter::GradientMap { from, to } => {
+            let (f, t) = (from.sanitized(), to.sanitized());
+            map_colour(img, |c| {
+                let l = luma(c);
+                [
+                    f.r + (t.r - f.r) * l,
+                    f.g + (t.g - f.g) * l,
+                    f.b + (t.b - f.b) * l,
+                ]
+            });
+        }
+        Filter::Invert => map_colour(img, |c| c.map(|v| 1.0 - v)),
+        Filter::Blur { radius } => {
+            if !radius.is_finite() {
+                return false;
+            }
+            gaussian(img, width, height, radius.clamp(0.0, 250.0));
+        }
+        Filter::MotionBlur { distance, angle } => {
+            if !finite(&[distance, angle]) {
+                return false;
+            }
+            motion(img, width, height, distance.clamp(0.0, 500.0), angle);
+        }
+        Filter::Sharpen { amount, radius } => {
+            if !finite(&[amount, radius]) {
+                return false;
+            }
+            let mut blurred = img.to_vec();
+            gaussian(&mut blurred, width, height, radius.clamp(0.5, 50.0));
+            let k = amount.clamp(0.0, 5.0);
+            let (px, _) = img.as_chunks_mut::<4>();
+            let (bl, _) = blurred.as_chunks::<4>();
+            for (p, b) in px.iter_mut().zip(bl) {
+                let a = f32::from(p[3]);
+                for (v, bv) in p.iter_mut().take(3).zip(b) {
+                    let x = f32::from(*v) + k * (f32::from(*v) - f32::from(*bv));
+                    *v = x.round().clamp(0.0, a) as u8;
+                }
+            }
+        }
+        Filter::Noise { amount, seed } => {
+            if !amount.is_finite() {
+                return false;
+            }
+            let k = amount.clamp(0.0, 1.0) * 0.5;
+            let mut state = seed.max(1) ^ 0x9E37_79B9;
+            let mut rand = move || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 8) as f32 / (1u32 << 24) as f32
+            };
+            let (px, _) = img.as_chunks_mut::<4>();
+            for p in px {
+                if p[3] == 0 {
+                    continue;
+                }
+                let (c, a) = straight(*p);
+                let d = (rand() - 0.5) * 2.0 * k;
+                *p = premultiplied(c.map(|v| v + d), a);
+            }
+        }
+    }
+    true
+}
+
+fn lut(f: impl Fn(f32) -> f32) -> [f32; 256] {
+    std::array::from_fn(|i| f(i as f32 / 255.0))
+}
+
+fn look(lut: &[f32; 256], v: f32) -> f32 {
+    let i = (v.clamp(0.0, 1.0) * 255.0).round() as usize;
+    lut.get(i).copied().unwrap_or(v)
+}
+
+/// A smooth curve through points that never overshoots between them
+/// (monotone cubic, Fritsch and Carlson).
+struct Curve {
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+    ms: Vec<f32>,
+}
+
+impl Curve {
+    fn new(points: &[[f32; 2]]) -> Self {
+        let mut pts: Vec<[f32; 2]> = points
+            .iter()
+            .map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0)])
+            .collect();
+        pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4);
+        if pts.first().is_none_or(|p| p[0] > 1e-4) {
+            pts.insert(0, [0.0, 0.0]);
+        }
+        if pts.last().is_none_or(|p| p[0] < 1.0 - 1e-4) {
+            pts.push([1.0, 1.0]);
+        }
+        let xs: Vec<f32> = pts.iter().map(|p| p[0]).collect();
+        let ys: Vec<f32> = pts.iter().map(|p| p[1]).collect();
+        let n = xs.len();
+        let delta: Vec<f32> = xs
+            .windows(2)
+            .zip(ys.windows(2))
+            .map(|(x, y)| match (x, y) {
+                ([x0, x1], [y0, y1]) => (y1 - y0) / (x1 - x0).max(1e-6),
+                _ => 0.0,
+            })
+            .collect();
+        let mut ms = vec![0.0; n];
+        for (i, m) in ms.iter_mut().enumerate() {
+            let before = i.checked_sub(1).and_then(|j| delta.get(j)).copied();
+            let after = delta.get(i).copied();
+            *m = match (before, after) {
+                (Some(a), Some(b)) if a * b > 0.0 => 2.0 / (1.0 / a + 1.0 / b),
+                (Some(_), Some(_)) => 0.0,
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => 1.0,
+            };
+        }
+        Curve { xs, ys, ms }
+    }
+
+    fn at(&self, x: f32) -> f32 {
+        let i = self
+            .xs
+            .iter()
+            .rposition(|v| *v <= x)
+            .unwrap_or(0)
+            .min(self.xs.len().saturating_sub(2));
+        let (Some(&x0), Some(&x1), Some(&y0), Some(&y1), Some(&m0), Some(&m1)) = (
+            self.xs.get(i),
+            self.xs.get(i + 1),
+            self.ys.get(i),
+            self.ys.get(i + 1),
+            self.ms.get(i),
+            self.ms.get(i + 1),
+        ) else {
+            return x;
+        };
+        let h = (x1 - x0).max(1e-6);
+        let t = ((x - x0) / h).clamp(0.0, 1.0);
+        let (t2, t3) = (t * t, t * t * t);
+        let v = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * h * m0
+            + (-2.0 * t3 + 3.0 * t2) * y1
+            + (t3 - t2) * h * m1;
+        v.clamp(0.0, 1.0)
+    }
+}
+
+fn to_hsl(c: [f32; 3]) -> (f32, f32, f32) {
+    let (r, g, b) = (c[0], c[1], c[2]);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h / 6.0, s, l)
+}
+
+fn from_hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
+    let (s, l) = (s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
+    if s < 1e-6 {
+        return [l; 3];
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let channel = |t: f32| {
+        let t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    [channel(h + 1.0 / 3.0), channel(h), channel(h - 1.0 / 3.0)]
+}
+
+/// Three box blurs in a row look like a Gaussian of `radius` (its sigma).
+pub(crate) fn gaussian(img: &mut [u8], width: u32, height: u32, radius: f32) {
+    if radius < 0.5 {
+        return;
+    }
+    // Box sizes for three passes (Kovesi).
+    let sigma = radius;
+    let n = 3.0;
+    let wl = ((12.0 * sigma * sigma / n + 1.0).sqrt()).floor();
+    let wl = if wl as i64 % 2 == 0 { wl - 1.0 } else { wl };
+    let m =
+        ((12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0)).round();
+    let (w, h) = (width as usize, height as usize);
+    let mut buf: Vec<[f32; 4]> = {
+        let (px, _) = img.as_chunks::<4>();
+        px.iter().map(|p| p.map(f32::from)).collect()
+    };
+    let mut tmp = buf.clone();
+    for pass in 0..3 {
+        let size = if (pass as f32) < m { wl } else { wl + 2.0 };
+        let r = ((size - 1.0) / 2.0).max(0.0) as usize;
+        if r == 0 {
+            continue;
+        }
+        box_rows(&buf, &mut tmp, w, h, r);
+        box_cols(&tmp, &mut buf, w, h, r);
+    }
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (p, v) in px.iter_mut().zip(&buf) {
+        *p = v.map(|x| x.round().clamp(0.0, 255.0) as u8);
+        // Keep colour inside alpha after rounding.
+        let a = p[3];
+        for c in p.iter_mut().take(3) {
+            *c = (*c).min(a);
+        }
+    }
+}
+
+fn add4(a: &mut [f32; 4], b: [f32; 4], k: f32) {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x += y * k;
+    }
+}
+
+/// Box blur along each row, edges repeated.
+fn box_rows(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize) {
+    let inv = 1.0 / (2 * r + 1) as f32;
+    for (row_in, row_out) in src.chunks(w).zip(dst.chunks_mut(w)).take(h) {
+        let at = |i: isize| -> [f32; 4] {
+            let j = i.clamp(0, w as isize - 1) as usize;
+            row_in.get(j).copied().unwrap_or([0.0; 4])
+        };
+        let mut sum = [0.0f32; 4];
+        for i in -(r as isize)..=(r as isize) {
+            add4(&mut sum, at(i), 1.0);
+        }
+        for (x, out) in row_out.iter_mut().enumerate() {
+            *out = sum.map(|v| v * inv);
+            let x = x as isize;
+            add4(&mut sum, at(x + r as isize + 1), 1.0);
+            add4(&mut sum, at(x - r as isize), -1.0);
+        }
+    }
+}
+
+/// Box blur down each column, edges repeated.
+fn box_cols(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize) {
+    let inv = 1.0 / (2 * r + 1) as f32;
+    let mut col = vec![[0.0f32; 4]; h];
+    for x in 0..w {
+        for (y, c) in col.iter_mut().enumerate() {
+            *c = src.get(y * w + x).copied().unwrap_or([0.0; 4]);
+        }
+        let at = |i: isize| -> [f32; 4] {
+            let j = i.clamp(0, h as isize - 1) as usize;
+            col.get(j).copied().unwrap_or([0.0; 4])
+        };
+        let mut sum = [0.0f32; 4];
+        for i in -(r as isize)..=(r as isize) {
+            add4(&mut sum, at(i), 1.0);
+        }
+        for y in 0..h {
+            if let Some(out) = dst.get_mut(y * w + x) {
+                *out = sum.map(|v| v * inv);
+            }
+            let yi = y as isize;
+            add4(&mut sum, at(yi + r as isize + 1), 1.0);
+            add4(&mut sum, at(yi - r as isize), -1.0);
+        }
+    }
+}
+
+/// Averages each pixel with samples along a line through it.
+fn motion(img: &mut [u8], width: u32, height: u32, distance: f32, angle: f32) {
+    if distance < 1.0 {
+        return;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let src: Vec<[u8; 4]> = img.as_chunks::<4>().0.to_vec();
+    let steps = (distance.ceil() as usize).clamp(2, 64);
+    let (dx, dy) = (angle.cos() * distance, angle.sin() * distance);
+    let offsets: Vec<(isize, isize)> = (0..steps)
+        .map(|i| {
+            let t = i as f32 / (steps - 1) as f32 - 0.5;
+            ((dx * t).round() as isize, (dy * t).round() as isize)
+        })
+        .collect();
+    let inv = 1.0 / steps as f32;
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (i, p) in px.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as isize, (i / w) as isize);
+        let mut sum = [0.0f32; 4];
+        for (ox, oy) in &offsets {
+            let sx = (x + ox).clamp(0, w as isize - 1) as usize;
+            let sy = (y + oy).clamp(0, h as isize - 1) as usize;
+            if let Some(s) = src.get(sy * w + sx) {
+                add4(&mut sum, s.map(f32::from), 1.0);
+            }
+        }
+        *p = sum.map(|v| (v * inv).round().clamp(0.0, 255.0) as u8);
+        let a = p[3];
+        for c in p.iter_mut().take(3) {
+            *c = (*c).min(a);
+        }
+    }
+}
+
+/// Lays premultiplied `src` over premultiplied `dst` (source over).
+fn over(dst: &mut [u8; 4], src: [f32; 4]) {
+    let k = 1.0 - src[3];
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = byte(s + unit(*d) * k);
+    }
+}
+
+fn paint_gradient(g: &Gradient, width: u32, _height: u32, img: &mut [u8]) -> bool {
+    if !finite(&[g.from.x, g.from.y, g.to.x, g.to.y]) {
+        return false;
+    }
+    let (a, b) = (
+        g.start.sanitized().premultiplied(),
+        g.end.sanitized().premultiplied(),
+    );
+    let (vx, vy) = (g.to.x - g.from.x, g.to.y - g.from.y);
+    let len2 = (vx * vx + vy * vy).max(1e-6);
+    let len = len2.sqrt();
+    let base = vy.atan2(vx);
+    let w = width as usize;
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (i, p) in px.iter_mut().enumerate() {
+        let x = (i % w) as f32 + 0.5 - g.from.x;
+        let y = (i / w) as f32 + 0.5 - g.from.y;
+        let t = match g.kind {
+            GradientKind::Linear => (x * vx + y * vy) / len2,
+            GradientKind::Radial => (x * x + y * y).sqrt() / len,
+            GradientKind::Sweep => {
+                (y.atan2(x) - base).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU
+            }
+        }
+        .clamp(0.0, 1.0);
+        let mut c = a;
+        for (v, e) in c.iter_mut().zip(b) {
+            *v += (e - *v) * t;
+        }
+        over(p, c);
+    }
+    true
+}
+
+fn paste_picture(pic: &Picture, width: u32, height: u32, img: &mut [u8]) -> bool {
+    let (pw, ph) = (pic.width as usize, pic.height as usize);
+    if pw == 0 || ph == 0 || pic.rgba.len() != pw * ph * 4 {
+        return false;
+    }
+    let (w, h) = (width as i64, height as i64);
+    let (src, _) = pic.rgba.as_chunks::<4>();
+    let (dst, _) = img.as_chunks_mut::<4>();
+    for (row, line) in src.chunks(pw).enumerate() {
+        let y = i64::from(pic.y) + row as i64;
+        if y < 0 || y >= h {
+            continue;
+        }
+        for (col, s) in line.iter().enumerate() {
+            let x = i64::from(pic.x) + col as i64;
+            if x < 0 || x >= w || s[3] == 0 {
+                continue;
+            }
+            if let Some(d) = dst.get_mut((y * w + x) as usize) {
+                let a = unit(s[3]);
+                over(d, [unit(s[0]) * a, unit(s[1]) * a, unit(s[2]) * a, a]);
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn solid(w: u32, h: u32, p: [u8; 4]) -> Vec<u8> {
+        p.repeat((w * h) as usize)
+    }
+
+    #[test]
+    fn invert_twice_is_the_same() {
+        let mut img = solid(4, 4, [200, 100, 50, 255]);
+        Edit::Filter(Filter::Invert).apply(4, 4, &mut img);
+        assert_eq!(&img[..4], &[55, 155, 205, 255]);
+        Edit::Filter(Filter::Invert).apply(4, 4, &mut img);
+        assert_eq!(&img[..4], &[200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn colour_filters_keep_alpha_and_empty_pixels() {
+        let mut img = solid(2, 1, [100, 50, 25, 128]);
+        img[4..8].copy_from_slice(&[0, 0, 0, 0]);
+        for f in [
+            Filter::HueSaturation {
+                hue: 90.0,
+                saturation: 0.5,
+                lightness: 0.2,
+            },
+            Filter::BrightnessContrast {
+                brightness: 0.3,
+                contrast: 0.5,
+            },
+            Filter::Levels {
+                black: 0.1,
+                white: 0.9,
+                gamma: 1.5,
+            },
+            Filter::Curves {
+                points: vec![[0.25, 0.4], [0.75, 0.9]],
+            },
+            Filter::Invert,
+        ] {
+            let mut x = img.clone();
+            assert!(Edit::Filter(f).apply(2, 1, &mut x));
+            assert_eq!(x[3], 128);
+            assert!(x[0] <= 128 && x[1] <= 128 && x[2] <= 128);
+            assert_eq!(&x[4..8], &[0, 0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn hue_turns_red_into_green() {
+        let mut img = solid(1, 1, [255, 0, 0, 255]);
+        Edit::Filter(Filter::HueSaturation {
+            hue: 120.0,
+            saturation: 0.0,
+            lightness: 0.0,
+        })
+        .apply(1, 1, &mut img);
+        assert_eq!(&img[..3], &[0, 255, 0]);
+        let mut grey = solid(1, 1, [255, 0, 0, 255]);
+        Edit::Filter(Filter::HueSaturation {
+            hue: 0.0,
+            saturation: -1.0,
+            lightness: 0.0,
+        })
+        .apply(1, 1, &mut grey);
+        assert_eq!(grey[0], grey[1]);
+        assert_eq!(grey[1], grey[2]);
+    }
+
+    #[test]
+    fn curve_through_the_ends_changes_nothing() {
+        let c = Curve::new(&[]);
+        for i in 0..=10 {
+            let v = i as f32 / 10.0;
+            assert!((c.at(v) - v).abs() < 1e-4);
+        }
+        let c = Curve::new(&[[0.5, 0.8]]);
+        assert!((c.at(0.5) - 0.8).abs() < 1e-4);
+        // Monotone: never goes down.
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let v = c.at(i as f32 / 100.0);
+            assert!(v + 1e-5 >= last);
+            last = v;
+        }
+    }
+
+    #[test]
+    fn levels_stretch_and_gradient_map() {
+        let mut img = solid(1, 1, [128, 128, 128, 255]);
+        Edit::Filter(Filter::Levels {
+            black: 0.25,
+            white: 0.75,
+            gamma: 1.0,
+        })
+        .apply(1, 1, &mut img);
+        assert!((img[0] as i32 - 128).abs() <= 2);
+        let mut dark = solid(1, 1, [0, 0, 0, 255]);
+        Edit::Filter(Filter::GradientMap {
+            from: Color::rgba(0.0, 0.0, 1.0, 1.0),
+            to: Color::WHITE,
+        })
+        .apply(1, 1, &mut dark);
+        assert_eq!(&dark[..3], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn blur_spreads_a_dot_and_keeps_its_total() {
+        let (w, h) = (41u32, 41u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        let mid = ((20 * w + 20) * 4) as usize;
+        img[mid..mid + 4].copy_from_slice(&[255, 255, 255, 255]);
+        // A bigger dot, so rounding does not lose it.
+        for y in 18..23 {
+            for x in 18..23 {
+                let i = ((y * w + x) * 4) as usize;
+                img[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let before: u32 = img.iter().skip(3).step_by(4).map(|v| u32::from(*v)).sum();
+        Edit::Filter(Filter::Blur { radius: 3.0 }).apply(w, h, &mut img);
+        let after: u32 = img.iter().skip(3).step_by(4).map(|v| u32::from(*v)).sum();
+        assert!((before as f32 - after as f32).abs() / (before as f32) < 0.05);
+        // The centre got lighter and a pixel 5 away picked some up.
+        assert!(img[mid + 3] < 255);
+        let near = (((20 * w) + 25) * 4 + 3) as usize;
+        assert!(img[near] > 0);
+        // Premultiplied colour never exceeds alpha.
+        for p in img.chunks(4) {
+            assert!(p[0] <= p[3]);
+        }
+    }
+
+    #[test]
+    fn motion_blur_spreads_along_its_line_only() {
+        let (w, h) = (31u32, 31u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        let i = ((15 * w + 15) * 4) as usize;
+        img[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        Edit::Filter(Filter::MotionBlur {
+            distance: 10.0,
+            angle: 0.0,
+        })
+        .apply(w, h, &mut img);
+        let at = |x: u32, y: u32| img[((y * w + x) * 4 + 3) as usize];
+        assert!(at(19, 15) > 0);
+        assert_eq!(at(15, 19), 0);
+    }
+
+    #[test]
+    fn gradients_run_from_start_to_end() {
+        let (w, h) = (100u32, 1u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        let g = Gradient {
+            kind: GradientKind::Linear,
+            from: Point::new(0.0, 0.0),
+            to: Point::new(100.0, 0.0),
+            start: Color::rgba(0.0, 0.0, 0.0, 1.0),
+            end: Color::WHITE,
+        };
+        assert!(Edit::Gradient(g).apply(w, h, &mut img));
+        assert!(img[0] < 5);
+        assert!(img[99 * 4] > 250);
+        let mut r = vec![0u8; (w * h * 4) as usize];
+        Edit::Gradient(Gradient {
+            kind: GradientKind::Radial,
+            ..g
+        })
+        .apply(w, h, &mut r);
+        assert!(r[0] < 5 && r[60 * 4] > 140);
+        let mut s = vec![0u8; 16 * 16 * 4];
+        let sweep = Gradient {
+            kind: GradientKind::Sweep,
+            from: Point::new(8.0, 8.0),
+            to: Point::new(16.0, 8.0),
+            ..g
+        };
+        Edit::Gradient(sweep).apply(16, 16, &mut s);
+        assert!(s.iter().skip(3).step_by(4).all(|a| *a == 255));
+    }
+
+    #[test]
+    fn pictures_land_where_asked_and_clip_at_the_edges() {
+        let mut img = vec![0u8; 8 * 8 * 4];
+        let pic = Picture {
+            x: 6,
+            y: -1,
+            width: 3,
+            height: 3,
+            rgba: [255, 0, 0, 255].repeat(9),
+        };
+        assert!(Edit::Picture(pic).apply(8, 8, &mut img));
+        let at = |x: usize, y: usize| &img[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
+        assert_eq!(at(6, 0), &[255, 0, 0, 255]);
+        assert_eq!(at(7, 1), &[255, 0, 0, 255]);
+        assert_eq!(at(5, 0), &[0, 0, 0, 0]);
+        assert_eq!(at(6, 2), &[0, 0, 0, 0]);
+        let bad = Picture {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            rgba: vec![0; 3],
+        };
+        assert!(!Edit::Picture(bad).apply(8, 8, &mut img));
+    }
+
+    #[test]
+    fn bad_numbers_are_refused() {
+        let mut img = solid(2, 2, [10, 10, 10, 255]);
+        assert!(!Edit::Filter(Filter::Blur { radius: f32::NAN }).apply(2, 2, &mut img));
+        assert!(!Edit::Filter(Filter::Invert).apply(3, 2, &mut img));
+    }
+}
