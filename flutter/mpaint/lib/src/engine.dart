@@ -933,6 +933,33 @@ class MPaintCanvas {
     _n.selectWand(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers, mode.index);
   }
 
+  /// The selection's edges as closed outlines in canvas pixels, for
+  /// marching ants; empty with no selection. Waits for queued work, so a
+  /// wand or feather just sent is included.
+  List<List<Offset>> selectionOutlines() {
+    _check();
+    final size = _n.selectionOutline(handle, nullptr, 0);
+    if (size == 0) return const [];
+    final buf = calloc<Float>(size);
+    try {
+      if (_n.selectionOutline(handle, buf, size) != size) return const [];
+      final v = buf.asTypedList(size);
+      final loops = <List<Offset>>[];
+      var i = 1;
+      for (var l = 0; l < v[0].toInt() && i < size; l++) {
+        final n = v[i++].toInt();
+        final pts = <Offset>[];
+        for (var k = 0; k < n && i + 1 < size; k++, i += 2) {
+          pts.add(Offset(v[i], v[i + 1]));
+        }
+        loops.add(pts);
+      }
+      return loops;
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
   /// Softens the selection's edge over about [radius] pixels.
   void featherSelection(double radius) {
     _check();

@@ -38,6 +38,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onPick,
     this.onPickEnd,
     this.onTapCanvas,
+    this.onDragLine,
     this.transformLayer = false,
     this.onLayerTransform,
     this.onLasso,
@@ -77,6 +78,12 @@ class MPaintCanvasView extends StatefulWidget {
   /// When set, a tap reports its canvas position here instead of painting
   /// (for a fill tool). Gestures still work.
   final ValueChanged<Offset>? onTapCanvas;
+
+  /// When set, a drag reports a line from where it started to where the
+  /// pointer is, in canvas pixels, with `done` true when it lifts (for a
+  /// gradient). The line is drawn over the canvas while dragging. A short
+  /// tap still goes to [onTapCanvas].
+  final void Function(Offset from, Offset to, bool done)? onDragLine;
 
   /// While true, one pointer drags the layer being transformed and two
   /// fingers move, turn and resize it, instead of the canvas. Start the
@@ -439,10 +446,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       }
       return;
     }
-    if (widget.onTapCanvas != null) {
+    if (widget.onTapCanvas != null || widget.onDragLine != null) {
       if (_drawing == null && _tapping == null && _g1 == null && _mayDraw(e)) {
         _tapping = e.pointer;
         _tapAt = e.localPosition;
+        _dragLine = null;
       }
       return;
     }
@@ -503,6 +511,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   int? _picking;
   int? _tapping;
   Offset _tapAt = Offset.zero;
+
+  /// The line being dragged for [MPaintCanvasView.onDragLine], in canvas pixels.
+  (Offset, Offset)? _dragLine;
   Duration _lastPick = Duration.zero;
   final _pickClock = Stopwatch()..start();
 
@@ -554,6 +565,15 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     }
     if (e.pointer == _picking) {
       _pick(e.localPosition);
+      return;
+    }
+    if (e.pointer == _tapping && widget.onDragLine != null && _g1 == null) {
+      if (_dragLine != null || (e.localPosition - _tapAt).distance >= 12) {
+        final from = _toCanvas.apply(_tapAt * _dpr), to = _toCanvas.apply(e.localPosition * _dpr);
+        _dragLine = (from, to);
+        _overlay.value++;
+        widget.onDragLine!(from, to, false);
+      }
       return;
     }
     if (e.pointer == _lassoing) {
@@ -617,6 +637,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _lasso = null;
       _overlay.value++;
       if (!cancelled && pts != null && pts.length >= 3) widget.onLasso?.call(pts);
+    }
+    if (e.pointer == _tapping && _dragLine != null) {
+      final line = _dragLine!;
+      _tapping = null;
+      _dragLine = null;
+      _overlay.value++;
+      if (!cancelled && _g1 == null) widget.onDragLine?.call(line.$1, line.$2, true);
     }
     if (e.pointer == _tapping) {
       _tapping = null;
@@ -738,6 +765,22 @@ class _OutlinePainter extends CustomPainter {
       }
       canvas.drawCircle(view.apply(sym.center) / dpr, 4, guide);
       canvas.restore();
+    }
+    final drag = state._dragLine;
+    if (drag != null) {
+      final a = view.apply(drag.$1) / dpr, b = view.apply(drag.$2) / dpr;
+      final under = Paint()
+        ..color = const Color(0xCC000000)
+        ..strokeWidth = 3;
+      final over = Paint()
+        ..color = const Color(0xFFFFFFFF)
+        ..strokeWidth = 1.5;
+      canvas.drawLine(a, b, under);
+      canvas.drawLine(a, b, over);
+      for (final p in [a, b]) {
+        canvas.drawCircle(p, 6, under);
+        canvas.drawCircle(p, 4.5, over);
+      }
     }
     if (outlines.isEmpty) return;
     final black = Paint()

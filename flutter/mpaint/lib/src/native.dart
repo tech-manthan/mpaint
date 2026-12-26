@@ -299,6 +299,11 @@ class Native {
       featherSelection = lib.lookupFunction<Void Function(Pointer<Void>, Float), void Function(Pointer<Void>, double)>(
         'mpaint_canvas_feather_selection',
       ),
+      selectionOutline = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Pointer<Float>, Size),
+            int Function(Pointer<Void>, Pointer<Float>, int)
+          >('mpaint_canvas_selection_outline'),
       beginSmudge = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_smudge',
       ),
@@ -439,6 +444,7 @@ class Native {
   final void Function(Pointer<Void>, int, int, int, int, int, Pointer<Uint8>, int) pasteRgba;
   final void Function(Pointer<Void>, int, double, double, int, bool, int) selectWand;
   final void Function(Pointer<Void>, double) featherSelection;
+  final int Function(Pointer<Void>, Pointer<Float>, int) selectionOutline;
   final void Function(Pointer<Void>, int) beginTransform;
   final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;
   final void Function(Pointer<Void>, bool) endTransform;

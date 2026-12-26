@@ -1203,6 +1203,40 @@ pub unsafe extern "C" fn mpaint_canvas_feather_selection(canvas: *const MpCanvas
     })
 }
 
+/// The selection's edges as closed outlines (API 23), after queued work is
+/// done. Writes `[loops, n0, x, y, ..., n1, x, y, ...]` into `out` (up to
+/// `cap` floats) and returns how many floats the whole answer takes, so a
+/// call with `cap` 0 gives the size. Returns 0 with no selection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_selection_outline(
+    canvas: *const MpCanvas,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return 0;
+        };
+        c.canvas.sync();
+        let Some(sel) = c.canvas.selection() else {
+            return 0;
+        };
+        let loops = sel.outlines(1024);
+        let mut flat: Vec<f32> = vec![loops.len() as f32];
+        for l in &loops {
+            flat.push(l.len() as f32);
+            flat.extend(l.iter().flatten());
+        }
+        if !out.is_null() && cap >= flat.len() {
+            // SAFETY: the caller gives `cap` writable floats.
+            let dst = unsafe { std::slice::from_raw_parts_mut(out, flat.len()) };
+            dst.copy_from_slice(&flat);
+        }
+        flat.len()
+    })
+}
+
 /// The colour shown at canvas position (`x`, `y`) as 0xAARRGGBB, for an
 /// eyedropper. Returns false outside the canvas or on error. Waits for
 /// queued work, so it is quick but not free: call it at most every frame.
@@ -1606,7 +1640,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 70] = [
+    let list: [*const c_void; 71] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1677,6 +1711,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_paste_rgba as *const c_void,
         mpaint_canvas_select_wand as *const c_void,
         mpaint_canvas_feather_selection as *const c_void,
+        mpaint_canvas_selection_outline as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1746,7 +1781,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 70);
+        assert_eq!(mpaint_symbols(), 71);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

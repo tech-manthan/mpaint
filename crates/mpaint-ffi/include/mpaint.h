@@ -188,6 +188,8 @@ void mpaint_canvas_paste_rgba(const MpCanvas *canvas, uint64_t layer, int32_t x,
 /* Magic wand (API 23): mode 0 replace, 1 add, 2 subtract; tolerance 0..255. */
 void mpaint_canvas_select_wand(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance,
                                bool all_layers, uint32_t mode);
+/* Selection edges after queued work (API 23): writes [loops, n, x, y, ...] up to cap floats; returns the size. */
+size_t mpaint_canvas_selection_outline(const MpCanvas *canvas, float *out, size_t cap);
 /* Softens the selection's edge over about radius pixels (API 23). */
 void mpaint_canvas_feather_selection(const MpCanvas *canvas, float radius);
 /* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */

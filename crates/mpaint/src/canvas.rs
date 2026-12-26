@@ -148,6 +148,7 @@ enum Command {
         Sender<Result<u32, Error>>,
     ),
     Redraw,
+    Sync(Sender<()>),
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
     Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
@@ -707,6 +708,14 @@ impl Canvas {
     /// Shorthand for [`Canvas::edit`] with a filter.
     pub fn apply_filter(&self, layer: LayerId, filter: Filter) {
         self.edit(layer, Edit::Filter(filter));
+    }
+
+    /// Waits until every command sent before it has been handled, so
+    /// [`Canvas::selection`] and [`Canvas::layers`] are up to date.
+    pub fn sync(&self) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::Sync(tx));
+        let _ = rx.recv();
     }
 
     pub fn select_all(&self) {
@@ -1403,6 +1412,9 @@ impl Worker {
                     Ok(changed) => self.dirty |= changed,
                     Err(e) => log::warn!("mpaint: edit failed: {e}"),
                 }
+            }
+            Command::Sync(reply) => {
+                let _ = reply.send(());
             }
             Command::Pick(x, y, reply) => {
                 let picked = self

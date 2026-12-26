@@ -178,6 +178,11 @@ API; every change is listed here.
   `_select_wand` and `_feather_selection`; Dart: `applyFilter`
   (`MPaintFilter`), `fillGradient`, `pasteRgba`, `selectWand`,
   `featherSelection`.
+- Selection outlines: `Selection::outlines` traces the edges of any
+  selection (marching squares, thinned) for marching ants;
+  `Canvas::sync` waits for queued work. C API: `mpaint_canvas_selection_outline`;
+  Dart: `selectionOutlines()`. `MPaintCanvasView.onDragLine` reports a
+  dragged line (for gradients) and draws it while dragging.
 - Docs: the README now covers every feature and platform, `docs/GUIDE.md`
   walks through each part of the API in Rust and Flutter, and
   `examples/tour.rs` in the `mpaint` crate paints, uses layers, symmetry and

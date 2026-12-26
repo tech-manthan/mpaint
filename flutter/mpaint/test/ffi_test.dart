@@ -315,8 +315,12 @@ void main() {
     canvas.selectWand(const Offset(50, 50), tolerance: 10);
     canvas.snapshot();
     expect(canvas.selectionBounds, const Rect.fromLTRB(30, 30, 70, 70));
+    final outlines = canvas.selectionOutlines();
+    expect(outlines, hasLength(1));
+    expect(outlines.first.length, inInclusiveRange(4, 12));
     canvas.featherSelection(3);
     canvas.deselect();
+    expect(canvas.selectionOutlines(), isEmpty);
     canvas.fillGradient(
       Offset.zero,
       const Offset(100, 0),
