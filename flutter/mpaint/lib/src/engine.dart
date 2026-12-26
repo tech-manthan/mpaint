@@ -473,6 +473,95 @@ class MPaintCanvas {
     }
   }
 
+  /// Shows only [frames] (an animation's frames), each with its opacity
+  /// and onion-skin tint, instead of the visible layers. The layers don't
+  /// change; null shows them as they are again.
+  void setFrames(List<MPaintFrameShow>? frames) {
+    _check();
+    if (frames == null) {
+      _n.setFrames(handle, nullptr, nullptr, nullptr, 0);
+      return;
+    }
+    final n = frames.length;
+    final ids = calloc<Uint64>(n == 0 ? 1 : n);
+    final op = calloc<Float>(n == 0 ? 1 : n);
+    final tints = calloc<Float>(n == 0 ? 4 : n * 4);
+    try {
+      for (var i = 0; i < n; i++) {
+        final f = frames[i];
+        ids[i] = f.layer;
+        op[i] = f.opacity;
+        final t = f.tint;
+        tints[i * 4] = t?.r ?? 0;
+        tints[i * 4 + 1] = t?.g ?? 0;
+        tints[i * 4 + 2] = t?.b ?? 0;
+        tints[i * 4 + 3] = t == null ? 0 : f.tintAmount;
+      }
+      _n.setFrames(handle, ids, op, tints, n);
+    } finally {
+      calloc
+        ..free(ids)
+        ..free(op)
+        ..free(tints);
+    }
+  }
+
+  /// Saves an animation whose frames are the layers [frames], in play
+  /// order, each alone over the background with the layers in [always], at
+  /// most [maxSide] pixels across. A path ending in `.gif` gets a looping
+  /// GIF at [fps]; any other path is a folder that gets `frame_000000.jpg`
+  /// and on (for [MPaintTimelapse.encodeVideo]). Returns how many files were
+  /// written; runs on a background isolate. Throws [MPaintException].
+  Future<int> exportAnimation(
+    String path,
+    List<int> frames, {
+    List<int> always = const [],
+    double fps = 12,
+    int maxSide = 1080,
+  }) async {
+    _check();
+    final address = handle.address;
+    _saving++;
+    try {
+      return await Isolate.run(() {
+        final n = Native.instance;
+        final f = calloc<Uint64>(frames.isEmpty ? 1 : frames.length);
+        final a = calloc<Uint64>(always.isEmpty ? 1 : always.length);
+        try {
+          for (var i = 0; i < frames.length; i++) {
+            f[i] = frames[i];
+          }
+          for (var i = 0; i < always.length; i++) {
+            a[i] = always[i];
+          }
+          final written = n.withUtf8(
+            path,
+            (s, len) => n.exportAnimation(
+              Pointer<Void>.fromAddress(address),
+              s,
+              len,
+              f,
+              frames.length,
+              a,
+              always.length,
+              fps,
+              maxSide,
+            ),
+          );
+          if (written < 0) throw MPaintException(n.error);
+          return written;
+        } finally {
+          calloc
+            ..free(f)
+            ..free(a);
+        }
+      });
+    } finally {
+      _saving--;
+      if (_saving == 0 && _disposeWhenSaved) _free();
+    }
+  }
+
   /// Records a timelapse into the folder [dir]: after each finished change
   /// (a stroke, a fill, an undo...) a JPEG of at most [maxSide] pixels on
   /// its longer side, named `frame_000000.jpg` and on, after any frames
@@ -1014,6 +1103,24 @@ class MPaintCanvas {
 }
 
 /// How a new lasso combines with the selection already there.
+/// How one layer shows in [MPaintCanvas.setFrames]: an animation frame,
+/// or a neighbouring frame as an onion skin.
+class MPaintFrameShow {
+  const MPaintFrameShow(this.layer, {this.opacity = 1, this.tint, this.tintAmount = 1});
+
+  /// The layer's id.
+  final int layer;
+
+  /// Opacity, times the layer's own (0 to 1).
+  final double opacity;
+
+  /// The colour it is shown in (null: its own colours).
+  final Color? tint;
+
+  /// How much of [tint] (0 to 1).
+  final double tintAmount;
+}
+
 /// The shape of a gradient fill.
 enum MPaintGradientKind {
   /// Straight bands from start to end.

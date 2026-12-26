@@ -1017,3 +1017,77 @@ fn magic_wand_and_feather_select_by_colour() {
     canvas.snapshot().unwrap();
     assert!(canvas.selection().is_some());
 }
+
+#[test]
+fn animation_frames_show_alone_with_onion_skins_and_export() {
+    use mpaint::{Edit, FrameShow, Picture};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(256, 128).background(Color::WHITE))
+        .unwrap();
+    // Three frames: a black square moving right.
+    let mut ids = vec![1];
+    ids.push(canvas.add_layer(1));
+    ids.push(canvas.add_layer(2));
+    for (i, id) in ids.iter().enumerate() {
+        canvas.edit(
+            *id,
+            Edit::Picture(Picture {
+                x: 20 + i as i32 * 80,
+                y: 40,
+                width: 40,
+                height: 40,
+                rgba: [0, 0, 0, 255].repeat(40 * 40),
+            }),
+        );
+    }
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 256 + x) * 4..(y * 256 + x) * 4 + 3].to_vec();
+    // All three show normally.
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 40, 60), vec![0, 0, 0]);
+    assert_eq!(at(&px, 200, 60), vec![0, 0, 0]);
+    // Frame 2 alone, with frame 1 as a red onion skin.
+    canvas.set_frames(Some(&[
+        (
+            ids[0],
+            FrameShow {
+                opacity: 0.3,
+                tint: [1.0, 0.0, 0.0, 1.0],
+            },
+        ),
+        (
+            ids[1],
+            FrameShow {
+                opacity: 1.0,
+                tint: [0.0; 4],
+            },
+        ),
+    ]));
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 120, 60), vec![0, 0, 0], "current frame");
+    assert_eq!(at(&px, 200, 60), vec![255, 255, 255], "later frame hidden");
+    let onion = at(&px, 40, 60);
+    assert!(
+        onion[0] > 240 && onion[1] < 200 && onion[1] > 150,
+        "pale red: {onion:?}"
+    );
+    // The layers themselves are unchanged: off again shows everything.
+    canvas.set_frames(None);
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 200, 60), vec![0, 0, 0]);
+
+    let dir = temp_dir("anim");
+    let gif = dir.join("walk.gif");
+    let written = canvas.export_animation(&gif, &ids, &[], 6.0, 128).unwrap();
+    assert_eq!(written, vec![gif.clone()]);
+    assert_eq!(&std::fs::read(&gif).unwrap()[..6], b"GIF89a");
+    let frames = canvas
+        .export_animation(dir.join("frames"), &ids, &[], 6.0, 128)
+        .unwrap();
+    assert_eq!(frames.len(), 3);
+    assert!(
+        canvas
+            .export_animation(&gif, &[999], &[], 6.0, 128)
+            .is_err()
+    );
+}

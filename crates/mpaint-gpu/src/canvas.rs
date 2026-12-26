@@ -157,6 +157,14 @@ enum HistoryEntry {
     Props { id: LayerId, props: LayerProps },
 }
 
+/// How an animation frame is shown: with this opacity (times the layer's
+/// own) and onion-skin tint (rgb, amount).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameShow {
+    pub opacity: f32,
+    pub tint: [f32; 4],
+}
+
 /// Tiles of a layer as they were: `None` where it had none.
 type TileVersions = Vec<(TileCoord, Option<Slot>)>;
 
@@ -309,6 +317,8 @@ pub struct GpuCanvas {
     /// Where the last smudge dab was.
     smudge_prev: Option<[f32; 2]>,
     transform: Option<TransformState>,
+    /// An animation view: the frames shown instead of the visible layers.
+    frames: Option<HashMap<LayerId, FrameShow>>,
     /// Scratch copy of the area under a smudge dab.
     smudge_window: Option<(wgpu::Texture, wgpu::TextureView)>,
     smudge_uniforms: GrowBuffer,
@@ -399,6 +409,7 @@ impl GpuCanvas {
             smudging: false,
             smudge_prev: None,
             transform: None,
+            frames: None,
             smudge_window: None,
             smudge_uniforms: GrowBuffer::new(
                 device,
@@ -1668,6 +1679,16 @@ impl GpuCanvas {
         }
     }
 
+    /// Shows only these layers, each with an opacity and an onion-skin tint,
+    /// instead of every visible layer (an animation's frames). Changes what
+    /// is shown, not the layers; `None` shows the layers as they are.
+    pub fn set_frames(&mut self, frames: Option<HashMap<LayerId, FrameShow>>) {
+        if self.frames != frames {
+            self.frames = frames;
+            self.invalidate();
+        }
+    }
+
     /// Marks every tile of the canvas for recompositing.
     pub fn invalidate(&mut self) {
         let (gw, gh) = TileCoord::grid_size(self.width, self.height);
@@ -1698,7 +1719,11 @@ impl GpuCanvas {
                 .iter()
                 .map(|l| {
                     if !l.props.clipped {
-                        base = l.props.visible.then(|| l.tiles.get(&tc).copied());
+                        let shown = match &self.frames {
+                            Some(view) => view.contains_key(&l.id),
+                            None => l.props.visible,
+                        };
+                        base = shown.then(|| l.tiles.get(&tc).copied());
                     }
                     base
                 })
@@ -1707,8 +1732,19 @@ impl GpuCanvas {
                 .layers
                 .iter()
                 .zip(bases)
-                .filter(|(l, _)| l.props.visible && l.props.opacity > 0.0)
                 .filter_map(|(l, base)| {
+                    // An animation view shows only its frames, with their
+                    // own opacity and tint, without changing the layers.
+                    let (shown, opacity, tint) = match &self.frames {
+                        Some(view) => match view.get(&l.id) {
+                            Some(f) => (true, l.props.opacity * f.opacity, f.tint),
+                            None => (false, 0.0, [0.0; 4]),
+                        },
+                        None => (l.props.visible, l.props.opacity, [0.0; 4]),
+                    };
+                    (shown && opacity > 0.0).then_some((l, base, opacity, tint))
+                })
+                .filter_map(|(l, base, opacity, tint)| {
                     let clip = if l.props.clipped {
                         // Hidden base, or no base paint here: nothing shows.
                         Some(base.flatten()?)
@@ -1739,11 +1775,12 @@ impl GpuCanvas {
                             layer,
                             stroke,
                             mode: l.props.blend.as_u32(),
-                            opacity: l.props.opacity,
+                            opacity,
                             transformed,
                             lifted,
                             clip,
                             alpha_locked: l.props.alpha_locked,
+                            tint,
                         },
                     )
                 })

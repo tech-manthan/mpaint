@@ -6,6 +6,8 @@
 //! - OpenRaster (`.ora`), so drawings move to and from Krita, MyPaint and
 //!   other apps: [`save_openraster`] and [`load_openraster`].
 //! - Photoshop (`.psd`) export with layers: [`save_psd`].
+//! - Animations, one layer per frame: [`animation_frames`], [`encode_gif`]
+//!   and [`write_jpeg_frames`].
 //! - Flattened PNG and JPEG export: [`flatten`], [`encode_png`],
 //!   [`encode_jpeg`].
 //!
@@ -23,12 +25,14 @@
     )
 )]
 
+mod animation;
 mod document;
 mod flatten;
 mod ora;
 mod project;
 mod psd;
 
+pub use animation::{AnimationFrame, animation_frames, encode_gif, write_jpeg_frames};
 pub use document::{Document, LayerData, MAX_LAYERS, MAX_SIDE, TILE_BYTES};
 pub use flatten::{encode_jpeg, encode_png, flatten, thumbnail};
 pub use ora::{load_openraster, save_openraster};

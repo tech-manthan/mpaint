@@ -28,6 +28,8 @@ struct CompositeUniform {
     /// Clip base array index (-1: no base paint here), 1 if clipped, 1 if
     /// alpha locked, unused.
     clip: [i32; 4],
+    /// Onion skin tint (rgb) and amount; display only.
+    tint: [f32; 4],
 }
 
 /// One layer's part in a tile.
@@ -50,6 +52,8 @@ pub(crate) struct LayerPass {
     pub clip: Option<Slot>,
     /// The live stroke keeps the layer's alpha.
     pub alpha_locked: bool,
+    /// Onion skin tint (rgb) and amount (0 = none).
+    pub tint: [f32; 4],
 }
 
 /// Rebuild one composite tile from its layers.
@@ -418,6 +422,7 @@ impl Compositor {
                         i32::from(p.alpha_locked),
                         0,
                     ],
+                    tint: p.tint,
                 };
                 bytes.extend_from_slice(bytemuck::bytes_of(&u));
                 bytes.resize(bytes.len().next_multiple_of(self.align as usize), 0);

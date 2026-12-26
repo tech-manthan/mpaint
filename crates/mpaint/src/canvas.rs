@@ -14,8 +14,10 @@ use mpaint_core::{
 use std::collections::HashMap;
 use std::path::Path;
 
-use mpaint_format::{Document, LayerData};
-use mpaint_gpu::{GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, LayerTiles, RenderTarget};
+use mpaint_format::{Document, FormatError, LayerData};
+use mpaint_gpu::{
+    FrameShow, GpuCanvas, GpuContext, LayerId, LayerInfo, LayerProps, LayerTiles, RenderTarget,
+};
 
 use crate::Error;
 use crate::timelapse::Recorder;
@@ -148,6 +150,7 @@ enum Command {
         Sender<Result<u32, Error>>,
     ),
     Redraw,
+    SetFrames(Option<HashMap<LayerId, FrameShow>>),
     Sync(Sender<()>),
     Snapshot(Sender<Result<Vec<u8>, Error>>),
     ReadLayers(Sender<Result<Vec<LayerTiles>, Error>>),
@@ -604,10 +607,16 @@ impl Canvas {
     /// stroke still in progress is left out. Reads every tile back from the
     /// GPU, so it takes a moment on big canvases.
     pub fn document(&self) -> Result<Document, Error> {
+        Ok(self.document_with_ids()?.0)
+    }
+
+    /// The drawing, and each layer's id in the same order.
+    fn document_with_ids(&self) -> Result<(Document, Vec<LayerId>), Error> {
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.send(Command::ReadLayers(tx));
         let layers = rx.recv().map_err(|_| Error::CanvasGone)??;
-        Ok(Document {
+        let ids = layers.iter().map(|l| l.id).collect();
+        let doc = Document {
             width: self.size.0,
             height: self.size.1,
             background: self.background(),
@@ -623,7 +632,54 @@ impl Canvas {
                     tiles: l.tiles.into_iter().collect(),
                 })
                 .collect(),
-        })
+        };
+        Ok((doc, ids))
+    }
+
+    /// Shows only these layers (an animation's frames), each with an
+    /// opacity and an onion-skin tint, instead of the visible layers; the
+    /// layers themselves don't change. `None` shows them as they are.
+    pub fn set_frames(&self, frames: Option<&[(LayerId, FrameShow)]>) {
+        self.send(Command::SetFrames(
+            frames.map(|f| f.iter().copied().collect()),
+        ));
+    }
+
+    /// Saves an animation whose frames are the layers `frames`, in play
+    /// order, each shown alone over the background with the layers in
+    /// `always`, at most `max_side` pixels across. A path ending in `.gif`
+    /// gets a looping GIF at `fps`; any other path is a folder that gets
+    /// `frame_000000.jpg` and on, for a video encoder. Returns the files
+    /// written. Call it off the UI thread.
+    pub fn export_animation(
+        &self,
+        path: impl AsRef<Path>,
+        frames: &[LayerId],
+        always: &[LayerId],
+        fps: f32,
+        max_side: u32,
+    ) -> Result<Vec<std::path::PathBuf>, Error> {
+        let path = path.as_ref();
+        let (doc, ids) = self.document_with_ids()?;
+        let index = |id: &LayerId| ids.iter().position(|i| i == id);
+        let frame_idx: Vec<usize> = frames.iter().filter_map(index).collect();
+        let always_idx: Vec<usize> = always.iter().filter_map(index).collect();
+        let pictures = mpaint_format::animation_frames(&doc, &frame_idx, &always_idx, max_side);
+        if pictures.is_empty() {
+            return Err(FormatError::Invalid("no frames".into()).into());
+        }
+        let gif = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+        if gif {
+            let bytes = mpaint_format::encode_gif(&pictures, fps)?;
+            let part = path.with_extension("gif.part");
+            std::fs::write(&part, bytes)?;
+            std::fs::rename(&part, path)?;
+            Ok(vec![path.to_path_buf()])
+        } else {
+            Ok(mpaint_format::write_jpeg_frames(path, &pictures)?)
+        }
     }
 
     /// Saves the drawing by the path's extension: `.mpaint`, `.ora`, `.png`
@@ -1412,6 +1468,10 @@ impl Worker {
                     Ok(changed) => self.dirty |= changed,
                     Err(e) => log::warn!("mpaint: edit failed: {e}"),
                 }
+            }
+            Command::SetFrames(frames) => {
+                self.gpu.set_frames(frames);
+                self.dirty = true;
             }
             Command::Sync(reply) => {
                 let _ = reply.send(());

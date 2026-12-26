@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use mpaint::{
     BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Edit, Engine, EngineConfig, Filter,
-    Gradient, GradientKind, GuideKind, Guides, LayerProps, PenSample, Picture, Point,
+    FrameShow, Gradient, GradientKind, GuideKind, Guides, LayerProps, PenSample, Picture, Point,
     PressureCurve, SelectMode, ViewTransform,
 };
 
@@ -248,6 +248,111 @@ pub unsafe extern "C" fn mpaint_canvas_save(
             Err(e) => {
                 set_error(e.to_string());
                 false
+            }
+        }
+    })
+}
+
+/// Shows only `count` layers (API 23), an animation's frames: `ids`, each
+/// with an opacity in `opacity` and an onion-skin tint of four floats (r,
+/// g, b, amount) in `tints` (or null for none). The layers don't change.
+/// Null `ids` shows the layers as they are again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_frames(
+    canvas: *const MpCanvas,
+    ids: *const u64,
+    opacity: *const f32,
+    tints: *const f32,
+    count: usize,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        if ids.is_null() || count > 4096 {
+            c.canvas.set_frames(None);
+            return;
+        }
+        // SAFETY: the caller gives `count` ids, opacities and 4 * `count`
+        // tint floats (when not null).
+        let ids = unsafe { std::slice::from_raw_parts(ids, count) };
+        let op: &[f32] = if opacity.is_null() {
+            &[]
+        } else {
+            // SAFETY: as above.
+            unsafe { std::slice::from_raw_parts(opacity, count) }
+        };
+        let tint: &[f32] = if tints.is_null() {
+            &[]
+        } else {
+            // SAFETY: as above.
+            unsafe { std::slice::from_raw_parts(tints, count * 4) }
+        };
+        let frames: Vec<(u64, FrameShow)> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let t = |k: usize| tint.get(i * 4 + k).copied().unwrap_or(0.0);
+                (
+                    *id,
+                    FrameShow {
+                        opacity: op.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0),
+                        tint: [t(0), t(1), t(2), t(3).clamp(0.0, 1.0)],
+                    },
+                )
+            })
+            .collect();
+        c.canvas.set_frames(Some(&frames));
+    })
+}
+
+/// Saves an animation (API 23) whose frames are the `count` layers in
+/// `frames`, in play order, each shown alone over the background together
+/// with the `always_count` layers in `always`, at most `max_side` pixels
+/// across. A path (UTF-8, `len` bytes) ending in `.gif` gets a looping GIF
+/// at `fps`; any other path is a folder that gets `frame_000000.jpg` and
+/// on. Returns how many files were written, or -1 (see
+/// `mpaint_last_error`). Slow: call it off the UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_export_animation(
+    canvas: *const MpCanvas,
+    path: *const c_char,
+    len: usize,
+    frames: *const u64,
+    count: usize,
+    always: *const u64,
+    always_count: usize,
+    fps: f32,
+    max_side: u32,
+) -> i32 {
+    guard(-1, || {
+        // SAFETY: as documented.
+        let (Some(c), Some(path)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(path, len) })
+        else {
+            set_error("no canvas or bad path");
+            return -1;
+        };
+        if frames.is_null() || count == 0 || count > 4096 || always_count > 4096 {
+            set_error("no frames");
+            return -1;
+        }
+        // SAFETY: the caller gives `count` ids.
+        let frames = unsafe { std::slice::from_raw_parts(frames, count) };
+        let always: &[u64] = if always.is_null() {
+            &[]
+        } else {
+            // SAFETY: the caller gives `always_count` ids.
+            unsafe { std::slice::from_raw_parts(always, always_count) }
+        };
+        match c
+            .canvas
+            .export_animation(path, frames, always, fps, max_side)
+        {
+            Ok(files) => files.len() as i32,
+            Err(e) => {
+                set_error(e.to_string());
+                -1
             }
         }
     })
@@ -1640,7 +1745,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 71] = [
+    let list: [*const c_void; 73] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1712,6 +1817,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_select_wand as *const c_void,
         mpaint_canvas_feather_selection as *const c_void,
         mpaint_canvas_selection_outline as *const c_void,
+        mpaint_canvas_set_frames as *const c_void,
+        mpaint_canvas_export_animation as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1781,7 +1888,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 71);
+        assert_eq!(mpaint_symbols(), 73);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

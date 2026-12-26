@@ -190,6 +190,15 @@ void mpaint_canvas_select_wand(const MpCanvas *canvas, uint64_t layer, float x, 
                                bool all_layers, uint32_t mode);
 /* Selection edges after queued work (API 23): writes [loops, n, x, y, ...] up to cap floats; returns the size. */
 size_t mpaint_canvas_selection_outline(const MpCanvas *canvas, float *out, size_t cap);
+/* Animation view (API 23): shows only these layers, each with an opacity and an onion-skin tint (r, g, b, amount;
+ * tints may be null). Null ids shows the layers as they are. */
+void mpaint_canvas_set_frames(const MpCanvas *canvas, const uint64_t *ids, const float *opacity, const float *tints,
+                              size_t count);
+/* Saves an animation (API 23): each frame layer alone over the background plus the always layers. A path ending in
+ * .gif gets a looping GIF; any other path is a folder of frame_000000.jpg... Returns files written or -1. */
+int32_t mpaint_canvas_export_animation(const MpCanvas *canvas, const char *path, size_t len, const uint64_t *frames,
+                                       size_t count, const uint64_t *always, size_t always_count, float fps,
+                                       uint32_t max_side);
 /* Softens the selection's edge over about radius pixels (API 23). */
 void mpaint_canvas_feather_selection(const MpCanvas *canvas, float radius);
 /* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */

@@ -18,6 +18,8 @@ struct CompositeUniform {
     xf_t: vec4<f32>,
     // clip base array index (-1 none), 1 if clipped, 1 if alpha locked
     clip: vec4<i32>,
+    // onion skin: rgb tint and how much of it (0 = none), display only
+    tint: vec4<f32>,
 };
 
 @group(0) @binding(0) var below_tex: texture_2d<f32>;
@@ -193,5 +195,7 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // Clipping mask: shown only through the base layer's paint.
     let base = textureLoad(clip_tiles, p, max(u.clip.x, 0), 0).a;
     src = select(src, src * base, u.clip.y == 1);
+    // Onion skin: neighbouring animation frames show tinted.
+    src = vec4<f32>(mix(src.rgb, u.tint.rgb * src.a, u.tint.a), src.a);
     return composite(u.idx.z, below, src, u.f.x);
 }

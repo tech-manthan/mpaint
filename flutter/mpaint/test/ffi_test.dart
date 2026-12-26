@@ -334,4 +334,34 @@ void main() {
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('animation frames and export', () async {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 64, height: 64);
+    final second = canvas.addLayer();
+    final black = Uint8List(16 * 16 * 4);
+    for (var i = 0; i < black.length; i += 4) {
+      black.setAll(i, [0, 0, 0, 255]);
+    }
+    final first = canvas.layers.first.id;
+    canvas.pasteRgba(black, 16, 16, at: const Offset(4, 4), layer: first);
+    canvas.pasteRgba(black, 16, 16, at: const Offset(40, 40), layer: second);
+    canvas.setFrames([MPaintFrameShow(first, opacity: 0.4, tint: const Color(0xFFFF0000)), MPaintFrameShow(second)]);
+    expect(canvas.pickColor(const Offset(48, 48))!.toARGB32(), 0xFF000000);
+    final onion = canvas.pickColor(const Offset(10, 10))!;
+    expect(onion.r, greaterThan(0.9));
+    expect(onion.g, lessThan(0.8));
+    canvas.setFrames([MPaintFrameShow(second)]);
+    expect(canvas.pickColor(const Offset(10, 10))!.toARGB32(), 0xFFFFFFFF);
+    canvas.setFrames(null);
+    expect(canvas.pickColor(const Offset(10, 10))!.toARGB32(), 0xFF000000);
+    final dir = Directory.systemTemp.createTempSync('mpaint-anim');
+    expect(await canvas.exportAnimation('${dir.path}/a.gif', [first, second], fps: 4), 1);
+    expect(File('${dir.path}/a.gif').lengthSync(), greaterThan(50));
+    expect(await canvas.exportAnimation('${dir.path}/frames', [first, second]), 2);
+    await expectLater(canvas.exportAnimation('${dir.path}/b.gif', [12345]), throwsA(isA<MPaintException>()));
+    dir.deleteSync(recursive: true);
+    canvas.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

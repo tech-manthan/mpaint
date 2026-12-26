@@ -178,6 +178,14 @@ API; every change is listed here.
   `_select_wand` and `_feather_selection`; Dart: `applyFilter`
   (`MPaintFilter`), `fillGradient`, `pasteRgba`, `selectWand`,
   `featherSelection`.
+- Animation: `Canvas::set_frames` shows only some layers (frames), each
+  with an opacity and an onion-skin tint, without changing them (a display
+  view in `GpuCanvas::set_frames` and the composite shader).
+  `Canvas::export_animation` saves frames as a looping GIF or as numbered
+  JPEGs for a video encoder (`mpaint_format::animation_frames`,
+  `encode_gif`, `write_jpeg_frames`; the `image` crate's GIF encoder). C API:
+  `mpaint_canvas_set_frames`, `mpaint_canvas_export_animation`; Dart:
+  `setFrames` (`MPaintFrameShow`), `exportAnimation`.
 - Selection outlines: `Selection::outlines` traces the edges of any
   selection (marching squares, thinned) for marching ants;
   `Canvas::sync` waits for queued work. C API: `mpaint_canvas_selection_outline`;

@@ -387,6 +387,26 @@ class Native {
             Bool Function(Pointer<Void>, Pointer<Utf8>, Size, Bool),
             bool Function(Pointer<Void>, Pointer<Utf8>, int, bool)
           >('mpaint_canvas_save'),
+      setFrames = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Pointer<Uint64>, Pointer<Float>, Pointer<Float>, Size),
+            void Function(Pointer<Void>, Pointer<Uint64>, Pointer<Float>, Pointer<Float>, int)
+          >('mpaint_canvas_set_frames'),
+      exportAnimation = lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<Void>,
+              Pointer<Utf8>,
+              Size,
+              Pointer<Uint64>,
+              Size,
+              Pointer<Uint64>,
+              Size,
+              Float,
+              Uint32,
+            ),
+            int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Uint64>, int, Pointer<Uint64>, int, double, int)
+          >('mpaint_canvas_export_animation'),
       canvasSize = lib
           .lookupFunction<
             Bool Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>),
@@ -489,6 +509,9 @@ class Native {
   final void Function(Pointer<Void>) detach;
   final Pointer<Void> Function(Pointer<Void>, Pointer<Utf8>, int) canvasOpen;
   final bool Function(Pointer<Void>, Pointer<Utf8>, int, bool) canvasSave;
+  final void Function(Pointer<Void>, Pointer<Uint64>, Pointer<Float>, Pointer<Float>, int) setFrames;
+  final int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Uint64>, int, Pointer<Uint64>, int, double, int)
+  exportAnimation;
   final bool Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>) canvasSize;
   final int Function(Pointer<Void>, int, Pointer<Utf8>, int) layerName;
   final void Function(Pointer<Void>, int, Pointer<Utf8>, int) setLayerName;

@@ -161,6 +161,16 @@ way the stroke follows the nearest guide direction. In Flutter,
 `engine.open` reads `.mpaint` and `.ora`. In Flutter, `await canvas.save`
 and `await engine.openCanvas` run on a background isolate.
 
+## Animation
+
+Each frame is a layer. `canvas.set_frames(Some(&[(id, FrameShow { opacity, tint })]))`
+shows only those layers, so an app can show one frame with its neighbours
+as tinted onion skins and play frames by changing which is shown. The
+layers themselves don't change; `set_frames(None)` shows them as before.
+`canvas.export_animation("walk.gif", &frames, &always, fps, max_side)`
+saves a looping GIF; a folder path gets `frame_000000.jpg` and on, which
+`MPaintTimelapse.encodeVideo` turns into an MP4 on phones and Macs.
+
 ## Timelapse
 
 ```rust
