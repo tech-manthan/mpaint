@@ -259,6 +259,18 @@ jobs:
       - name: Build MPaint Studio for Windows
         working-directory: mpaint-studio
         run: flutter build windows --release
+      - name: Open MPaint Studio and draw a test stroke
+        shell: pwsh
+        run: mpaint/tool/windows_smoke.ps1 -App mpaint-studio/build/windows/x64/runner/Release/mpaint_studio.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mpaint-studio-windows-check
+          path: |
+            ${{ runner.temp }}/smoke.txt
+            ${{ runner.temp }}/mpaint-studio-windows.png
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: mpaint-studio-windows
