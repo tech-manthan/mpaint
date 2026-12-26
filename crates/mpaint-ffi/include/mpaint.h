@@ -199,6 +199,17 @@ void mpaint_canvas_set_frames(const MpCanvas *canvas, const uint64_t *ids, const
 int32_t mpaint_canvas_export_animation(const MpCanvas *canvas, const char *path, size_t len, const uint64_t *frames,
                                        size_t count, const uint64_t *always, size_t always_count, float fps,
                                        uint32_t max_side);
+/* Sets the drawing guide from count x,y pairs (API 24). Kinds as mpaint_canvas_set_guides plus 5 three-point
+ * perspective (left, right, third point) and 6 ruler (its two ends). size is the grid spacing. */
+void mpaint_canvas_set_guide_points(const MpCanvas *canvas, uint32_t kind, float size, const float *points, size_t count,
+                                    bool assist);
+/* Starts a liquify on a layer (API 24); false when there is no such layer. */
+bool mpaint_canvas_liquify_begin(const MpCanvas *canvas, uint64_t layer);
+/* One liquify move (API 24). Modes: 0 push, 1 twirl right, 2 twirl left, 3 pinch, 4 expand, 5 restore. */
+void mpaint_canvas_liquify(const MpCanvas *canvas, float x, float y, float dx, float dy, float radius, float strength,
+                           uint32_t mode);
+/* Ends a liquify (API 24): keep makes it one undo step, otherwise the layer goes back. */
+void mpaint_canvas_liquify_end(const MpCanvas *canvas, bool keep);
 /* Softens the selection's edge over about radius pixels (API 23). */
 void mpaint_canvas_feather_selection(const MpCanvas *canvas, float radius);
 /* Colour shown at a canvas position as 0xAARRGGBB (eyedropper). False outside the canvas. */

@@ -2817,25 +2817,8 @@ impl GpuCanvas {
             let (new, _) = img.as_chunks_mut::<4>();
             let (old, _) = before_img.as_chunks::<4>();
             for (i, (n, o)) in new.iter_mut().zip(old).enumerate() {
-                if let Some(sel) = &sel {
-                    let k = u16::from(sel.mask().get(i).copied().unwrap_or(0));
-                    for (nv, ov) in n.iter_mut().zip(o) {
-                        let (nv16, ov16) = (u16::from(*nv), u16::from(*ov));
-                        *nv = ((nv16 * k + ov16 * (255 - k) + 127) / 255) as u8;
-                    }
-                }
-                if locked {
-                    let (na, oa) = (u16::from(n[3]), u16::from(o[3]));
-                    match std::num::NonZeroU16::new(na) {
-                        None => *n = *o,
-                        Some(nz) => {
-                            for v in n.iter_mut().take(3) {
-                                *v = ((u16::from(*v) * oa + na / 2) / nz).min(oa) as u8;
-                            }
-                            n[3] = oa as u8;
-                        }
-                    }
-                }
+                let k = sel.as_ref().map(|s| s.mask().get(i).copied().unwrap_or(0));
+                mask_pixel(k, locked, n, o);
             }
         }
         // Tiles that changed.
@@ -2906,6 +2889,88 @@ impl GpuCanvas {
             tiles: before,
         });
         Ok(true)
+    }
+
+    /// Shows `img` on `layer` inside `rect` without a history entry, kept
+    /// inside the selection and the alpha lock as measured against `base`,
+    /// the layer as it was before. For live previews such as liquify; put
+    /// `base` back and use [`Self::edit_layer`] to keep the result.
+    pub fn preview_layer(
+        &mut self,
+        ctx: &GpuContext,
+        layer: LayerId,
+        base: &[u8],
+        img: &[u8],
+        rect: (u32, u32, u32, u32),
+    ) -> Result<bool, GpuError> {
+        let Some(locked) = self.layer(layer).map(|l| l.props.alpha_locked) else {
+            return Ok(false);
+        };
+        let (w, h) = (self.width, self.height);
+        let len = w as usize * h as usize * 4;
+        if base.len() != len || img.len() != len {
+            return Ok(false);
+        }
+        let (x0, y0, x1, y1) = (rect.0.min(w), rect.1.min(h), rect.2.min(w), rect.3.min(h));
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(false);
+        }
+        let ts = TILE_SIZE;
+        let sel = self.selection.clone();
+        let (wu, hu) = (w as usize, h as usize);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        let mut writes = Vec::new();
+        for ty in y0 / ts..=(y1 - 1) / ts {
+            for tx in x0 / ts..=(x1 - 1) / ts {
+                let (ox, oy) = ((tx * ts) as usize, (ty * ts) as usize);
+                let cols = (ts as usize).min(wu.saturating_sub(ox));
+                let mut data = vec![0u8; TILE_BYTES];
+                let mut any = false;
+                for row in 0..(ts as usize).min(hu.saturating_sub(oy)) {
+                    for col in 0..cols {
+                        let i = (oy + row) * wu + ox + col;
+                        let (Some(n), Some(o)) = (
+                            img.get(i * 4..i * 4 + 4)
+                                .and_then(|p| <[u8; 4]>::try_from(p).ok()),
+                            base.get(i * 4..i * 4 + 4)
+                                .and_then(|p| <[u8; 4]>::try_from(p).ok()),
+                        ) else {
+                            continue;
+                        };
+                        let mut n = n;
+                        let k = sel.as_ref().map(|s| s.mask().get(i).copied().unwrap_or(0));
+                        mask_pixel(k, locked, &mut n, &o);
+                        any |= n[3] != 0;
+                        let d = (row * ts as usize + col) * 4;
+                        if let Some(dst) = data.get_mut(d..d + 4) {
+                            dst.copy_from_slice(&n);
+                        }
+                    }
+                }
+                let tc = TileCoord::new(tx as i32, ty as i32);
+                let existing = self.layer(layer).and_then(|l| l.tiles.get(&tc)).copied();
+                let target = match existing {
+                    Some(s) => s,
+                    None if !any => continue,
+                    None => match self.layer_pool.alloc(&ctx.device, &mut enc) {
+                        Some(s) => {
+                            if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) {
+                                l.tiles.insert(tc, s);
+                            }
+                            s
+                        }
+                        None => continue,
+                    },
+                };
+                writes.push((target, data));
+                self.dirty.insert(tc);
+            }
+        }
+        ctx.queue.submit([enc.finish()]);
+        for (slot, data) in &writes {
+            self.write_tile(ctx, *slot, data);
+        }
+        Ok(!writes.is_empty())
     }
 
     fn write_tile(&self, ctx: &GpuContext, slot: Slot, data: &[u8]) {
@@ -3477,5 +3542,29 @@ impl TileDraw {
             0.0,
         ];
         self
+    }
+}
+
+/// Keeps an edited pixel `n` inside a selection of strength `k` (none means
+/// everywhere) and, when `locked`, inside the old pixel `o`'s coverage.
+fn mask_pixel(k: Option<u8>, locked: bool, n: &mut [u8; 4], o: &[u8; 4]) {
+    if let Some(k) = k {
+        let k = u16::from(k);
+        for (nv, ov) in n.iter_mut().zip(o) {
+            let (nv16, ov16) = (u16::from(*nv), u16::from(*ov));
+            *nv = ((nv16 * k + ov16 * (255 - k) + 127) / 255) as u8;
+        }
+    }
+    if locked {
+        let (na, oa) = (u16::from(n[3]), u16::from(o[3]));
+        match std::num::NonZeroU16::new(na) {
+            None => *n = *o,
+            Some(nz) => {
+                for v in n.iter_mut().take(3) {
+                    *v = ((u16::from(*v) * oa + na / 2) / nz).min(oa) as u8;
+                }
+                n[3] = oa as u8;
+            }
+        }
     }
 }

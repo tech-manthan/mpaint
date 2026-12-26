@@ -364,4 +364,48 @@ void main() {
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('liquify and ruler guides', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 120, height: 120);
+    final layer = canvas.layers.first.id;
+    final blue = Uint8List(40 * 40 * 4);
+    for (var i = 0; i < blue.length; i += 4) {
+      blue.setAll(i, [0, 0, 255, 255]);
+    }
+    canvas.pasteRgba(blue, 40, 40, at: const Offset(40, 40), layer: layer);
+    expect(canvas.liquifyBegin(99999), isFalse);
+    expect(canvas.liquifyBegin(layer), isTrue);
+    for (var i = 0; i < 6; i++) {
+      canvas.liquify(Offset(70.0 + i * 4, 60), const Offset(4, 0), radius: 30, strength: 1);
+    }
+    canvas.liquifyEnd(keep: true);
+    expect(canvas.pickColor(const Offset(86, 60))!.toARGB32(), 0xFF0000FF);
+    canvas.undo();
+    expect(canvas.pickColor(const Offset(86, 60))!.toARGB32(), 0xFFFFFFFF);
+
+    // A ruler pulls a stroke started next to it onto it.
+    canvas.setBrush(BrushSettings.preset(BrushPreset.technicalPen).copyWith(smoothing: 0));
+    canvas.guides = const MPaintGuides(
+      MPaintGuideKind.ruler,
+      left: Offset(0, 100),
+      right: Offset(120, 100),
+      assist: true,
+    );
+    canvas.beginStroke();
+    final v = Float32List(sampleStride * 20);
+    for (var i = 0; i < 20; i++) {
+      v.setAll(i * sampleStride, [10.0 + i * 5, 108, 1, 0, 0, i * 4.0, 0]);
+    }
+    canvas.pushSamples(v);
+    canvas.endStroke();
+    expect(canvas.pickColor(const Offset(60, 100))!.toARGB32() & 0xFF, lessThan(80));
+    expect(canvas.pickColor(const Offset(60, 108))!.toARGB32(), 0xFFFFFFFF);
+    final three = MPaintGuides.forCanvas(MPaintGuideKind.threePoint, const Size(120, 120));
+    expect(three.isPerspective, isTrue);
+    expect(three.lines(const Size(120, 120)), isNotEmpty);
+    canvas.guides = three;
+    canvas.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

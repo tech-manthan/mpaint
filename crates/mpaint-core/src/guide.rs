@@ -18,11 +18,25 @@ pub enum GuideKind {
     OnePoint { vp: Point },
     /// Two vanishing points on a horizon, with vertical lines.
     TwoPoint { left: Point, right: Point },
+    /// Two vanishing points on a horizon and a third above or below, for
+    /// looking up at or down on tall things.
+    ThreePoint {
+        left: Point,
+        right: Point,
+        third: Point,
+    },
+    /// A straight edge from `a` to `b`: strokes started near it run along
+    /// it, and others run parallel to it.
+    Ruler { a: Point, b: Point },
 }
+
+/// How close to a ruler, in canvas pixels, a stroke must start to be drawn
+/// right along it.
+pub const RULER_REACH: f32 = 48.0;
 
 impl GuideKind {
     /// Kind number used across the C API: 0 off, 1 grid, 2 isometric,
-    /// 3 one-point, 4 two-point perspective.
+    /// 3 one-point, 4 two-point, 5 three-point perspective, 6 ruler.
     pub fn number(&self) -> u32 {
         match self {
             GuideKind::Off => 0,
@@ -30,6 +44,8 @@ impl GuideKind {
             GuideKind::Isometric { .. } => 2,
             GuideKind::OnePoint { .. } => 3,
             GuideKind::TwoPoint { .. } => 4,
+            GuideKind::ThreePoint { .. } => 5,
+            GuideKind::Ruler { .. } => 6,
         }
     }
 }
@@ -78,6 +94,29 @@ impl Guides {
                 d.extend(toward(right));
                 d
             }
+            GuideKind::ThreePoint { left, right, third } => [left, right, third]
+                .into_iter()
+                .filter_map(toward)
+                .collect(),
+            GuideKind::Ruler { a, b } => unit(b.x - a.x, b.y - a.y).into_iter().collect(),
+        }
+    }
+
+    /// Where a stroke starting at `p` is anchored: on the ruler when it
+    /// starts close enough to it, otherwise where it starts.
+    pub fn anchor(&self, p: Point) -> Point {
+        let GuideKind::Ruler { a, b } = self.kind else {
+            return p;
+        };
+        let Some(d) = unit(b.x - a.x, b.y - a.y) else {
+            return p;
+        };
+        let t = (p.x - a.x) * d.x + (p.y - a.y) * d.y;
+        let on = Point::new(a.x + d.x * t, a.y + d.y * t);
+        if (p.x - on.x).hypot(p.y - on.y) <= RULER_REACH {
+            on
+        } else {
+            p
         }
     }
 
@@ -136,7 +175,9 @@ impl Assist {
                 out.push(self.snap(s));
                 continue;
             }
-            let start = *self.start.get_or_insert(s.point());
+            let start = *self
+                .start
+                .get_or_insert_with(|| self.guides.anchor(s.point()));
             self.held.push(s);
             let motion = Point::new(s.x - start.x, s.y - start.y);
             if motion.x.hypot(motion.y) >= DECIDE_PX {
@@ -203,6 +244,49 @@ mod tests {
             cross.abs() < 1e-2 * (vp.x - sx).hypot(vp.y - sy),
             "off the line: {cross}"
         );
+    }
+
+    #[test]
+    fn rulers_pull_close_strokes_onto_the_edge() {
+        let ruler = GuideKind::Ruler {
+            a: Point::new(0.0, 200.0),
+            b: Point::new(400.0, 200.0),
+        };
+        assert_eq!(ruler.number(), 6);
+        // Starts 20 px below the ruler: drawn right along it.
+        let mut a = Assist::new(Guides::new(ruler, true)).unwrap();
+        let near: Vec<_> = (0..30)
+            .map(|i| PenSample::new(50.0 + i as f32 * 5.0, 220.0 + (i % 4) as f32, 1.0))
+            .collect();
+        let out = a.push(&near);
+        assert!(
+            out.iter().all(|s| (s.y - 200.0).abs() < 1e-3),
+            "on the ruler"
+        );
+        // Starts far away: runs parallel through its own start.
+        let mut b = Assist::new(Guides::new(ruler, true)).unwrap();
+        let far: Vec<_> = (0..30)
+            .map(|i| PenSample::new(50.0 + i as f32 * 5.0, 400.0 + (i % 4) as f32, 1.0))
+            .collect();
+        let out = b.push(&far);
+        assert!(out.iter().all(|s| (s.y - 400.0).abs() < 1e-3), "parallel");
+    }
+
+    #[test]
+    fn three_point_perspective_offers_three_directions() {
+        let g = Guides::new(
+            GuideKind::ThreePoint {
+                left: Point::new(-500.0, 300.0),
+                right: Point::new(1500.0, 300.0),
+                third: Point::new(500.0, 3000.0),
+            },
+            true,
+        );
+        assert_eq!(g.kind.number(), 5);
+        let d = g.directions(Point::new(500.0, 500.0));
+        assert_eq!(d.len(), 3);
+        // The third heads (nearly) straight down to the point below.
+        assert!(d.iter().any(|v| v.y > 0.99));
     }
 
     #[test]

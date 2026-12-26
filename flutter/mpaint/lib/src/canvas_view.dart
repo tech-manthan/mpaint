@@ -55,6 +55,9 @@ class MPaintCanvasView extends StatefulWidget {
     this.fitPadding = EdgeInsets.zero,
     this.onViewChanged,
     this.onStrokeEnd,
+    this.onGuidesChanged,
+    this.onCanvasDrag,
+    this.ringRadius,
   });
 
   final MPaintCanvas canvas;
@@ -134,9 +137,25 @@ class MPaintCanvasView extends StatefulWidget {
   final ValueChanged<ViewTransform>? onViewChanged;
   final VoidCallback? onStrokeEnd;
 
+  /// When set, the guide's points (vanishing points, a ruler's ends and
+  /// its middle) can be dragged, and each change comes here. Pass it back
+  /// in [guides] and to [MPaintCanvas.guides].
+  final ValueChanged<MPaintGuides>? onGuidesChanged;
+
+  /// When set, the pen or finger reports where it is on the canvas and how
+  /// far it moved instead of painting (for liquify). Gestures still work.
+  final void Function(Offset at, Offset delta, MPaintDragPhase phase)? onCanvasDrag;
+
+  /// A circle of this radius, in canvas pixels, is drawn where the pen or
+  /// mouse is, to show a tool's reach.
+  final double? ringRadius;
+
   @override
   State<MPaintCanvasView> createState() => MPaintCanvasViewState();
 }
+
+/// Where an [MPaintCanvasView.onCanvasDrag] drag is.
+enum MPaintDragPhase { start, move, end, cancel }
 
 class MPaintCanvasViewState extends State<MPaintCanvasView> {
   int? _textureId;
@@ -410,6 +429,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         _lasso = null;
         _overlay.value++;
       }
+      if (_canvasDragging != null) {
+        _canvasDragging = null;
+        widget.onCanvasDrag?.call(_canvasDragLast, Offset.zero, MPaintDragPhase.end);
+      }
+      _guideDrag = null;
       if (_drawing != null && _drawingIsTouch) {
         final young = _strokeStart != null && e.timeStamp - _strokeStart! < const Duration(milliseconds: 250);
         if (young) {
@@ -435,6 +459,27 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         _xfDrag = e.pointer;
         _xfDragStart = _toCanvas.apply(pos);
         _xfStart = _xf;
+      }
+      return;
+    }
+    if (widget.onGuidesChanged != null && !widget.guides.isOff && _drawing == null && _g1 == null) {
+      final hit = _guideHit(e.localPosition);
+      if (hit != null) {
+        _guideDrag = e.pointer;
+        _guideHandle = hit;
+        _guideStart = widget.guides;
+        _guideFrom = _toCanvas.apply(pos);
+        return;
+      }
+    }
+    if (widget.onCanvasDrag != null) {
+      if (_drawing == null && _canvasDragging == null && _g1 == null && _mayDraw(e)) {
+        _canvasDragging = e.pointer;
+        final p = _toCanvas.apply(pos);
+        _canvasDragLast = p;
+        _ringAt = p;
+        _overlay.value++;
+        widget.onCanvasDrag!(p, Offset.zero, MPaintDragPhase.start);
       }
       return;
     }
@@ -512,6 +557,58 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   int? _tapping;
   Offset _tapAt = Offset.zero;
 
+  int? _canvasDragging;
+  Offset _canvasDragLast = Offset.zero;
+
+  /// Where the tool ring is drawn, in canvas pixels.
+  Offset? _ringAt;
+
+  int? _guideDrag;
+  int _guideHandle = 0;
+  MPaintGuides _guideStart = MPaintGuides.off;
+  Offset _guideFrom = Offset.zero;
+
+  /// The guide's draggable points: 0 left, 1 right, 2 third, 3 a ruler's
+  /// middle.
+  List<(int, Offset)> _guideHandles() {
+    final g = widget.guides;
+    return switch (g.kind) {
+      MPaintGuideKind.onePoint => [(0, g.left)],
+      MPaintGuideKind.twoPoint => [(0, g.left), (1, g.right)],
+      MPaintGuideKind.threePoint => [(0, g.left), (1, g.right), (2, g.third)],
+      MPaintGuideKind.ruler => [(0, g.left), (1, g.right), (3, (g.left + g.right) / 2)],
+      _ => const [],
+    };
+  }
+
+  int? _guideHit(Offset local) {
+    int? best;
+    var bestD = 26.0;
+    for (final (i, p) in _guideHandles()) {
+      final d = (_view.apply(p) / _dpr - local).distance;
+      if (d < bestD) {
+        best = i;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  void _dragGuide(Offset localPx) {
+    final d = _toCanvas.apply(localPx) - _guideFrom;
+    final g = _guideStart;
+    final next = switch ((_guideHandle, g.kind)) {
+      // One- and two-point keep both points on one horizon.
+      (0, MPaintGuideKind.twoPoint) => g.copyWith(left: g.left + d, right: Offset(g.right.dx, g.left.dy + d.dy)),
+      (1, MPaintGuideKind.twoPoint) => g.copyWith(right: g.right + d, left: Offset(g.left.dx, g.right.dy + d.dy)),
+      (0, _) => g.copyWith(left: g.left + d),
+      (1, _) => g.copyWith(right: g.right + d),
+      (2, _) => g.copyWith(third: g.third + d),
+      _ => g.copyWith(left: g.left + d, right: g.right + d),
+    };
+    widget.onGuidesChanged?.call(next);
+  }
+
   /// The line being dragged for [MPaintCanvasView.onDragLine], in canvas pixels.
   (Offset, Offset)? _dragLine;
   Duration _lastPick = Duration.zero;
@@ -556,6 +653,19 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     }
     final origin = _tapOrigin[e.pointer];
     if (origin != null && (e.localPosition * _dpr - origin).distance > 12 * _dpr) _tapMoved = true;
+    if (e.pointer == _guideDrag) {
+      _dragGuide(e.localPosition * _dpr);
+      return;
+    }
+    if (e.pointer == _canvasDragging) {
+      final p = _toCanvas.apply(e.localPosition * _dpr);
+      final delta = p - _canvasDragLast;
+      _canvasDragLast = p;
+      _ringAt = p;
+      _overlay.value++;
+      widget.onCanvasDrag?.call(p, delta, MPaintDragPhase.move);
+      return;
+    }
     if (e.pointer == _drawing) {
       _push(e);
       _holdLast = e.localPosition;
@@ -622,6 +732,11 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       return;
     }
     _active.remove(e.pointer);
+    if (e.pointer == _guideDrag) _guideDrag = null;
+    if (e.pointer == _canvasDragging) {
+      _canvasDragging = null;
+      widget.onCanvasDrag?.call(_canvasDragLast, Offset.zero, cancelled ? MPaintDragPhase.cancel : MPaintDragPhase.end);
+    }
     if (_tapOrigin.remove(e.pointer) != null && _tapOrigin.isEmpty) {
       final quick = _tapStart != null && e.timeStamp - _tapStart! < const Duration(milliseconds: 300);
       if (widget.tapGestures && !widget.transformLayer && quick && !_tapMoved && !cancelled) {
@@ -701,6 +816,12 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
           onPointerUp: (e) => _onUp(e, cancelled: false),
           onPointerCancel: (e) => _onUp(e, cancelled: true),
           onPointerSignal: _onSignal,
+          onPointerHover: widget.ringRadius == null
+              ? null
+              : (e) {
+                  _ringAt = _toCanvas.apply(e.localPosition * _dpr);
+                  _overlay.value++;
+                },
           onPointerPanZoomStart: _onPadStart,
           onPointerPanZoomUpdate: _onPadUpdate,
           child: _textureId == null
@@ -744,10 +865,48 @@ class _OutlinePainter extends CustomPainter {
         canvas.drawLine(view.apply(a) / dpr, view.apply(b) / dpr, line);
       }
       canvas.restore();
-      if (guides.kind == MPaintGuideKind.onePoint || guides.kind == MPaintGuideKind.twoPoint) {
-        final dot = Paint()..color = const Color(0xCC1E6FD9);
-        canvas.drawCircle(view.apply(guides.left) / dpr, 5, dot);
-        if (guides.kind == MPaintGuideKind.twoPoint) canvas.drawCircle(view.apply(guides.right) / dpr, 5, dot);
+      final dot = Paint()..color = const Color(0xCC1E6FD9);
+      final big = state.widget.onGuidesChanged != null ? 8.0 : 5.0;
+      if (guides.isPerspective) {
+        canvas.drawCircle(view.apply(guides.left) / dpr, big, dot);
+        if (guides.kind != MPaintGuideKind.onePoint) canvas.drawCircle(view.apply(guides.right) / dpr, big, dot);
+        if (guides.kind == MPaintGuideKind.threePoint) canvas.drawCircle(view.apply(guides.third) / dpr, big, dot);
+      }
+      if (guides.kind == MPaintGuideKind.ruler) {
+        final a = view.apply(guides.left) / dpr, b = view.apply(guides.right) / dpr;
+        final dir = b - a;
+        final len = dir.distance;
+        if (len > 1) {
+          // The ruler reaches across the whole view, with its ends marked.
+          final u = dir / len;
+          final far = size.longestSide * 4;
+          canvas.drawLine(
+            a - u * far,
+            b + u * far,
+            Paint()
+              ..color = const Color(0x261E6FD9)
+              ..strokeWidth = 14,
+          );
+          canvas.drawLine(
+            a - u * far,
+            b + u * far,
+            Paint()
+              ..color = const Color(0xB31E6FD9)
+              ..strokeWidth = 1.5,
+          );
+        }
+        canvas.drawCircle(a, big, dot);
+        canvas.drawCircle(b, big, dot);
+        if (state.widget.onGuidesChanged != null) {
+          canvas.drawCircle(
+            (a + b) / 2,
+            big,
+            Paint()
+              ..color = const Color(0xCC1E6FD9)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2,
+          );
+        }
       }
     }
     if (!sym.isOff) {
@@ -765,6 +924,27 @@ class _OutlinePainter extends CustomPainter {
       }
       canvas.drawCircle(view.apply(sym.center) / dpr, 4, guide);
       canvas.restore();
+    }
+    final ring = state.widget.ringRadius, ringAt = state._ringAt;
+    if (ring != null && ringAt != null) {
+      final c = view.apply(ringAt) / dpr;
+      final r = (view.apply(ringAt + Offset(ring, 0)) / dpr - c).distance;
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..color = const Color(0xCC000000)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5,
+      );
+      canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
     }
     final drag = state._dragLine;
     if (drag != null) {

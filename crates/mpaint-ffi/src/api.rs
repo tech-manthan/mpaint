@@ -112,7 +112,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    23
+    24
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -1308,6 +1308,110 @@ pub unsafe extern "C" fn mpaint_canvas_feather_selection(canvas: *const MpCanvas
     })
 }
 
+/// Sets the drawing guide from a list of points (API 24): `points` holds
+/// `count` x, y pairs in canvas pixels. Kinds as `mpaint_canvas_set_guides`,
+/// plus 5 three-point perspective (left, right and third point) and 6 a
+/// ruler (its two ends). `size` is the grid spacing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_guide_points(
+    canvas: *const MpCanvas,
+    kind: u32,
+    size: f32,
+    points: *const f32,
+    count: usize,
+    assist: bool,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(cv) = (unsafe { canvas_ref(canvas) }) else {
+            return;
+        };
+        let pts: Vec<Point> = if points.is_null() || count == 0 || count > 16 {
+            Vec::new()
+        } else {
+            // SAFETY: the caller passes `count` pairs of floats.
+            let raw = unsafe { std::slice::from_raw_parts(points, count * 2) };
+            let fin = |v: f32| if v.is_finite() { v } else { 0.0 };
+            raw.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| Point::new(fin(x), fin(y)))
+                .collect()
+        };
+        let p = |i: usize| pts.get(i).copied();
+        let size = if size.is_finite() {
+            size.clamp(4.0, 4096.0)
+        } else {
+            64.0
+        };
+        let kind = match (kind, p(0), p(1), p(2)) {
+            (1, ..) => GuideKind::Grid { size },
+            (2, ..) => GuideKind::Isometric { size },
+            (3, Some(vp), ..) => GuideKind::OnePoint { vp },
+            (4, Some(left), Some(right), _) => GuideKind::TwoPoint { left, right },
+            (5, Some(left), Some(right), Some(third)) => {
+                GuideKind::ThreePoint { left, right, third }
+            }
+            (6, Some(a), Some(b), _) => GuideKind::Ruler { a, b },
+            _ => GuideKind::Off,
+        };
+        cv.canvas.set_guides(Guides::new(kind, assist));
+    })
+}
+
+/// Starts a liquify on `layer` (API 24). False when there is no such
+/// layer. Moves show at once until `mpaint_canvas_liquify_end`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_liquify_begin(canvas: *const MpCanvas, layer: u64) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        unsafe { canvas_ref(canvas) }.is_some_and(|c| c.canvas.liquify_begin(layer))
+    })
+}
+
+/// One liquify brush move (API 24) at x, y that travelled dx, dy, with a
+/// radius in canvas pixels and a strength from 0 to 1. Modes: 0 push,
+/// 1 twirl right, 2 twirl left, 3 pinch, 4 expand, 5 restore.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mpaint_canvas_liquify(
+    canvas: *const MpCanvas,
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    strength: f32,
+    mode: u32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.liquify(mpaint::LiquifyMove {
+                x,
+                y,
+                dx,
+                dy,
+                radius,
+                strength,
+                mode: mpaint::LiquifyMode::from_number(mode),
+            });
+        }
+    })
+}
+
+/// Ends a liquify (API 24): `keep` makes it one undo step, otherwise the
+/// layer goes back as it was.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_liquify_end(canvas: *const MpCanvas, keep: bool) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.liquify_end(keep);
+        }
+    })
+}
+
 /// The selection's edges as closed outlines (API 23), after queued work is
 /// done. Writes `[loops, n0, x, y, ..., n1, x, y, ...]` into `out` (up to
 /// `cap` floats) and returns how many floats the whole answer takes, so a
@@ -1745,7 +1849,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 73] = [
+    let list: [*const c_void; 77] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -1819,6 +1923,10 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_selection_outline as *const c_void,
         mpaint_canvas_set_frames as *const c_void,
         mpaint_canvas_export_animation as *const c_void,
+        mpaint_canvas_set_guide_points as *const c_void,
+        mpaint_canvas_liquify_begin as *const c_void,
+        mpaint_canvas_liquify as *const c_void,
+        mpaint_canvas_liquify_end as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -1888,7 +1996,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 73);
+        assert_eq!(mpaint_symbols(), 77);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

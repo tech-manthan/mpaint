@@ -204,3 +204,12 @@ API; every change is listed here.
   `mpaint_ffi.dll`), and `tool/build_windows.sh` builds the engine for it. A
   Windows job in Mobile builds compiles MPaint Studio when the Windows code
   changes; it has not been run on a Windows computer.
+- Liquify: `mpaint_core::Liquify` warps a layer through a displacement
+  field (push, twirl both ways, pinch, swell, restore), redrawing only near
+  the brush. `Canvas::liquify_begin`, `liquify` and `liquify_end` show it live
+  and keep it as one undo step or put the layer back. Flutter adds
+  `MPaintCanvasView.onCanvasDrag` and a tool ring (`ringRadius`).
+- Guides: three-point perspective and a ruler (strokes started near it run
+  along it, others parallel to it). `MPaintCanvasView.onGuidesChanged` lets
+  people drag vanishing points and the ruler. C API version 24 adds
+  `mpaint_canvas_set_guide_points` and the liquify calls.

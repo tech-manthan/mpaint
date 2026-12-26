@@ -299,6 +299,22 @@ class Native {
       featherSelection = lib.lookupFunction<Void Function(Pointer<Void>, Float), void Function(Pointer<Void>, double)>(
         'mpaint_canvas_feather_selection',
       ),
+      setGuidePoints = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint32, Float, Pointer<Float>, Size, Bool),
+            void Function(Pointer<Void>, int, double, Pointer<Float>, int, bool)
+          >('mpaint_canvas_set_guide_points'),
+      liquifyBegin = lib.lookupFunction<Bool Function(Pointer<Void>, Uint64), bool Function(Pointer<Void>, int)>(
+        'mpaint_canvas_liquify_begin',
+      ),
+      liquify = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float, Uint32),
+            void Function(Pointer<Void>, double, double, double, double, double, double, int)
+          >('mpaint_canvas_liquify'),
+      liquifyEnd = lib.lookupFunction<Void Function(Pointer<Void>, Bool), void Function(Pointer<Void>, bool)>(
+        'mpaint_canvas_liquify_end',
+      ),
       selectionOutline = lib
           .lookupFunction<
             Size Function(Pointer<Void>, Pointer<Float>, Size),
@@ -464,6 +480,10 @@ class Native {
   final void Function(Pointer<Void>, int, int, int, int, int, Pointer<Uint8>, int) pasteRgba;
   final void Function(Pointer<Void>, int, double, double, int, bool, int) selectWand;
   final void Function(Pointer<Void>, double) featherSelection;
+  final void Function(Pointer<Void>, int, double, Pointer<Float>, int, bool) setGuidePoints;
+  final bool Function(Pointer<Void>, int) liquifyBegin;
+  final void Function(Pointer<Void>, double, double, double, double, double, double, int) liquify;
+  final void Function(Pointer<Void>, bool) liquifyEnd;
   final int Function(Pointer<Void>, Pointer<Float>, int) selectionOutline;
   final void Function(Pointer<Void>, int) beginTransform;
   final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;

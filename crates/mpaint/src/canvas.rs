@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
 use mpaint_core::{
-    Assist, Brush, Color, Edit, Filter, Guides, PenSample, Shape, StrokeBuilder, StrokeOptions,
-    Symmetry, ViewTransform,
+    Assist, Brush, Color, Edit, Filter, Guides, Liquify, LiquifyMode, PenSample, PixelRect, Shape,
+    StrokeBuilder, StrokeOptions, Symmetry, ViewTransform,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -157,12 +157,29 @@ enum Command {
     Pick(f32, f32, Sender<Result<Option<Color>, Error>>),
     Fill(LayerId, f32, f32, u8, bool),
     Edit(LayerId, Box<Edit>),
+    LiquifyBegin(LayerId, Sender<bool>),
+    Liquify(LiquifyMove),
+    LiquifyEnd(bool),
     BeginTransform(LayerId),
     SetTransform(ViewTransform),
     EndTransform(bool),
     Select(SelectOp),
     ClearSelected(LayerId),
     Shutdown,
+}
+
+/// One liquify brush move, in canvas pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiquifyMove {
+    pub x: f32,
+    pub y: f32,
+    /// How far the brush moved since the last move.
+    pub dx: f32,
+    pub dy: f32,
+    pub radius: f32,
+    /// 0 to 1.
+    pub strength: f32,
+    pub mode: LiquifyMode,
 }
 
 impl From<SelectMode> for mpaint_core::selection::CombineMode {
@@ -292,6 +309,7 @@ impl Canvas {
             symmetry: Symmetry::default(),
             timelapse: None,
             frame_due: false,
+            liquify: None,
             guides: Guides::default(),
             assist: None,
             pixels: None,
@@ -761,6 +779,26 @@ impl Canvas {
         self.send(Command::Edit(layer, Box::new(edit)));
     }
 
+    /// Starts warping `layer` with the liquify brush. Returns false when the
+    /// layer doesn't exist. Moves show at once; [`Canvas::liquify_end`]
+    /// keeps them as one undo step or puts the layer back.
+    pub fn liquify_begin(&self, layer: LayerId) -> bool {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::LiquifyBegin(layer, tx));
+        rx.recv().unwrap_or(false)
+    }
+
+    /// One liquify brush move.
+    pub fn liquify(&self, m: LiquifyMove) {
+        self.send(Command::Liquify(m));
+    }
+
+    /// Ends the liquify: `keep` makes it one undo step, otherwise the layer
+    /// goes back to how it was.
+    pub fn liquify_end(&self, keep: bool) {
+        self.send(Command::LiquifyEnd(keep));
+    }
+
     /// Shorthand for [`Canvas::edit`] with a filter.
     pub fn apply_filter(&self, layer: LayerId, filter: Filter) {
         self.edit(layer, Edit::Filter(filter));
@@ -870,6 +908,8 @@ struct Worker {
     pixels: Option<(u32, u32)>,
     /// The picture changed since the last timelapse frame.
     frame_due: bool,
+    /// A liquify in progress: its layer, the warp and the part not yet shown.
+    liquify: Option<(LayerId, Liquify, Option<PixelRect>)>,
 }
 
 impl Worker {
@@ -903,12 +943,65 @@ impl Worker {
                 }
             }
             self.flush_dabs();
+            self.flush_liquify();
             if self.dirty {
                 self.show_prediction();
                 self.render();
             }
             self.timelapse_frame();
             self.publish_counters();
+        }
+    }
+
+    /// Shows the part of a liquify changed since the last frame.
+    fn flush_liquify(&mut self) {
+        let Some((layer, l, pending)) = &mut self.liquify else {
+            return;
+        };
+        let Some(r) = pending.take() else {
+            return;
+        };
+        match self.gpu.preview_layer(
+            &self.ctx,
+            *layer,
+            l.original(),
+            l.image(),
+            (r.x0, r.y0, r.x1, r.y1),
+        ) {
+            Ok(changed) => self.dirty |= changed,
+            Err(e) => log::warn!("mpaint: liquify preview failed: {e}"),
+        }
+    }
+
+    /// Ends a liquify in progress: keeps it as one undo step or puts the
+    /// layer back as it was.
+    fn end_liquify(&mut self, keep: bool) {
+        let Some((layer, l, _)) = self.liquify.take() else {
+            return;
+        };
+        if !l.is_changed() {
+            return;
+        }
+        let all = (0, 0, l.width(), l.height());
+        // Back to the original without history, then the warp as one edit.
+        if let Err(e) = self
+            .gpu
+            .preview_layer(&self.ctx, layer, l.original(), l.original(), all)
+        {
+            log::warn!("mpaint: liquify reset failed: {e}");
+        }
+        self.dirty = true;
+        if keep {
+            let warped = l.image().to_vec();
+            if let Err(e) = self.gpu.edit_layer(&self.ctx, layer, move |_, _, img| {
+                if img.len() != warped.len() {
+                    return false;
+                }
+                img.copy_from_slice(&warped);
+                true
+            }) {
+                log::warn!("mpaint: liquify not kept: {e}");
+            }
         }
     }
 
@@ -1099,6 +1192,30 @@ impl Worker {
 
     /// Returns false on shutdown.
     fn handle(&mut self, c: Command) -> bool {
+        // Reads see the liquify as it is shown.
+        if matches!(
+            c,
+            Command::Snapshot(_) | Command::ReadLayers(_) | Command::Pick(..) | Command::Sync(_)
+        ) {
+            self.flush_liquify();
+        }
+        // Anything else that changes pixels keeps a liquify in progress first.
+        if self.liquify.is_some()
+            && matches!(
+                c,
+                Command::BeginStroke(..)
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Fill(..)
+                    | Command::Edit(..)
+                    | Command::BeginTransform(_)
+                    | Command::ClearLayer(_)
+                    | Command::RemoveLayer(_)
+                    | Command::ClearSelected(_)
+            )
+        {
+            self.end_liquify(true);
+        }
         // The change before a new stroke gets its frame before the stroke
         // starts, even when both arrive in one batch.
         if matches!(c, Command::BeginStroke(..) | Command::BeginTransform(_)) {
@@ -1112,6 +1229,7 @@ impl Worker {
                 | Command::ClearLayer(_)
                 | Command::Fill(..)
                 | Command::Edit(..)
+                | Command::LiquifyEnd(true)
                 | Command::EndTransform(true)
                 | Command::ClearSelected(_)
                 | Command::SetBackground(_)
@@ -1469,6 +1587,41 @@ impl Worker {
                     Err(e) => log::warn!("mpaint: edit failed: {e}"),
                 }
             }
+            Command::LiquifyBegin(layer, reply) => {
+                self.stroke = None;
+                self.end_liquify(false);
+                let (w, h) = self.gpu.size();
+                let exists = self.gpu.layers().iter().any(|l| l.id == layer);
+                let started = if exists {
+                    self.gpu
+                        .layer_image(&self.ctx, layer)
+                        .ok()
+                        .and_then(|img| Liquify::new(w, h, img))
+                } else {
+                    None
+                };
+                let ok = started.is_some();
+                if let Some(l) = started {
+                    self.liquify = Some((layer, l, None));
+                }
+                let _ = reply.send(ok);
+            }
+            Command::Liquify(m) => {
+                if let Some((_, l, pending)) = &mut self.liquify
+                    && let Some(r) = l.apply(m.x, m.y, m.dx, m.dy, m.radius, m.strength, m.mode)
+                {
+                    *pending = Some(match *pending {
+                        None => r,
+                        Some(p) => PixelRect {
+                            x0: p.x0.min(r.x0),
+                            y0: p.y0.min(r.y0),
+                            x1: p.x1.max(r.x1),
+                            y1: p.y1.max(r.y1),
+                        },
+                    });
+                }
+            }
+            Command::LiquifyEnd(keep) => self.end_liquify(keep),
             Command::SetFrames(frames) => {
                 self.gpu.set_frames(frames);
                 self.dirty = true;

@@ -233,7 +233,10 @@ class MPaintSymmetry {
 }
 
 /// Which drawing guide is shown; numbers match the C API.
-enum MPaintGuideKind { off, grid, isometric, onePoint, twoPoint }
+enum MPaintGuideKind { off, grid, isometric, onePoint, twoPoint, threePoint, ruler }
+
+/// What a liquify move does; numbers match the C API.
+enum MPaintLiquifyMode { push, twirlRight, twirlLeft, pinch, expand, restore }
 
 /// A grid, isometric grid or perspective guide, in canvas pixels. With
 /// [assist], strokes run straight along the guide direction they start
@@ -244,6 +247,7 @@ class MPaintGuides {
     this.size = 64,
     this.left = Offset.zero,
     this.right = Offset.zero,
+    this.third = Offset.zero,
     this.assist = false,
   });
 
@@ -257,8 +261,15 @@ class MPaintGuides {
   /// The vanishing point (one-point), or the left one (two-point).
   final Offset left;
 
-  /// The right vanishing point (two-point).
+  /// The right vanishing point (two- and three-point), or the ruler's
+  /// second end; the ruler's first end is [left].
   final Offset right;
+
+  /// The third vanishing point, above or below (three-point).
+  final Offset third;
+
+  bool get isPerspective =>
+      kind == MPaintGuideKind.onePoint || kind == MPaintGuideKind.twoPoint || kind == MPaintGuideKind.threePoint;
   final bool assist;
 
   bool get isOff => kind == MPaintGuideKind.off;
@@ -275,18 +286,40 @@ class MPaintGuides {
         right: Offset(canvas.width * 0.95, y),
         assist: assist,
       ),
+      // Looking up at something tall: the third point high above.
+      MPaintGuideKind.threePoint => MPaintGuides(
+        kind,
+        left: Offset(-canvas.width * 0.3, canvas.height * 0.7),
+        right: Offset(canvas.width * 1.3, canvas.height * 0.7),
+        third: Offset(canvas.width / 2, -canvas.height * 1.2),
+        assist: assist,
+      ),
+      // A ruler across the middle, a little turned.
+      MPaintGuideKind.ruler => MPaintGuides(
+        kind,
+        left: Offset(canvas.width * 0.15, canvas.height * 0.6),
+        right: Offset(canvas.width * 0.85, canvas.height * 0.45),
+        assist: assist,
+      ),
       _ => MPaintGuides(kind, size: (canvas.shortestSide / 16).roundToDouble().clamp(8, 512), assist: assist),
     };
   }
 
-  MPaintGuides copyWith({MPaintGuideKind? kind, double? size, Offset? left, Offset? right, bool? assist}) =>
-      MPaintGuides(
-        kind ?? this.kind,
-        size: size ?? this.size,
-        left: left ?? this.left,
-        right: right ?? this.right,
-        assist: assist ?? this.assist,
-      );
+  MPaintGuides copyWith({
+    MPaintGuideKind? kind,
+    double? size,
+    Offset? left,
+    Offset? right,
+    Offset? third,
+    bool? assist,
+  }) => MPaintGuides(
+    kind ?? this.kind,
+    size: size ?? this.size,
+    left: left ?? this.left,
+    right: right ?? this.right,
+    third: third ?? this.third,
+    assist: assist ?? this.assist,
+  );
 
   /// The lines to draw, in canvas pixels, and the vanishing points.
   List<(Offset, Offset)> lines(Size canvas) {
@@ -328,6 +361,21 @@ class MPaintGuides {
             out.add((Offset(x, 0), Offset(x, h)));
           }
         }
+      case MPaintGuideKind.threePoint:
+        // The horizon through the two side points.
+        final along = right - left;
+        out.add((left - along * 6, right + along * 6));
+        final reach = canvas.longestSide * 6;
+        for (final p in [left, right, third]) {
+          // Rays toward the canvas only, so the lines are useful.
+          final toMiddle = (Offset(w / 2, h / 2) - p).direction;
+          for (var i = -8; i <= 8; i++) {
+            out.add((p, p + Offset.fromDirection(toMiddle + i * math.pi / 64, reach)));
+          }
+        }
+      case MPaintGuideKind.ruler:
+        // Drawn by the view as a band; no grid lines.
+        break;
     }
     return out;
   }
@@ -339,10 +387,11 @@ class MPaintGuides {
       other.size == size &&
       other.left == left &&
       other.right == right &&
+      other.third == third &&
       other.assist == assist;
 
   @override
-  int get hashCode => Object.hash(kind, size, left, right, assist);
+  int get hashCode => Object.hash(kind, size, left, right, third, assist);
 }
 
 /// What a stroke snapped to; see [MPaintCanvas.snapShape].
@@ -869,15 +918,23 @@ class MPaintCanvas {
   set guides(MPaintGuides g) {
     _check();
     _guides = g;
-    _n.setGuides(
-      handle,
-      g.kind.index,
-      g.kind.index <= 2 ? g.size : g.left.dx,
-      g.kind.index <= 2 ? 0 : g.left.dy,
-      g.right.dx,
-      g.right.dy,
-      g.assist,
-    );
+    final pts = switch (g.kind) {
+      MPaintGuideKind.onePoint => [g.left],
+      MPaintGuideKind.twoPoint => [g.left, g.right],
+      MPaintGuideKind.threePoint => [g.left, g.right, g.third],
+      MPaintGuideKind.ruler => [g.left, g.right],
+      _ => const <Offset>[],
+    };
+    final buf = calloc<Float>(6);
+    try {
+      for (final (i, p) in pts.indexed) {
+        buf[i * 2] = p.dx;
+        buf[i * 2 + 1] = p.dy;
+      }
+      _n.setGuidePoints(handle, g.kind.index, g.size, buf, pts.length, g.assist);
+    } finally {
+      calloc.free(buf);
+    }
   }
 
   /// Repeats the following strokes mirrored or turned; painting and erasing
@@ -1047,6 +1104,34 @@ class MPaintCanvas {
     } finally {
       calloc.free(buf);
     }
+  }
+
+  /// Starts a liquify on [layer]: [liquify] moves show at once, and
+  /// [liquifyEnd] keeps them as one undo step or puts the layer back.
+  /// False when there is no such layer.
+  bool liquifyBegin(int layer) {
+    _check();
+    return _n.liquifyBegin(handle, layer);
+  }
+
+  /// One liquify brush move at [at], having moved [delta] since the last,
+  /// in canvas pixels; [strength] from 0 to 1.
+  void liquify(
+    Offset at,
+    Offset delta, {
+    double radius = 80,
+    double strength = 0.5,
+    MPaintLiquifyMode mode = MPaintLiquifyMode.push,
+  }) {
+    _check();
+    _n.liquify(handle, at.dx, at.dy, delta.dx, delta.dy, radius, strength, mode.index);
+  }
+
+  /// Ends a liquify: [keep] makes it one undo step, otherwise the layer goes
+  /// back to how it was.
+  void liquifyEnd({required bool keep}) {
+    _check();
+    _n.liquifyEnd(handle, keep);
   }
 
   /// Softens the selection's edge over about [radius] pixels.

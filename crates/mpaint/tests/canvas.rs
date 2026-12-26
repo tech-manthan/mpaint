@@ -1091,3 +1091,65 @@ fn animation_frames_show_alone_with_onion_skins_and_export() {
             .is_err()
     );
 }
+
+#[test]
+fn liquify_previews_then_keeps_one_undo_step_or_cancels() {
+    use mpaint::{Edit, LiquifyMode, LiquifyMove, Picture};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(300, 300).background(Color::WHITE))
+        .unwrap();
+    canvas.edit(
+        1,
+        Edit::Picture(Picture {
+            x: 120,
+            y: 120,
+            width: 60,
+            height: 60,
+            rgba: [0, 0, 255, 255].repeat(60 * 60),
+        }),
+    );
+    let at = |px: &[u8], x: usize, y: usize| px[(y * 300 + x) * 4..(y * 300 + x) * 4 + 3].to_vec();
+    let push = |x: f32| LiquifyMove {
+        x,
+        y: 150.0,
+        dx: 6.0,
+        dy: 0.0,
+        radius: 50.0,
+        strength: 1.0,
+        mode: LiquifyMode::Push,
+    };
+    assert!(!canvas.liquify_begin(99), "no such layer");
+    assert!(canvas.liquify_begin(1));
+    for i in 0..6 {
+        canvas.liquify(push(170.0 + i as f32 * 6.0));
+    }
+    // The preview shows straight away: blue pushed past the square's edge.
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 190, 150), vec![0, 0, 255], "previewed");
+    canvas.liquify_end(true);
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 190, 150), vec![0, 0, 255], "kept");
+    // One undo takes the whole warp back.
+    canvas.undo();
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 190, 150), vec![255, 255, 255], "undone");
+    assert_eq!(at(&px, 150, 150), vec![0, 0, 255]);
+
+    // A cancelled liquify leaves the layer as it was, with nothing to undo.
+    assert!(canvas.liquify_begin(1));
+    canvas.liquify(LiquifyMove {
+        mode: LiquifyMode::Expand,
+        ..push(150.0)
+    });
+    canvas.liquify_end(false);
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(at(&px, 190, 150), vec![255, 255, 255], "cancelled");
+    canvas.undo();
+    let px = canvas.snapshot().unwrap();
+    assert_eq!(
+        at(&px, 150, 150),
+        vec![255, 255, 255],
+        "undo reached the picture, not a liquify"
+    );
+}
