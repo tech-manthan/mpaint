@@ -56,6 +56,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onViewChanged,
     this.onStrokeEnd,
     this.onGuidesChanged,
+    this.guidesEditing = false,
     this.onCanvasDrag,
     this.ringRadius,
   });
@@ -141,6 +142,10 @@ class MPaintCanvasView extends StatefulWidget {
   /// its middle) can be dragged, and each change comes here. Pass it back
   /// in [guides] and to [MPaintCanvas.guides].
   final ValueChanged<MPaintGuides>? onGuidesChanged;
+
+  /// While true (say, with a guides panel open), a ruler can also be moved
+  /// as a whole by the ring in its middle, and the points are drawn larger.
+  final bool guidesEditing;
 
   /// When set, the pen or finger reports where it is on the canvas and how
   /// far it moved instead of painting (for liquify). Gestures still work.
@@ -576,7 +581,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       MPaintGuideKind.onePoint => [(0, g.left)],
       MPaintGuideKind.twoPoint => [(0, g.left), (1, g.right)],
       MPaintGuideKind.threePoint => [(0, g.left), (1, g.right), (2, g.third)],
-      MPaintGuideKind.ruler => [(0, g.left), (1, g.right), (3, (g.left + g.right) / 2)],
+      MPaintGuideKind.ruler => [(0, g.left), (1, g.right), if (widget.guidesEditing) (3, (g.left + g.right) / 2)],
       _ => const [],
     };
   }
@@ -866,7 +871,7 @@ class _OutlinePainter extends CustomPainter {
       }
       canvas.restore();
       final dot = Paint()..color = const Color(0xCC1E6FD9);
-      final big = state.widget.onGuidesChanged != null ? 8.0 : 5.0;
+      final big = state.widget.guidesEditing ? 9.0 : (state.widget.onGuidesChanged != null ? 6.5 : 5.0);
       if (guides.isPerspective) {
         canvas.drawCircle(view.apply(guides.left) / dpr, big, dot);
         if (guides.kind != MPaintGuideKind.onePoint) canvas.drawCircle(view.apply(guides.right) / dpr, big, dot);
@@ -897,7 +902,7 @@ class _OutlinePainter extends CustomPainter {
         }
         canvas.drawCircle(a, big, dot);
         canvas.drawCircle(b, big, dot);
-        if (state.widget.onGuidesChanged != null) {
+        if (state.widget.onGuidesChanged != null && state.widget.guidesEditing) {
           canvas.drawCircle(
             (a + b) / 2,
             big,
