@@ -213,3 +213,8 @@ API; every change is listed here.
   along it, others parallel to it). `MPaintCanvasView.onGuidesChanged` lets
   people drag vanishing points and the ruler. C API version 24 adds
   `mpaint_canvas_set_guide_points` and the liquify calls.
+- Photoshop files open: `load_psd` reads `.psd` and `.psb` (RGB or grey,
+  8 or 16 bits) with layer names, opacity, visibility, blend modes,
+  clipping, transparency lock and layer masks (applied to the pixels);
+  PackBits and ZIP packing. Groups open as their layers. `Engine::open`
+  and Flutter's `openCanvas` take them.

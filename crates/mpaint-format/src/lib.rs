@@ -31,6 +31,7 @@ mod flatten;
 mod ora;
 mod project;
 mod psd;
+mod psd_read;
 
 pub use animation::{AnimationFrame, animation_frames, encode_gif, write_jpeg_frames};
 pub use document::{Document, LayerData, MAX_LAYERS, MAX_SIDE, TILE_BYTES};
@@ -38,6 +39,7 @@ pub use flatten::{encode_jpeg, encode_png, flatten, thumbnail};
 pub use ora::{load_openraster, save_openraster};
 pub use project::{PROJECT_VERSION, load_project, save_project};
 pub use psd::save_psd;
+pub use psd_read::load_psd;
 
 /// Why a file could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -80,7 +82,7 @@ pub enum FileKind {
     OpenRaster,
     Png,
     Jpeg,
-    /// Photoshop; can be saved, not opened.
+    /// Photoshop: saved with layers, opened with layers (`.psd` and `.psb`).
     Psd,
 }
 
@@ -92,7 +94,7 @@ impl FileKind {
             "ora" => Some(FileKind::OpenRaster),
             "png" => Some(FileKind::Png),
             "jpg" | "jpeg" => Some(FileKind::Jpeg),
-            "psd" => Some(FileKind::Psd),
+            "psd" | "psb" => Some(FileKind::Psd),
             _ => None,
         }
     }

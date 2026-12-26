@@ -97,8 +97,9 @@ class MPaintEngine {
     return MPaintCanvas._(p, width, height);
   }
 
-  /// Opens a drawing: an `.mpaint` project, an OpenRaster `.ora`, or a PNG
-  /// or JPEG as a one-layer drawing. Reads the file on a background isolate,
+  /// Opens a drawing: an `.mpaint` project, an OpenRaster `.ora`, a
+  /// Photoshop `.psd` or `.psb` with its layers, or a PNG or JPEG as a
+  /// one-layer drawing. Reads the file on a background isolate,
   /// so the UI keeps running. Throws [MPaintException] if it can't be read.
   Future<MPaintCanvas> openCanvas(String path) async {
     _check();

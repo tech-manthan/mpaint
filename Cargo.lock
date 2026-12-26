@@ -677,6 +677,7 @@ dependencies = [
 name = "mpaint-format"
 version = "0.0.1"
 dependencies = [
+ "flate2",
  "image",
  "lz4_flex",
  "mpaint-core",

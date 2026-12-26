@@ -12,7 +12,7 @@
 //! - the flattened picture, which apps that don't read layers show.
 //!
 //! Blend modes Photoshop lacks (MPaint's Add, Subtract, Divide) map to the
-//! nearest it has. Reading PSD files is not supported.
+//! nearest it has. Reading is in `psd_read`.
 
 use std::io::Write;
 

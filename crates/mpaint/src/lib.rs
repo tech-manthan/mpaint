@@ -104,8 +104,9 @@ impl Engine {
         Canvas::spawn(Arc::clone(&self.ctx), spec, Some(doc))
     }
 
-    /// Opens a drawing: an `.mpaint` project, an OpenRaster `.ora`, or a
-    /// PNG or JPEG as a one-layer drawing. Slow for big files; call it off
+    /// Opens a drawing: an `.mpaint` project, an OpenRaster `.ora`, a
+    /// Photoshop `.psd` or `.psb` with its layers, or a PNG or JPEG as a
+    /// one-layer drawing. Slow for big files; call it off
     /// the UI thread.
     pub fn open(&self, path: impl AsRef<Path>) -> Result<Canvas, Error> {
         self.open_document(read_document(path.as_ref())?)
@@ -120,11 +121,7 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
     Ok(match kind {
         FileKind::Project => mpaint_format::load_project(file)?,
         FileKind::OpenRaster => mpaint_format::load_openraster(file)?,
-        FileKind::Psd => {
-            return Err(
-                FormatError::Invalid("Photoshop files can be saved but not opened".into()).into(),
-            );
-        }
+        FileKind::Psd => mpaint_format::load_psd(file)?,
         FileKind::Png | FileKind::Jpeg => {
             let mut reader = image::ImageReader::new(file)
                 .with_guessed_format()
