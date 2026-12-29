@@ -546,4 +546,49 @@ void main() {
     expect(px[(150 * 200 + 3) * 4], lessThan(60));
     c.dispose();
   });
+
+  test('stroke layers keep strokes to edit later', () {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 200, height: 200, background: const Color(0xFFFFFFFF));
+    final layer = c.addLayer();
+    expect(c.setStrokeLayer(layer, true), isTrue);
+    expect(c.layers.last.strokes, isTrue);
+    c.setBrushPreset(BrushPreset.ink);
+    c.color = const Color(0xFF000000);
+    void line(double y) {
+      c.beginStroke(layer: layer);
+      final v = Float32List(sampleStride * 30);
+      for (var i = 0; i < 30; i++) {
+        v.setAll(i * sampleStride, [20.0 + i * 5, y, 1, 0, 0, i * 4.0, 0]);
+      }
+      c.pushSamples(v);
+      c.endStroke();
+    }
+
+    line(50);
+    line(120);
+    final outlines = c.strokeOutlines(layer);
+    expect(outlines.length, 2);
+    expect(outlines.first.points.length, greaterThan(5));
+    expect(outlines.first.bounds.contains(const Offset(80, 50)), isTrue);
+    expect(c.strokeAt(layer, const Offset(80, 121)), 1);
+    expect(c.strokeAt(layer, const Offset(80, 90)), isNull);
+    expect(c.strokesInLasso(layer, const [Offset(0, 100), Offset(200, 100), Offset(200, 140), Offset(0, 140)]), [1]);
+    c.editStrokes(layer, MPaintStrokeEdit.recolor([1], const Color(0xFFFF0000)));
+    c.editStrokes(layer, MPaintStrokeEdit.move([0], const Offset(0, 100)));
+    var px = c.snapshot();
+    int r(int x, int y) => px[(y * 200 + x) * 4];
+    int g(int x, int y) => px[(y * 200 + x) * 4 + 1];
+    expect(g(80, 120), lessThan(60), reason: 'red line');
+    expect(r(80, 120), greaterThan(200));
+    expect(g(80, 50), 255, reason: 'moved away');
+    expect(g(80, 150), lessThan(60), reason: 'moved here');
+    c.undo();
+    px = c.snapshot();
+    expect(g(80, 50), lessThan(60));
+    expect(c.setStrokeLayer(layer, false), isTrue);
+    expect(c.strokeOutlines(layer), isEmpty);
+    c.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

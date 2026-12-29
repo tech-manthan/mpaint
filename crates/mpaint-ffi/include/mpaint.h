@@ -119,6 +119,23 @@ void mpaint_canvas_begin_clone(const MpCanvas *canvas, uint64_t layer, float off
 size_t mpaint_canvas_app_notes(const MpCanvas *canvas, char *buf, size_t len);
 /* Replaces the app's notes (API 29): len bytes of UTF-8, at most 1 MB, saved in .mpaint files. */
 void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size_t len);
+
+/* Stroke layers (API 30): strokes kept so they can be edited after they are drawn.
+ * set_stroke_layer: only an empty layer can become one; off keeps the pixels. Undoable.
+ * edit_strokes kinds (p holds 8 floats): 0 delete, 1 transform (a, b, c, d, tx, ty, 1 to scale widths),
+ * 2 recolour (rgba), 3 widths times (factor), 4 opacity, 5 reshape ids[0] (from x, y, to x, y, reach),
+ * 6 smooth (amount), 7 to top (p0 1) or bottom, 8 duplicate (dx, dy). One undo step each.
+ * stroke_outlines: per stroke erase, r, g, b, a, radius, n, then n x/y pairs; returns floats needed.
+ * Fill, filters, liquify and clearing a selection on a stroke layer make it a plain layer. */
+bool mpaint_canvas_set_stroke_layer(const MpCanvas *canvas, uint64_t layer, bool on);
+bool mpaint_canvas_is_stroke_layer(const MpCanvas *canvas, uint64_t layer);
+bool mpaint_canvas_edit_strokes(const MpCanvas *canvas, uint64_t layer, uint32_t kind, const uint32_t *ids,
+                                size_t count, const float *p);
+size_t mpaint_canvas_stroke_outlines(const MpCanvas *canvas, uint64_t layer, uint32_t max_points, float *buf,
+                                     size_t len);
+int32_t mpaint_canvas_stroke_at(const MpCanvas *canvas, uint64_t layer, float x, float y, float tolerance);
+size_t mpaint_canvas_strokes_in_lasso(const MpCanvas *canvas, uint64_t layer, const float *xy, size_t count,
+                                      uint32_t *out, size_t len);
 /* Wrap-around for seamless tiles (API 28). */
 void mpaint_canvas_set_wrap(const MpCanvas *canvas, bool on);
 void mpaint_canvas_undo(const MpCanvas *canvas);

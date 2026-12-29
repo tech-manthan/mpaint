@@ -1372,3 +1372,131 @@ fn layer_masks_and_groups_show_save_and_export() {
     assert!(max_diff(png.as_raw(), &px) <= 2, "PNG");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn stroke_layers_keep_strokes_that_can_be_edited() {
+    use mpaint::{Point, VectorEdit};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(256, 256).background(Color::WHITE))
+        .unwrap();
+    let layer = canvas.add_layer(1);
+    assert!(canvas.set_stroke_layer(layer, true));
+    assert!(canvas.is_stroke_layer(layer));
+    canvas.set_brush(Brush {
+        radius: 4.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    let line = |y: f32| -> Vec<PenSample> {
+        (0..40)
+            .map(|i| PenSample::new(20.0 + i as f32 * 5.0, y, 1.0))
+            .collect()
+    };
+    canvas.set_color(Color::BLACK);
+    canvas.begin_stroke(layer);
+    canvas.push_samples(line(60.0));
+    canvas.end_stroke();
+    canvas.set_color(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    canvas.begin_stroke(layer);
+    canvas.push_samples(line(160.0));
+    canvas.end_stroke();
+    let strokes = canvas.strokes(layer);
+    assert_eq!(strokes.len(), 2);
+    let px = |c: &mpaint::Canvas, x: usize, y: usize| {
+        let p = c.snapshot().unwrap();
+        [
+            p[(y * 256 + x) * 4],
+            p[(y * 256 + x) * 4 + 1],
+            p[(y * 256 + x) * 4 + 2],
+        ]
+    };
+    assert!(px(&canvas, 100, 60)[0] < 40);
+    assert!(px(&canvas, 100, 160)[0] > 200 && px(&canvas, 100, 160)[1] < 40);
+    let steps = canvas.stats().undo_steps;
+
+    // Recolour the first one, then move it down; each is one undo step.
+    canvas.edit_strokes(
+        layer,
+        VectorEdit::Recolor {
+            ids: vec![0],
+            color: Color::rgba(0.0, 0.0, 1.0, 1.0),
+        },
+    );
+    canvas.edit_strokes(
+        layer,
+        VectorEdit::Transform {
+            ids: vec![0],
+            m: ViewTransform {
+                tx: 0.0,
+                ty: 40.0,
+                ..ViewTransform::IDENTITY
+            },
+            size: true,
+        },
+    );
+    canvas.sync();
+    assert_eq!(canvas.stats().undo_steps, steps + 2);
+    assert_eq!(px(&canvas, 100, 60), [255, 255, 255], "moved away");
+    let blue = px(&canvas, 100, 100);
+    assert!(blue[2] > 200 && blue[0] < 40, "{blue:?}");
+    assert!(
+        px(&canvas, 100, 160)[0] > 200,
+        "the other stroke is unchanged"
+    );
+
+    // Undo brings back both the pixels and the strokes.
+    canvas.undo();
+    canvas.undo();
+    assert!(px(&canvas, 100, 60)[0] < 40);
+    assert_eq!(canvas.strokes(layer)[0].color, Color::BLACK);
+    canvas.redo();
+    assert_eq!(canvas.strokes(layer)[0].color.b, 1.0);
+
+    // Reshape pulls the middle of the red line up; delete takes it away.
+    canvas.edit_strokes(
+        layer,
+        VectorEdit::Reshape {
+            id: 1,
+            from: Point::new(120.0, 160.0),
+            to: Point::new(120.0, 200.0),
+            reach: 40.0,
+        },
+    );
+    canvas.sync();
+    assert!(px(&canvas, 120, 200)[0] > 200);
+    canvas.edit_strokes(layer, VectorEdit::Delete(vec![1]));
+    canvas.sync();
+    assert_eq!(px(&canvas, 120, 200), [255, 255, 255]);
+    assert_eq!(canvas.strokes(layer).len(), 1);
+
+    // A whole-layer move on a stroke layer moves the strokes.
+    canvas.begin_transform(layer);
+    canvas.set_transform(ViewTransform::new(2.0, 0.0, -100.0, -100.0));
+    canvas.end_transform(true);
+    let moved = canvas.strokes(layer);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].brush.radius, 8.0);
+
+    // Saved and opened again, the strokes are still there.
+    let dir = std::env::temp_dir().join(format!("mpaint-vec-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.mpaint");
+    canvas.save(&path).unwrap();
+    let reopened = engine.open(&path).unwrap();
+    let l = reopened.layers().into_iter().find(|l| l.has_data).unwrap();
+    assert_eq!(reopened.strokes(l.id).len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+
+    // A fill makes it a plain layer again (in the same undo step).
+    canvas.fill(layer, 5.0, 5.0, 10, false);
+    canvas.sync();
+    assert!(!canvas.is_stroke_layer(layer));
+    canvas.undo();
+    canvas.sync();
+    assert!(canvas.is_stroke_layer(layer));
+    // Smudge can't be used on a stroke layer.
+    canvas.begin_smudge(layer);
+    canvas.push_samples(line(30.0));
+    canvas.end_stroke();
+    assert_eq!(canvas.strokes(layer).len(), 1);
+}

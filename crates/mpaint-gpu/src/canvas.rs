@@ -133,7 +133,14 @@ pub struct LayerInfo {
     pub id: LayerId,
     pub props: LayerProps,
     pub tiles: u32,
+    /// The layer keeps data of its own beside its pixels (a stroke layer's
+    /// strokes); see [`GpuCanvas::set_layer_data`].
+    pub has_data: bool,
 }
+
+/// Data an app keeps with a layer beside its pixels, moved, copied and
+/// undone with it. The canvas never reads it.
+pub type LayerData = Arc<Vec<u8>>;
 
 /// One layer's pixels read back from the GPU, for saving: each painted
 /// tile as [`TILE_BYTES`] of premultiplied RGBA8, row by row.
@@ -142,6 +149,8 @@ pub struct LayerTiles {
     pub id: LayerId,
     pub props: LayerProps,
     pub tiles: Vec<(TileCoord, Vec<u8>)>,
+    /// See [`GpuCanvas::set_layer_data`].
+    pub data: Option<LayerData>,
 }
 
 /// Bytes in one layer tile.
@@ -177,6 +186,40 @@ enum HistoryEntry {
     Move { id: LayerId, to: usize },
     /// Properties changed; `props` holds the other version.
     Props { id: LayerId, props: LayerProps },
+    /// The layer's own data changed; `data` holds the other version.
+    Data {
+        id: LayerId,
+        data: Option<LayerData>,
+    },
+    /// Several entries made as one step, oldest first. Applying it applies
+    /// them newest first and turns the list round.
+    Group(Vec<HistoryEntry>),
+}
+
+impl HistoryEntry {
+    fn tile_count(&self) -> usize {
+        match self {
+            HistoryEntry::Tiles { tiles, .. } => tiles.iter().filter(|(_, s)| s.is_some()).count(),
+            HistoryEntry::Presence {
+                stored: Some(l), ..
+            } => l.tiles.len(),
+            HistoryEntry::Group(list) => list.iter().map(HistoryEntry::tile_count).sum(),
+            _ => 0,
+        }
+    }
+
+    /// Whether this step holds layer `id` while it is out of the canvas.
+    fn holds(&self, id: LayerId) -> bool {
+        match self {
+            HistoryEntry::Presence {
+                id: i,
+                stored: Some(_),
+                ..
+            } => *i == id,
+            HistoryEntry::Group(list) => list.iter().any(|e| e.holds(id)),
+            _ => false,
+        }
+    }
 }
 
 /// How an animation frame is shown: with this opacity (times the layer's
@@ -212,6 +255,7 @@ struct GpuLayer {
     id: LayerId,
     tiles: HashMap<TileCoord, Slot>,
     props: LayerProps,
+    data: Option<LayerData>,
 }
 
 /// Where the display pass draws.
@@ -358,6 +402,10 @@ pub struct GpuCanvas {
     preview: Vec<(TileCoord, Option<Slot>)>,
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
+    /// Undo steps ever pushed, for [`GpuCanvas::begin_batch`].
+    pushed: u64,
+    /// Old steps aren't dropped while a batch is being made.
+    batching: bool,
     history_steps: usize,
     history_tile_budget: usize,
     /// Most bytes of layer and history tiles to keep; older undo steps go
@@ -452,6 +500,8 @@ impl GpuCanvas {
             erase_before: HashMap::new(),
             preview: Vec::new(),
             undo: Vec::new(),
+            pushed: 0,
+            batching: false,
             redo: Vec::new(),
             history_steps: 100,
             // Enough for a few full-canvas changes, and never under 512
@@ -532,6 +582,7 @@ impl GpuCanvas {
                 id: l.id,
                 props: l.props,
                 tiles: l.tiles.len() as u32,
+                has_data: l.data.is_some(),
             })
             .collect()
     }
@@ -556,6 +607,7 @@ impl GpuCanvas {
             id,
             tiles: HashMap::new(),
             props: LayerProps::default(),
+            data: None,
         });
         id
     }
@@ -573,6 +625,7 @@ impl GpuCanvas {
                 id,
                 tiles: HashMap::new(),
                 props: LayerProps::default(),
+                data: None,
             },
         );
         self.next_layer_id = self.next_layer_id.max(id + 1);
@@ -596,6 +649,7 @@ impl GpuCanvas {
             return false;
         }
         let props = self.layer(source).map(|l| l.props).unwrap_or_default();
+        let data = self.layer_data(source);
         let coords: Vec<TileCoord> = self
             .layer(source)
             .map(|l| l.tiles.keys().copied().collect())
@@ -612,6 +666,7 @@ impl GpuCanvas {
         if let Some(l) = self.layer_mut(id) {
             l.tiles = tiles;
             l.props = props;
+            l.data = data;
         }
         true
     }
@@ -688,7 +743,87 @@ impl GpuCanvas {
         self.undo
             .iter()
             .chain(self.redo.iter())
-            .any(|e| matches!(e, HistoryEntry::Presence { id: i, stored: Some(_), .. } if *i == id))
+            .any(|e| e.holds(id))
+    }
+
+    /// The data kept with a layer, if any.
+    pub fn layer_data(&self, id: LayerId) -> Option<LayerData> {
+        self.layer(id).and_then(|l| l.data.clone())
+    }
+
+    /// Replaces the data kept with a layer (`None` takes it away). With
+    /// `record`, it is an undo step of its own. Returns false if there is no
+    /// such layer.
+    pub fn set_layer_data(&mut self, id: LayerId, data: Option<LayerData>, record: bool) -> bool {
+        let Some(l) = self.layer_mut(id) else {
+            return false;
+        };
+        let old = std::mem::replace(&mut l.data, data);
+        if record {
+            self.push_history(HistoryEntry::Data { id, data: old });
+        }
+        true
+    }
+
+    /// Makes the last `n` undo steps one step. Tile changes to the same
+    /// layer next to each other are merged, keeping only the oldest version
+    /// of each tile. Does nothing if there are fewer than 2 steps to join.
+    pub fn join_history(&mut self, n: usize) {
+        let n = n.min(self.undo.len());
+        if n < 2 {
+            return;
+        }
+        let start = self.undo.len() - n;
+        let entries: Vec<HistoryEntry> = self.undo.drain(start..).collect();
+        let mut out: Vec<HistoryEntry> = Vec::with_capacity(entries.len());
+        let mut released = Vec::new();
+        for e in entries {
+            let e = match e {
+                HistoryEntry::Group(list) => {
+                    out.extend(list);
+                    continue;
+                }
+                e => e,
+            };
+            if let (
+                Some(HistoryEntry::Tiles {
+                    layer: a,
+                    tiles: older,
+                }),
+                HistoryEntry::Tiles { layer: b, .. },
+            ) = (out.last_mut(), &e)
+                && *a == *b
+            {
+                let mut have: HashSet<TileCoord> = older.iter().map(|(tc, _)| *tc).collect();
+                let HistoryEntry::Tiles { tiles, .. } = e else {
+                    continue;
+                };
+                for (tc, slot) in tiles {
+                    if have.insert(tc) {
+                        older.push((tc, slot));
+                    } else {
+                        // A version in between: the older entry keeps the
+                        // one from before both.
+                        released.extend(slot);
+                    }
+                }
+                continue;
+            }
+            out.push(e);
+        }
+        for s in released {
+            self.layer_pool.release(s);
+        }
+        if out.len() == 1 {
+            self.undo.extend(out);
+        } else {
+            self.undo.push(HistoryEntry::Group(out));
+        }
+    }
+
+    /// The number of undo steps kept now.
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
     }
 
     /// Empties a layer. Undoable: the tiles move into history.
@@ -1657,6 +1792,13 @@ impl GpuCanvas {
 
     /// Applies an entry and turns it into its inverse.
     fn apply(&mut self, entry: &mut HistoryEntry) {
+        if let HistoryEntry::Group(list) = entry {
+            for e in list.iter_mut().rev() {
+                self.apply(e);
+            }
+            list.reverse();
+            return;
+        }
         match entry {
             HistoryEntry::Tiles { tiles, .. } => self.dirty.extend(tiles.iter().map(|(tc, _)| *tc)),
             HistoryEntry::Presence { id, stored, .. } => match stored {
@@ -1666,6 +1808,7 @@ impl GpuCanvas {
             HistoryEntry::Move { id, .. } | HistoryEntry::Props { id, .. } => {
                 self.mark_layer_dirty(*id)
             }
+            HistoryEntry::Data { .. } | HistoryEntry::Group(_) => {}
         }
         match entry {
             HistoryEntry::Tiles { layer, tiles } => {
@@ -1706,6 +1849,12 @@ impl GpuCanvas {
                     std::mem::swap(&mut l.props, props);
                 }
             }
+            HistoryEntry::Data { id, data } => {
+                if let Some(l) = self.layers.iter_mut().find(|l| l.id == *id) {
+                    std::mem::swap(&mut l.data, data);
+                }
+            }
+            HistoryEntry::Group(_) => {}
         }
     }
 
@@ -1726,9 +1875,15 @@ impl GpuCanvas {
                     self.layer_pool.release(s);
                 }
             }
+            HistoryEntry::Group(list) => {
+                for e in list {
+                    self.release_entry(e);
+                }
+            }
             HistoryEntry::Presence { stored: None, .. }
             | HistoryEntry::Move { .. }
-            | HistoryEntry::Props { .. } => {}
+            | HistoryEntry::Props { .. }
+            | HistoryEntry::Data { .. } => {}
         }
     }
 
@@ -1736,15 +1891,7 @@ impl GpuCanvas {
         self.undo
             .iter()
             .chain(self.redo.iter())
-            .map(|e| match e {
-                HistoryEntry::Tiles { tiles, .. } => {
-                    tiles.iter().filter(|(_, s)| s.is_some()).count()
-                }
-                HistoryEntry::Presence {
-                    stored: Some(l), ..
-                } => l.tiles.len(),
-                _ => 0,
-            })
+            .map(HistoryEntry::tile_count)
             .sum()
     }
 
@@ -1754,7 +1901,39 @@ impl GpuCanvas {
             self.release_entry(e);
         }
         self.undo.push(entry);
+        self.pushed += 1;
+        if !self.batching {
+            self.trim_history();
+        }
+    }
+
+    /// Starts gathering the changes that follow into one undo step; pass
+    /// the mark it returns to [`GpuCanvas::end_batch`]. Old steps are kept
+    /// until then, so none of the batch is lost.
+    pub fn begin_batch(&mut self) -> u64 {
+        self.batching = true;
+        self.pushed
+    }
+
+    /// Makes every step pushed since `mark` one step.
+    pub fn end_batch(&mut self, mark: u64) {
+        let n = self.pushed.saturating_sub(mark) as usize;
+        self.join_history(n);
+        self.batching = false;
         self.trim_history();
+    }
+
+    /// Whether any undo step was pushed since `mark`.
+    pub fn pushed_since(&self, mark: u64) -> bool {
+        self.pushed > mark
+    }
+
+    /// The layer being moved, scaled or turned, how, and whether only a
+    /// selected part of it was lifted.
+    pub fn transform_state(&self) -> Option<(LayerId, ViewTransform, bool)> {
+        self.transform
+            .as_ref()
+            .map(|t| (t.layer, t.forward, t.lifted.is_some()))
     }
 
     fn trim_history(&mut self) {
@@ -3336,6 +3515,7 @@ impl GpuCanvas {
                 id: l.id,
                 props: l.props,
                 tiles: Vec::new(),
+                data: l.data.clone(),
             })
             .collect();
         for chunk in jobs.chunks(READ_CHUNK) {
@@ -3442,7 +3622,10 @@ impl GpuCanvas {
         let mut writes: Vec<(Slot, Vec<u8>)> = Vec::new();
         let mut ids = Vec::new();
         let mut failed = false;
-        for LayerTiles { props, tiles, .. } in layers {
+        for LayerTiles {
+            props, tiles, data, ..
+        } in layers
+        {
             let id = self.next_layer_id;
             self.next_layer_id += 1;
             let mut map = HashMap::new();
@@ -3468,6 +3651,7 @@ impl GpuCanvas {
                 id,
                 tiles: map,
                 props: props.sanitized(),
+                data,
             });
             ids.push(id);
             if failed {

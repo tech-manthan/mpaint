@@ -457,6 +457,7 @@ pub fn load_openraster<R: Read + Seek>(input: R) -> Result<Document, FormatError
             mask: ol.mask.is_some(),
             group: ol.group,
             tiles: Default::default(),
+            strokes: None,
         };
         put_image(&mut layer, w, h, &rgba, iw, ih, ol.x, ol.y)?;
         doc.layers.push(layer);

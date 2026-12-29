@@ -9,7 +9,7 @@ use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
 use mpaint_core::{
     Assist, Brush, Color, Edit, Filter, Guides, Liquify, LiquifyMode, PenSample, PixelRect, Shape,
-    StrokeBuilder, StrokeOptions, Symmetry, ViewTransform,
+    StrokeBuilder, StrokeOptions, Symmetry, VectorEdit, VectorStroke, ViewTransform, vector,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -178,6 +178,8 @@ enum Command {
     EndTransform(bool),
     Select(SelectOp),
     ClearSelected(LayerId),
+    StrokeLayer(LayerId, bool, Sender<bool>),
+    EditStrokes(LayerId, Box<VectorEdit>),
     Shutdown,
 }
 
@@ -261,6 +263,8 @@ struct Shared {
     groups: Mutex<Vec<GroupData>>,
     /// The app's notes, kept with the drawing.
     app_notes: Mutex<String>,
+    /// Each stroke layer's strokes, encoded, as of the last command.
+    strokes: Mutex<HashMap<LayerId, Arc<Vec<u8>>>>,
 }
 
 /// A canvas. Cheap calls that queue work for the canvas's render thread.
@@ -310,6 +314,7 @@ impl Canvas {
                                 group: l.group,
                             },
                             tiles: l.tiles.into_iter().collect(),
+                            data: l.strokes.map(Arc::new),
                         },
                         l.name,
                     )
@@ -328,6 +333,7 @@ impl Canvas {
             pixels: Mutex::new((Vec::new(), 0, 0)),
             groups: Mutex::new(groups),
             app_notes: Mutex::new(app_notes),
+            strokes: Mutex::new(HashMap::new()),
         });
         let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
@@ -346,6 +352,8 @@ impl Canvas {
             predict_ms: DEFAULT_PREDICTION_MS,
             stroke_mode: None,
             stroke_samples: Vec::new(),
+            stroke_fed: Vec::new(),
+            loosened: None,
             shape: None,
             symmetry: Symmetry::default(),
             wrap: false,
@@ -718,6 +726,7 @@ impl Canvas {
                     mask: l.props.mask,
                     group: l.props.group,
                     tiles: l.tiles.into_iter().collect(),
+                    strokes: l.data.map(|d| d.as_ref().clone()),
                 })
                 .collect(),
         };
@@ -875,6 +884,41 @@ impl Canvas {
     }
 
     /// The app's own notes kept with the drawing (JSON text, or empty).
+    /// Makes `layer` a stroke layer (`on`): its strokes are kept, to be
+    /// moved, reshaped, recoloured or deleted later with
+    /// [`Canvas::edit_strokes`]. Only an empty layer can become one. Off
+    /// keeps the pixels and forgets the strokes. Undoable. Returns whether
+    /// the layer is now as asked.
+    pub fn set_stroke_layer(&self, layer: LayerId, on: bool) -> bool {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.send(Command::StrokeLayer(layer, on, tx));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+    }
+
+    /// Whether `layer` is a stroke layer.
+    pub fn is_stroke_layer(&self, layer: LayerId) -> bool {
+        self.layers().iter().any(|l| l.id == layer && l.has_data)
+    }
+
+    /// A stroke layer's strokes, bottom first, once the commands sent so
+    /// far are done. Empty for a plain layer.
+    pub fn strokes(&self, layer: LayerId) -> Vec<VectorStroke> {
+        self.sync();
+        self.shared
+            .strokes
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&layer).cloned())
+            .and_then(|d| vector::decode(&d))
+            .unwrap_or_default()
+    }
+
+    /// Changes some strokes of a stroke layer and draws the layer again,
+    /// as one undo step.
+    pub fn edit_strokes(&self, layer: LayerId, edit: VectorEdit) {
+        self.send(Command::EditStrokes(layer, Box::new(edit)));
+    }
+
     pub fn app_notes(&self) -> String {
         self.shared
             .app_notes
@@ -1022,6 +1066,13 @@ struct Worker {
     /// The stroke in progress: its layer and kind, and its raw samples.
     stroke_mode: Option<(LayerId, StrokeMode)>,
     stroke_samples: Vec<PenSample>,
+    /// The samples given to the brush so far (after guides), kept for a
+    /// stroke layer.
+    stroke_fed: Vec<PenSample>,
+    /// On a stroke layer, the selection and alpha lock are set aside while
+    /// a stroke is drawn, as they are when it is drawn again: the layer,
+    /// its selection and its properties as they were.
+    loosened: Option<(LayerId, Option<Arc<Selection>>, Option<LayerProps>)>,
     /// The shape the stroke snapped to, and the pressure it is drawn with.
     shape: Option<(Shape, f32)>,
     symmetry: Symmetry,
@@ -1119,6 +1170,21 @@ impl Worker {
         self.dirty = true;
         if keep {
             let warped = l.image().to_vec();
+            if self.gpu.layer_data(layer).is_some() {
+                let mark = self.gpu.begin_batch();
+                self.keep_liquify(layer, warped);
+                if self.gpu.pushed_since(mark) {
+                    self.gpu.set_layer_data(layer, None, true);
+                }
+                self.gpu.end_batch(mark);
+                return;
+            }
+            self.keep_liquify(layer, warped);
+        }
+    }
+
+    fn keep_liquify(&mut self, layer: LayerId, warped: Vec<u8>) {
+        {
             if let Err(e) = self.gpu.edit_layer(&self.ctx, layer, move |_, _, img| {
                 if img.len() != warped.len() {
                     return false;
@@ -1306,6 +1372,159 @@ impl Worker {
         self.gpu.stamp_preview(&self.ctx, &dabs);
     }
 
+    /// A stroke layer's strokes; `None` for a plain layer.
+    fn strokes_of(&self, layer: LayerId) -> Option<Vec<VectorStroke>> {
+        self.gpu.layer_data(layer).and_then(|d| vector::decode(&d))
+    }
+
+    /// Sets a stroke layer's selection and alpha lock aside for a stroke.
+    fn loosen(&mut self, layer: LayerId) {
+        self.restore_loosened();
+        if self.gpu.layer_data(layer).is_none() {
+            return;
+        }
+        let sel = self.gpu.selection().cloned();
+        if sel.is_some() {
+            self.gpu.set_selection(&self.ctx, None);
+        }
+        let props = self
+            .gpu
+            .layers()
+            .into_iter()
+            .find(|l| l.id == layer)
+            .map(|l| l.props)
+            .filter(|p| p.alpha_locked);
+        if let Some(p) = props {
+            self.gpu.set_layer_props(
+                layer,
+                LayerProps {
+                    alpha_locked: false,
+                    ..p
+                },
+                false,
+            );
+        }
+        self.loosened = Some((layer, sel, props));
+    }
+
+    fn restore_loosened(&mut self) {
+        if let Some((layer, sel, props)) = self.loosened.take() {
+            if sel.is_some() {
+                self.gpu.set_selection(&self.ctx, sel);
+            }
+            if let Some(p) = props {
+                self.gpu.set_layer_props(layer, p, false);
+            }
+        }
+    }
+
+    /// Draws one kept stroke as a stroke of its own.
+    fn draw_kept_stroke(&mut self, layer: LayerId, s: &VectorStroke) {
+        if s.erase {
+            self.gpu.begin_erase(layer);
+        } else {
+            self.gpu.begin_stroke(layer, s.brush.opacity);
+            self.gpu
+                .set_stroke_grain(s.brush.grain, s.brush.grain_scale);
+        }
+        if !self.gpu.is_stroking() {
+            return;
+        }
+        let mut b = StrokeBuilder::new(
+            s.brush.clone(),
+            StrokeOptions {
+                color: if s.erase { Color::BLACK } else { s.color },
+                ..Default::default()
+            },
+        );
+        let mut dabs = b.push(&s.samples);
+        dabs.extend(b.finish());
+        let dabs = if s.symmetry.is_off() {
+            dabs
+        } else {
+            s.symmetry.apply(&dabs)
+        };
+        let dabs = if s.wrap {
+            let (w, h) = self.gpu.size();
+            mpaint_core::wrap_around(&dabs, w as f32, h as f32)
+        } else {
+            dabs
+        };
+        self.gpu.stamp(&self.ctx, &dabs);
+        self.gpu.end_stroke(&self.ctx);
+    }
+
+    /// Draws a stroke layer again from `strokes` and keeps them, as one
+    /// undo step.
+    fn redraw_strokes(&mut self, layer: LayerId, strokes: &[VectorStroke]) {
+        self.stroke = None;
+        self.stroke_mode = None;
+        self.gpu.cancel_stroke();
+        let mark = self.gpu.begin_batch();
+        self.loosen(layer);
+        self.gpu.clear_layer(layer);
+        for s in strokes {
+            self.draw_kept_stroke(layer, s);
+        }
+        self.restore_loosened();
+        self.gpu
+            .set_layer_data(layer, Some(Arc::new(vector::encode(strokes))), true);
+        self.gpu.end_batch(mark);
+        self.dirty = true;
+    }
+
+    /// Runs a change to a layer's pixels. A stroke layer it changes stops
+    /// keeping strokes (they could no longer draw what is there), in the
+    /// same undo step; a cleared one keeps an empty list.
+    fn pixel_edit(&mut self, layer: LayerId, cleared: bool, f: impl FnOnce(&mut Self)) {
+        if self.gpu.layer_data(layer).is_none() {
+            f(self);
+            return;
+        }
+        let mark = self.gpu.begin_batch();
+        f(self);
+        if self.gpu.pushed_since(mark) {
+            let data = cleared.then(|| Arc::new(vector::encode(&[])));
+            self.gpu.set_layer_data(layer, data, true);
+        }
+        self.gpu.end_batch(mark);
+    }
+
+    /// Ends a move, scale or turn. On a stroke layer an applied one moves
+    /// the strokes themselves (all of them, or those mostly inside the
+    /// selection when only that was lifted), so they stay crisp.
+    fn finish_transform(&mut self, apply: bool) {
+        if apply
+            && let Some((layer, m, lifted)) = self.gpu.transform_state()
+            && let Some(mut list) = self.strokes_of(layer)
+        {
+            let sel = self.gpu.selection().cloned();
+            self.gpu.end_transform(&self.ctx, false);
+            let ids: Vec<usize> = list
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| match (&sel, lifted) {
+                    (Some(sel), true) => {
+                        let inside = s
+                            .samples
+                            .iter()
+                            .filter(|p| sel.amount(p.x, p.y) > 0.5)
+                            .count();
+                        inside * 2 >= s.samples.len().max(1)
+                    }
+                    _ => true,
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if vector::apply(&mut list, &VectorEdit::Transform { ids, m, size: true }) {
+                self.redraw_strokes(layer, &list);
+            }
+            self.dirty = true;
+            return;
+        }
+        self.gpu.end_transform(&self.ctx, apply);
+    }
+
     fn publish_counters(&self) {
         let layers = self.gpu.layers();
         let mut changed = false;
@@ -1314,6 +1533,14 @@ impl Worker {
         {
             *l = layers;
             changed = true;
+        }
+        if let Ok(mut m) = self.shared.strokes.lock() {
+            m.clear();
+            for l in self.gpu.layers().iter().filter(|l| l.has_data) {
+                if let Some(d) = self.gpu.layer_data(l.id) {
+                    m.insert(l.id, d);
+                }
+            }
         }
         let gs = self.gpu.stats();
         if let Ok(mut s) = self.shared.stats.lock() {
@@ -1421,8 +1648,10 @@ impl Worker {
                 | Command::Fill(..)
                 | Command::Select(..)
                 | Command::ClearSelected(..)
-                | Command::ReadLayers(..) => {
-                    self.gpu.end_transform(&self.ctx, true);
+                | Command::ReadLayers(..)
+                | Command::StrokeLayer(..)
+                | Command::EditStrokes(..) => {
+                    self.finish_transform(true);
                     self.publish_selection();
                     self.dirty = true;
                 }
@@ -1438,6 +1667,14 @@ impl Worker {
             Command::SetBrush(b) => self.brush = *b,
             Command::SetColor(c) => self.color = c,
             Command::BeginStroke(layer, mode) => {
+                self.stroke_fed.clear();
+                // A stroke layer keeps only strokes it can draw again.
+                if mode.reads_layer() && self.gpu.layer_data(layer).is_some() {
+                    self.stroke = None;
+                    self.stroke_mode = None;
+                    return true;
+                }
+                self.loosen(layer);
                 self.start_stroke(layer, mode);
                 self.stroke_mode = self.stroke.is_some().then_some((layer, mode));
                 self.stroke_samples.clear();
@@ -1498,27 +1735,59 @@ impl Worker {
                             }
                             None => &samples,
                         };
+                        self.stroke_fed
+                            .extend(samples.iter().copied().filter(PenSample::is_valid));
                         self.pending_dabs.extend(b.push(samples));
                     }
                 }
             }
             Command::EndStroke => {
-                let mode = self.stroke_mode.take().map(|(_, m)| m);
+                let current = self.stroke_mode.take();
+                let mode = current.map(|(_, m)| m);
                 self.stroke_samples.clear();
-                self.shape = None;
+                let shape = self.shape.take();
+                let mut fed = std::mem::take(&mut self.stroke_fed);
                 if let Some(mut b) = self.stroke.take() {
+                    let mark = self.gpu.begin_batch();
                     let mut dabs = match self.assist.take() {
-                        Some(mut a) => b.push(&a.finish()),
+                        Some(mut a) => {
+                            let tail = a.finish();
+                            fed.extend(tail.iter().copied().filter(PenSample::is_valid));
+                            b.push(&tail)
+                        }
                         None => Vec::new(),
                     };
                     dabs.extend(b.finish());
                     let dabs = self.copies(dabs, mode);
                     self.gpu.stamp(&self.ctx, &dabs);
                     self.gpu.end_stroke(&self.ctx);
+                    if let Some((layer, m @ (StrokeMode::Paint | StrokeMode::Erase))) = current
+                        && self.gpu.pushed_since(mark)
+                        && let Some(mut list) = self.strokes_of(layer)
+                    {
+                        if let Some((sh, pressure)) = shape {
+                            let step = (self.brush.radius * 0.25).clamp(0.5, 8.0);
+                            fed = sh.samples(pressure, step);
+                        }
+                        list.push(VectorStroke {
+                            brush: self.brush.clone(),
+                            color: self.color,
+                            erase: m == StrokeMode::Erase,
+                            symmetry: self.symmetry,
+                            wrap: self.wrap,
+                            samples: fed,
+                        });
+                        self.gpu
+                            .set_layer_data(layer, Some(Arc::new(vector::encode(&list))), true);
+                    }
+                    self.gpu.end_batch(mark);
                     self.dirty = true;
                 }
+                self.restore_loosened();
             }
             Command::CancelStroke => {
+                self.stroke_fed.clear();
+                self.restore_loosened();
                 self.stroke = None;
                 self.stroke_mode = None;
                 self.shape = None;
@@ -1526,8 +1795,29 @@ impl Worker {
                 self.dirty = true;
             }
             Command::ClearLayer(l) => {
-                self.gpu.clear_layer(l);
+                self.pixel_edit(l, true, |w| w.gpu.clear_layer(l));
                 self.dirty = true;
+            }
+            Command::StrokeLayer(layer, on, reply) => {
+                self.stroke = None;
+                let info = self.gpu.layers().into_iter().find(|l| l.id == layer);
+                let ok = match info {
+                    None => false,
+                    Some(l) if l.has_data == on => true,
+                    Some(l) if on && l.tiles > 0 => false,
+                    Some(_) => {
+                        let data = on.then(|| Arc::new(vector::encode(&[])));
+                        self.gpu.set_layer_data(layer, data, true)
+                    }
+                };
+                let _ = reply.send(ok);
+            }
+            Command::EditStrokes(layer, edit) => {
+                if let Some(mut list) = self.strokes_of(layer)
+                    && vector::apply(&mut list, &edit)
+                {
+                    self.redraw_strokes(layer, &list);
+                }
             }
             Command::AttachTarget(t) => {
                 self.pixels = None;
@@ -1642,7 +1932,7 @@ impl Worker {
                 self.dirty = true;
             }
             Command::EndTransform(apply) => {
-                self.gpu.end_transform(&self.ctx, apply);
+                self.finish_transform(apply);
                 self.publish_selection();
                 self.dirty = true;
             }
@@ -1712,30 +2002,34 @@ impl Worker {
             }
             Command::ClearSelected(layer) => {
                 self.stroke = None;
-                match self.gpu.clear_selected(&self.ctx, layer) {
-                    Ok(changed) => self.dirty |= changed,
-                    Err(e) => log::warn!("mpaint: clear failed: {e}"),
-                }
+                self.pixel_edit(layer, false, |w| {
+                    match w.gpu.clear_selected(&w.ctx, layer) {
+                        Ok(changed) => w.dirty |= changed,
+                        Err(e) => log::warn!("mpaint: clear failed: {e}"),
+                    }
+                });
             }
             Command::Fill(layer, x, y, tolerance, all) => {
                 self.stroke = None;
-                match self
-                    .gpu
-                    .fill(&self.ctx, layer, x, y, self.color, tolerance, all)
-                {
-                    Ok(changed) => self.dirty |= changed,
-                    Err(e) => log::warn!("mpaint: fill failed: {e}"),
-                }
+                let color = self.color;
+                self.pixel_edit(layer, false, |w| {
+                    match w.gpu.fill(&w.ctx, layer, x, y, color, tolerance, all) {
+                        Ok(changed) => w.dirty |= changed,
+                        Err(e) => log::warn!("mpaint: fill failed: {e}"),
+                    }
+                });
             }
             Command::Edit(layer, edit) => {
                 self.stroke = None;
-                match self
-                    .gpu
-                    .edit_layer(&self.ctx, layer, |w, h, img| edit.apply(w, h, img))
-                {
-                    Ok(changed) => self.dirty |= changed,
-                    Err(e) => log::warn!("mpaint: edit failed: {e}"),
-                }
+                self.pixel_edit(layer, false, |w| {
+                    match w
+                        .gpu
+                        .edit_layer(&w.ctx, layer, |iw, ih, img| edit.apply(iw, ih, img))
+                    {
+                        Ok(changed) => w.dirty |= changed,
+                        Err(e) => log::warn!("mpaint: edit failed: {e}"),
+                    }
+                });
             }
             Command::LiquifyBegin(layer, reply) => {
                 self.stroke = None;

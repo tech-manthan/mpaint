@@ -77,7 +77,13 @@ pub struct LayerData {
     /// The group it is in; 0 is none.
     pub group: u32,
     pub tiles: BTreeMap<TileCoord, Vec<u8>>,
+    /// A stroke layer's strokes, as `mpaint_core::vector::encode` writes
+    /// them; `None` for a plain layer. The tiles still hold the pixels.
+    pub strokes: Option<Vec<u8>>,
 }
+
+/// The largest stroke list a file may hold for one layer.
+pub const MAX_STROKE_BYTES: usize = 64 << 20;
 
 impl LayerData {
     pub fn new(name: impl Into<String>) -> Self {
@@ -91,6 +97,7 @@ impl LayerData {
             mask: false,
             group: 0,
             tiles: BTreeMap::new(),
+            strokes: None,
         }
     }
 

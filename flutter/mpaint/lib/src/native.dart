@@ -492,6 +492,33 @@ class Native {
             Size Function(Pointer<Void>, Pointer<Utf8>, Size),
             int Function(Pointer<Void>, Pointer<Utf8>, int)
           >('mpaint_canvas_app_notes'),
+      setStrokeLayer = lib
+          .lookupFunction<Bool Function(Pointer<Void>, Uint64, Bool), bool Function(Pointer<Void>, int, bool)>(
+            'mpaint_canvas_set_stroke_layer',
+          ),
+      isStrokeLayer = lib.lookupFunction<Bool Function(Pointer<Void>, Uint64), bool Function(Pointer<Void>, int)>(
+        'mpaint_canvas_is_stroke_layer',
+      ),
+      editStrokes = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Uint64, Uint32, Pointer<Uint32>, Size, Pointer<Float>),
+            bool Function(Pointer<Void>, int, int, Pointer<Uint32>, int, Pointer<Float>)
+          >('mpaint_canvas_edit_strokes'),
+      strokeOutlines = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Uint64, Uint32, Pointer<Float>, Size),
+            int Function(Pointer<Void>, int, int, Pointer<Float>, int)
+          >('mpaint_canvas_stroke_outlines'),
+      strokeAt = lib
+          .lookupFunction<
+            Int32 Function(Pointer<Void>, Uint64, Float, Float, Float),
+            int Function(Pointer<Void>, int, double, double, double)
+          >('mpaint_canvas_stroke_at'),
+      strokesInLasso = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Uint64, Pointer<Float>, Size, Pointer<Uint32>, Size),
+            int Function(Pointer<Void>, int, Pointer<Float>, int, Pointer<Uint32>, int)
+          >('mpaint_canvas_strokes_in_lasso'),
       setAppNotes = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Pointer<Utf8>, Size),
@@ -542,6 +569,12 @@ class Native {
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;
   final void Function(Pointer<Void>, Pointer<Utf8>, int) setAppNotes;
+  final bool Function(Pointer<Void>, int, bool) setStrokeLayer;
+  final bool Function(Pointer<Void>, int) isStrokeLayer;
+  final bool Function(Pointer<Void>, int, int, Pointer<Uint32>, int, Pointer<Float>) editStrokes;
+  final int Function(Pointer<Void>, int, int, Pointer<Float>, int) strokeOutlines;
+  final int Function(Pointer<Void>, int, double, double, double) strokeAt;
+  final int Function(Pointer<Void>, int, Pointer<Float>, int, Pointer<Uint32>, int) strokesInLasso;
   final void Function(Pointer<Void>, int, double, double, int, bool) fill;
   final void Function(Pointer<Void>, int, int, Pointer<Float>, int) applyFilter;
   final void Function(Pointer<Void>, int, int, double, double, double, double, int, int) fillGradient;

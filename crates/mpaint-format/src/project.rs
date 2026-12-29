@@ -7,6 +7,7 @@
 //! | `mimetype` | `application/x-mpaint`, stored first and uncompressed |
 //! | `manifest.json` | file version, canvas size, background, layers (bottom first) |
 //! | `tiles/<layer>/<x>_<y>.lz4` | one painted tile: 256 x 256 premultiplied RGBA8, LZ4 with its size in front |
+//! | `strokes/<layer>.mpv` | a stroke layer's strokes (`mpaint_core::vector`) |
 //! | `preview.png` | the flattened picture, at most 1024 px on its long side |
 //! | `thumb.png` | the same at most 256 px, for galleries |
 //!
@@ -21,8 +22,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::document::GroupData;
 use crate::{
-    Document, FormatError, LayerData, MAX_APP_NOTES, MAX_LAYERS, TILE_BYTES, encode_png, flatten,
-    invalid, thumbnail,
+    Document, FormatError, LayerData, MAX_APP_NOTES, MAX_LAYERS, MAX_STROKE_BYTES, TILE_BYTES,
+    encode_png, flatten, invalid, thumbnail,
 };
 
 /// The project file version this crate writes.
@@ -150,6 +151,10 @@ pub fn save_project<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Forma
             zip.start_file(format!("tiles/{i}/{}_{}.lz4", tc.x, tc.y), stored())?;
             zip.write_all(&lz4_flex::compress_prepend_size(tile))?;
         }
+        if let Some(strokes) = &layer.strokes {
+            zip.start_file(format!("strokes/{i}.mpv"), deflated())?;
+            zip.write_all(strokes)?;
+        }
     }
 
     let flat = flatten(&doc, false);
@@ -229,6 +234,7 @@ pub fn load_project<R: Read + Seek>(input: R) -> Result<Document, FormatError> {
                 mask: l.mask,
                 group: l.group,
                 tiles: Default::default(),
+                strokes: None,
             })
             .collect(),
         groups: manifest
@@ -260,6 +266,18 @@ pub fn load_project<R: Read + Seek>(input: R) -> Result<Document, FormatError> {
         u64::from(gw) * u64::from(gh)
     };
     for name in names {
+        if let Some(li) = name
+            .strip_prefix("strokes/")
+            .and_then(|r| r.strip_suffix(".mpv"))
+            .and_then(|r| r.parse::<usize>().ok())
+        {
+            let data = read_entry(&mut zip, &name, MAX_STROKE_BYTES as u64)?;
+            let Some(layer) = doc.layers.get_mut(li) else {
+                return Err(invalid(format!("{name} has no layer")));
+            };
+            layer.strokes = Some(data);
+            continue;
+        }
         let Some((li, tc)) = tile_name(&name) else {
             continue;
         };

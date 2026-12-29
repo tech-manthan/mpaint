@@ -277,3 +277,17 @@ API; every change is listed here.
   and gathers at the edges, like dried watercolour) and `Filter::ThickPaint`
   (the layer lit as if its paint stood up from the paper). C API filter
   kinds 17 and 18; Dart `MPaintFilter.wetEdges` and `MPaintFilter.thickPaint`.
+- Stroke layers: a layer can keep its strokes (pen samples, brush, colour,
+  symmetry) so they can be moved, turned, scaled, recoloured, resized,
+  reshaped, smoothed, reordered, duplicated or deleted after they are
+  drawn, and are drawn again crisp (`mpaint_core::vector`,
+  `Canvas::set_stroke_layer`, `Canvas::edit_strokes`). Moving or scaling a
+  stroke layer with the transform tool moves the strokes. Undo restores
+  pixels and strokes together. Saved in `.mpaint` files as
+  `strokes/<layer>.mpv`. mpaint-gpu gains layer data kept with a layer and
+  its history, and `begin_batch`/`end_batch` to make several changes one
+  undo step. C API 30 adds `mpaint_canvas_set_stroke_layer`,
+  `_is_stroke_layer`, `_edit_strokes`, `_stroke_outlines`, `_stroke_at` and
+  `_strokes_in_lasso`; Dart `MPaintCanvas.setStrokeLayer`, `editStrokes`
+  (`MPaintStrokeEdit`), `strokeOutlines`, `strokeAt`, `strokesInLasso` and
+  `MPaintLayer.strokes`.

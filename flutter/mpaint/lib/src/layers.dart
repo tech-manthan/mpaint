@@ -1,3 +1,7 @@
+import 'dart:ui';
+
+import 'view_transform.dart';
+
 /// Layer blend modes. Numbers match the engine and the file format and
 /// never change.
 enum MPaintBlendMode {
@@ -45,7 +49,12 @@ class MPaintLayer {
     this.alphaLocked = false,
     this.mask = false,
     this.group = 0,
+    this.strokes = false,
   });
+
+  /// A stroke layer: its strokes are kept and can be edited after they are
+  /// drawn ([MPaintCanvas.editStrokes]).
+  final bool strokes;
 
   /// The layer's name, as the person typed it or a file gave it.
   final String name;
@@ -85,10 +94,11 @@ class MPaintLayer {
       other.clipped == clipped &&
       other.alphaLocked == alphaLocked &&
       other.mask == mask &&
-      other.group == group;
+      other.group == group &&
+      other.strokes == strokes;
 
   @override
-  int get hashCode => Object.hash(id, opacity, visible, blend, tiles, name, clipped, alphaLocked, mask, group);
+  int get hashCode => Object.hash(id, opacity, visible, blend, tiles, name, clipped, alphaLocked, mask, group, strokes);
 }
 
 /// A layer group: a named folder of layers. Its visibility and opacity
@@ -133,4 +143,77 @@ class MPaintGroup {
 
   @override
   String toString() => 'MPaintGroup($id, $name, visible: $visible, opacity: $opacity)';
+}
+
+/// One stroke of a stroke layer, as [MPaintCanvas.strokeOutlines] gives it:
+/// enough to show it and pick it, not to draw it.
+class MPaintStrokeOutline {
+  const MPaintStrokeOutline({required this.erase, required this.color, required this.radius, required this.points});
+
+  /// An eraser stroke.
+  final bool erase;
+  final Color color;
+
+  /// The brush radius in canvas pixels.
+  final double radius;
+
+  /// Points along the line, in canvas pixels.
+  final List<Offset> points;
+
+  /// The area the line covers, with its width.
+  Rect get bounds {
+    if (points.isEmpty) return Rect.zero;
+    var l = points.first.dx, t = points.first.dy, r = l, b = t;
+    for (final p in points) {
+      l = p.dx < l ? p.dx : l;
+      t = p.dy < t ? p.dy : t;
+      r = p.dx > r ? p.dx : r;
+      b = p.dy > b ? p.dy : b;
+    }
+    return Rect.fromLTRB(l, t, r, b).inflate(radius);
+  }
+}
+
+/// A change to some strokes of a stroke layer, for
+/// [MPaintCanvas.editStrokes]. [ids] count from the bottom stroke, 0.
+class MPaintStrokeEdit {
+  const MPaintStrokeEdit._(this.kind, this.ids, [this.p = const []]);
+
+  /// Takes the strokes away.
+  const MPaintStrokeEdit.delete(List<int> ids) : this._(0, ids);
+
+  /// Moves, turns and scales the strokes by [m] (canvas to canvas). With
+  /// [scaleWidth], line widths scale too.
+  MPaintStrokeEdit.transform(List<int> ids, ViewTransform m, {bool scaleWidth = true})
+    : this._(1, ids, [m.a, m.b, m.c, m.d, m.tx, m.ty, scaleWidth ? 1 : 0]);
+
+  /// Moves the strokes by [by].
+  MPaintStrokeEdit.move(List<int> ids, Offset by) : this._(1, ids, [1, 0, 0, 1, by.dx, by.dy, 0]);
+
+  /// Gives the strokes a new colour.
+  MPaintStrokeEdit.recolor(List<int> ids, Color c) : this._(2, ids, [c.r, c.g, c.b, c.a]);
+
+  /// Makes the lines [factor] times as wide.
+  MPaintStrokeEdit.resize(List<int> ids, double factor) : this._(3, ids, [factor]);
+
+  /// Sets how see-through the strokes are, 0 to 1.
+  MPaintStrokeEdit.opacity(List<int> ids, double opacity) : this._(4, ids, [opacity]);
+
+  /// Pulls the part of stroke [id] near [from] over to [to]; points within
+  /// [reach] canvas pixels move, the nearest the most.
+  MPaintStrokeEdit.reshape(int id, Offset from, Offset to, double reach)
+    : this._(5, [id], [from.dx, from.dy, to.dx, to.dy, reach]);
+
+  /// Evens out wobbles, [amount] 0 to 1.
+  MPaintStrokeEdit.smooth(List<int> ids, double amount) : this._(6, ids, [amount]);
+
+  /// Puts the strokes on top of the others, or under them.
+  MPaintStrokeEdit.order(List<int> ids, {required bool toFront}) : this._(7, ids, [toFront ? 1 : 0]);
+
+  /// Adds copies of the strokes on top, moved by [by].
+  MPaintStrokeEdit.duplicate(List<int> ids, Offset by) : this._(8, ids, [by.dx, by.dy]);
+
+  final int kind;
+  final List<int> ids;
+  final List<double> p;
 }

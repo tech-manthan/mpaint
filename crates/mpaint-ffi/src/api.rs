@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use mpaint::{
     BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Edit, Engine, EngineConfig, Filter,
     FrameShow, Gradient, GradientKind, GuideKind, Guides, LayerProps, PenSample, Picture, Point,
-    PressureCurve, SelectMode, ViewTransform,
+    PressureCurve, SelectMode, VectorEdit, ViewTransform, vector,
 };
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    29
+    30
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -607,6 +607,225 @@ pub unsafe extern "C" fn mpaint_canvas_set_app_notes(
         {
             c.canvas.set_app_notes(notes);
         }
+    })
+}
+
+/// Makes `layer` a stroke layer (`on`), whose strokes can be edited after
+/// they are drawn, or a plain one again (API 30). Only an empty layer can
+/// become a stroke layer. Undoable. Returns whether the layer is now as
+/// asked.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_stroke_layer(
+    canvas: *const MpCanvas,
+    layer: u64,
+    on: bool,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        unsafe { canvas_ref(canvas) }.is_some_and(|c| c.canvas.set_stroke_layer(layer, on))
+    })
+}
+
+/// Whether `layer` is a stroke layer (API 30).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_is_stroke_layer(
+    canvas: *const MpCanvas,
+    layer: u64,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        unsafe { canvas_ref(canvas) }.is_some_and(|c| c.canvas.is_stroke_layer(layer))
+    })
+}
+
+/// Changes strokes of a stroke layer and draws it again, as one undo step
+/// (API 30). `ids` are stroke numbers from the bottom, 0 first. `p` holds 8
+/// numbers whose meaning depends on `kind`:
+///
+/// | kind | does | p |
+/// |---|---|---|
+/// | 0 | delete | |
+/// | 1 | move, turn or scale | a, b, c, d, tx, ty, then 1 to scale widths too |
+/// | 2 | recolour | r, g, b, a |
+/// | 3 | widths times | factor |
+/// | 4 | opacity | 0 to 1 |
+/// | 5 | reshape the first id | from x, from y, to x, to y, reach |
+/// | 6 | smooth | amount 0 to 1 |
+/// | 7 | to the top (p0 1) or bottom (0) | |
+/// | 8 | duplicate on top | dx, dy |
+///
+/// Returns false for an unknown kind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_edit_strokes(
+    canvas: *const MpCanvas,
+    layer: u64,
+    kind: u32,
+    ids: *const u32,
+    count: usize,
+    p: *const f32,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let ids: Vec<usize> = if ids.is_null() || count == 0 || count > 1 << 20 {
+            Vec::new()
+        } else {
+            // SAFETY: the caller gives `count` readable ids.
+            unsafe { std::slice::from_raw_parts(ids, count) }
+                .iter()
+                .map(|&i| i as usize)
+                .collect()
+        };
+        let p: [f32; 8] = if p.is_null() {
+            [0.0; 8]
+        } else {
+            // SAFETY: the caller gives 8 readable floats.
+            unsafe { std::slice::from_raw_parts(p, 8) }
+                .try_into()
+                .unwrap_or([0.0; 8])
+        };
+        let [p0, p1, p2, p3, p4, p5, p6, _] = p;
+        let edit = match kind {
+            0 => VectorEdit::Delete(ids),
+            1 => VectorEdit::Transform {
+                ids,
+                m: ViewTransform {
+                    a: p0,
+                    b: p1,
+                    c: p2,
+                    d: p3,
+                    tx: p4,
+                    ty: p5,
+                },
+                size: p6 > 0.5,
+            },
+            2 => VectorEdit::Recolor {
+                ids,
+                color: Color::rgba(p0, p1, p2, p3).sanitized(),
+            },
+            3 => VectorEdit::Resize { ids, factor: p0 },
+            4 => VectorEdit::Opacity { ids, opacity: p0 },
+            5 => VectorEdit::Reshape {
+                id: ids.first().copied().unwrap_or(usize::MAX),
+                from: Point::new(p0, p1),
+                to: Point::new(p2, p3),
+                reach: p4,
+            },
+            6 => VectorEdit::Smooth { ids, amount: p0 },
+            7 => VectorEdit::Order {
+                ids,
+                front: p0 > 0.5,
+            },
+            8 => VectorEdit::Duplicate {
+                ids,
+                offset: Point::new(p0, p1),
+            },
+            _ => return false,
+        };
+        c.canvas.edit_strokes(layer, edit);
+        true
+    })
+}
+
+/// A stroke layer's strokes, bottom first, as floats in `buf` (API 30):
+/// for each, `erase` (0 or 1), r, g, b, a, the brush radius, the number of
+/// points n, then n x, y pairs (at most `max_points`, evenly picked along
+/// the line). Returns how many floats that takes; nothing is written if
+/// `len` is smaller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_stroke_outlines(
+    canvas: *const MpCanvas,
+    layer: u64,
+    max_points: u32,
+    buf: *mut f32,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return 0;
+        };
+        let mut out = Vec::new();
+        for s in c.canvas.strokes(layer) {
+            let pts = s.outline(max_points.clamp(2, 4096) as usize);
+            out.extend([
+                if s.erase { 1.0 } else { 0.0 },
+                s.color.r,
+                s.color.g,
+                s.color.b,
+                s.color.a,
+                s.brush.radius,
+                pts.len() as f32,
+            ]);
+            for p in pts {
+                out.extend([p.x, p.y]);
+            }
+        }
+        if !buf.is_null() && len >= out.len() {
+            // SAFETY: the caller gives `len` writable floats.
+            unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), buf, out.len()) };
+        }
+        out.len()
+    })
+}
+
+/// The topmost paint stroke within `tolerance` pixels of (x, y) on a
+/// stroke layer, or -1 (API 30).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_stroke_at(
+    canvas: *const MpCanvas,
+    layer: u64,
+    x: f32,
+    y: f32,
+    tolerance: f32,
+) -> i32 {
+    guard(-1, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return -1;
+        };
+        vector::hit(&c.canvas.strokes(layer), Point::new(x, y), tolerance).map_or(-1, |i| i as i32)
+    })
+}
+
+/// The paint strokes of a stroke layer mostly inside the polygon of
+/// `count` x, y pairs, written to `out` (API 30). Returns how many there
+/// are; only the first `len` are written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_strokes_in_lasso(
+    canvas: *const MpCanvas,
+    layer: u64,
+    xy: *const f32,
+    count: usize,
+    out: *mut u32,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return 0;
+        };
+        if xy.is_null() || !(3..=1 << 22).contains(&count) {
+            return 0;
+        }
+        // SAFETY: the caller gives `2 * count` readable floats.
+        let flat = unsafe { std::slice::from_raw_parts(xy, count * 2) };
+        let poly: Vec<Point> = flat
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[x, y]| Point::new(*x, *y))
+            .collect();
+        let ids = vector::in_lasso(&c.canvas.strokes(layer), &poly);
+        if !out.is_null() {
+            for (k, i) in ids.iter().take(len).enumerate() {
+                // SAFETY: k < len, which the caller gives writable.
+                unsafe { out.add(k).write(*i as u32) };
+            }
+        }
+        ids.len()
     })
 }
 
@@ -2129,7 +2348,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 86] = [
+    let list: [*const c_void; 92] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2216,6 +2435,12 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_set_wrap as *const c_void,
         mpaint_canvas_app_notes as *const c_void,
         mpaint_canvas_set_app_notes as *const c_void,
+        mpaint_canvas_set_stroke_layer as *const c_void,
+        mpaint_canvas_is_stroke_layer as *const c_void,
+        mpaint_canvas_edit_strokes as *const c_void,
+        mpaint_canvas_stroke_outlines as *const c_void,
+        mpaint_canvas_stroke_at as *const c_void,
+        mpaint_canvas_strokes_in_lasso as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2285,7 +2510,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 86);
+        assert_eq!(mpaint_symbols(), 92);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

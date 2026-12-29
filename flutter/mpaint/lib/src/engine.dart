@@ -519,6 +519,7 @@ class MPaintCanvas {
               alphaLocked: out.ref.alphaLocked,
               mask: out.ref.mask,
               group: out.ref.group,
+              strokes: _n.isStrokeLayer(handle, out.ref.id),
             ),
       ];
     } finally {
@@ -532,6 +533,95 @@ class MPaintCanvas {
   void renameLayer(int id, String name) {
     _check();
     _n.withUtf8(name, (s, len) => _n.setLayerName(handle, id, s, len));
+  }
+
+  /// Makes [layer] a stroke layer, whose strokes are kept so they can be
+  /// moved, reshaped, recoloured, resized or deleted after they are drawn
+  /// ([editStrokes]), or a plain layer again. Only an empty layer can become
+  /// one. Fill, filters, liquify and clearing a selection on a stroke layer
+  /// make it a plain layer; smudge and clone don't work on it. Undoable.
+  /// Returns whether the layer is now as asked.
+  bool setStrokeLayer(int layer, bool on) {
+    _check();
+    return _n.setStrokeLayer(handle, layer, on);
+  }
+
+  /// A stroke layer's strokes, bottom first, with at most [maxPoints] points
+  /// each along their lines. Empty for a plain layer.
+  List<MPaintStrokeOutline> strokeOutlines(int layer, {int maxPoints = 64}) {
+    _check();
+    final need = _n.strokeOutlines(handle, layer, maxPoints, nullptr, 0);
+    if (need == 0) return const [];
+    final buf = calloc<Float>(need);
+    try {
+      final got = _n.strokeOutlines(handle, layer, maxPoints, buf, need);
+      if (got > need) return const [];
+      final out = <MPaintStrokeOutline>[];
+      var i = 0;
+      while (i + 7 <= got) {
+        final n = buf[i + 6].toInt();
+        if (i + 7 + n * 2 > got) break;
+        out.add(
+          MPaintStrokeOutline(
+            erase: buf[i] > 0.5,
+            color: Color.from(alpha: buf[i + 4], red: buf[i + 1], green: buf[i + 2], blue: buf[i + 3]),
+            radius: buf[i + 5],
+            points: [for (var k = 0; k < n; k++) Offset(buf[i + 7 + k * 2], buf[i + 8 + k * 2])],
+          ),
+        );
+        i += 7 + n * 2;
+      }
+      return out;
+    } finally {
+      calloc.free(buf);
+    }
+  }
+
+  /// The topmost paint stroke of a stroke layer within [tolerance] canvas
+  /// pixels of [at] (plus its own half width), or null.
+  int? strokeAt(int layer, Offset at, {double tolerance = 8}) {
+    _check();
+    final i = _n.strokeAt(handle, layer, at.dx, at.dy, tolerance);
+    return i < 0 ? null : i;
+  }
+
+  /// The paint strokes of a stroke layer mostly inside [outline].
+  List<int> strokesInLasso(int layer, List<Offset> outline) {
+    _check();
+    if (outline.length < 3) return const [];
+    final pts = calloc<Float>(outline.length * 2);
+    final out = calloc<Uint32>(4096);
+    try {
+      for (var i = 0; i < outline.length; i++) {
+        pts[i * 2] = outline[i].dx;
+        pts[i * 2 + 1] = outline[i].dy;
+      }
+      final n = _n.strokesInLasso(handle, layer, pts, outline.length, out, 4096);
+      return [for (var i = 0; i < n && i < 4096; i++) out[i]];
+    } finally {
+      calloc.free(pts);
+      calloc.free(out);
+    }
+  }
+
+  /// Changes strokes of a stroke layer ([ids] count from the bottom
+  /// stroke, 0) and draws the layer again, as one undo step.
+  void editStrokes(int layer, MPaintStrokeEdit edit) {
+    _check();
+    final ids = calloc<Uint32>(edit.ids.isEmpty ? 1 : edit.ids.length);
+    final p = calloc<Float>(8);
+    try {
+      for (var i = 0; i < edit.ids.length; i++) {
+        ids[i] = edit.ids[i];
+      }
+      for (var i = 0; i < 8 && i < edit.p.length; i++) {
+        p[i] = edit.p[i];
+      }
+      _n.editStrokes(handle, layer, edit.kind, ids, edit.ids.length, p);
+    } finally {
+      calloc.free(ids);
+      calloc.free(p);
+    }
   }
 
   /// The app's own notes kept with the drawing in `.mpaint` files, such as

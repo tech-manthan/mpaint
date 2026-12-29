@@ -39,6 +39,7 @@ pub mod smoothing;
 pub mod stroke;
 pub mod symmetry;
 pub mod tile;
+pub mod vector;
 pub mod view;
 
 pub use blend::BlendMode;
@@ -56,4 +57,5 @@ pub use smoothing::Smoother;
 pub use stroke::{StrokeBuilder, StrokeOptions};
 pub use symmetry::{Symmetry, SymmetryKind, wrap_around};
 pub use tile::{TILE_SIZE, TileCoord};
+pub use vector::{VectorEdit, VectorStroke};
 pub use view::ViewTransform;
