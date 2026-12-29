@@ -75,6 +75,31 @@ and the Dart tables.
   looking at one layer or the whole picture. It respects the selection and
   alpha lock.
 - `canvas.pick_color(x, y)` returns the colour under a point.
+- `canvas.set_fill_gap(pixels)` makes fills treat gaps in lines up to that
+  wide as closed, so colour doesn't leak out of a shape whose outline
+  doesn't quite meet. The fill still reaches right up to the real lines.
+  0 is an ordinary fill. Flutter: `canvas.fillGap = 6`.
+
+## Wet paint
+
+`canvas.begin_wet(layer, wetness)` makes the next stroke real wet paint:
+water and pigment spread, mix with the paint under them and settle into
+the paper grain, keep moving for a moment after the stroke, then dry with
+darker edges. The whole stroke, drying included, is one undo step. Any
+other change dries it at once. Flutter: `canvas.beginStroke(wet: 0.8)`;
+`MPaintCanvasView(wet: …)` does it for every stroke.
+
+## Stroke layers
+
+`canvas.set_stroke_layer(layer, true)` turns a layer into one that keeps its
+strokes. `canvas.strokes(layer)` lists them, `stroke_at` and
+`strokes_in_lasso` find them, and `edit_strokes(layer, VectorEdit::…)`
+deletes, moves, turns, scales, recolours, resizes, changes opacity, bends
+(`Reshape`), smooths, reorders or duplicates them. Each edit redraws the
+layer with the real brush and is one undo step. The strokes are saved in
+`.mpaint` files. A pixel edit (fill, filter, smudge) turns the layer back
+into a plain one, after the app has asked. Flutter: `setStrokeLayer`,
+`strokeOutlines`, `strokeAt`, `strokesInLasso`, `editStrokes`.
 
 ## Adjustments, filters and gradients
 
@@ -118,6 +143,8 @@ canvas with a few strokes is small.
 
 - `select_lasso(points, SelectMode::Replace | Add | Subtract)`,
   `select_wand(layer, x, y, tolerance, all_layers, mode)` (magic wand),
+  `select_color_range(layer, x, y, tolerance, all_layers, mode)` (the
+  tapped colour everywhere, soft-edged),
   `select_all()`, `invert_selection()`, `deselect()`, `selection()`.
 - `feather_selection(radius)` softens the edge.
 - While something is selected, strokes, fill and clear stay inside it.
@@ -171,6 +198,10 @@ way the stroke follows the nearest guide direction. In Flutter,
 | `.psd` | Photoshop: layers, names, blend modes, clipping, alpha lock. |
 | `.png`, `.jpg` | The flattened picture. `save_with(path, transparent)` leaves out the background in a PNG. |
 
+`canvas.export_layers("layers.zip")` writes every layer as its own
+full-size, see-through PNG, named by its place and name, for game engines
+and motion tools. Flutter: `await canvas.exportLayers(path)`.
+
 `engine.open` reads `.mpaint` and `.ora`. In Flutter, `await canvas.save`
 and `await engine.openCanvas` run on a background isolate.
 
@@ -183,6 +214,12 @@ layers themselves don't change; `set_frames(None)` shows them as before.
 `canvas.export_animation("walk.gif", &frames, &always, fps, max_side)`
 saves a looping GIF; a folder path gets `frame_000000.jpg` and on, which
 `MPaintTimelapse.encodeVideo` turns into an MP4 on phones and Macs.
+`.png` gives an animated PNG, `.zip` numbered PNGs and `.pdf` a flipbook.
+
+Sound: `MPaintSound.play(path)` and `stop()` play a sound with the frames on
+Android, iOS and macOS, `MPaintSound.info(path)` gives its length and a wave
+to draw, and `encodeVideo(audio: path, audioStart: offset)` puts it into
+the MP4.
 
 ## Timelapse
 
@@ -197,6 +234,13 @@ and skips a frame rather than slowing drawing down. Starting again in the
 same folder carries on from the last frame. In Flutter,
 `MPaintTimelapse.encodeVideo` turns the frames into an MP4 on Android, iOS
 and macOS.
+
+## Mirrored view
+
+`MPaintCanvasViewState.flipView()` shows the drawing mirrored left to right
+and back; `flipped` says which. Only the screen changes, so strokes still
+land where the pen is, and fitting the view keeps the mirror. Artists use
+it to see mistakes the eye has got used to.
 
 ## Platforms
 

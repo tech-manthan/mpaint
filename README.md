@@ -19,10 +19,16 @@ drawing app built on it.
   airbrush, texture), or your own: size, hardness, flow, spacing, pressure
   curves, angle, roundness, tilt, paper grain, scatter, jitter and turning
   with the stroke. Smoothing, stroke prediction, eraser and smudge.
+- **Wet paint:** watercolour that keeps moving after the stroke, spreads,
+  mixes with the paint under it and dries with darker edges.
+- **Stroke layers:** a layer that keeps each stroke, so lines can be picked,
+  moved, bent, recoloured, resized, smoothed or deleted later, at full
+  brush quality.
 - **Layers:** up to the memory you allow, each stored as 256 by 256 tiles
   that exist only where you painted. Opacity, 27 blend modes, hide, move,
   duplicate, clipping masks and alpha lock.
-- **Tools:** fill, colour picker, lasso selection (add, subtract), move,
+- **Tools:** fill (it can close small gaps in line art), colour picker,
+  lasso, magic wand and colour range selection (add, subtract), move,
   turn, scale and flip a layer or a selection, unlimited undo within a
   memory limit.
 - **Drawing aids:** symmetry (mirror, four-way, radial, kaleidoscope),
@@ -30,7 +36,8 @@ drawing app built on it.
   and guides (grid, isometric, one- and two-point perspective) that strokes
   can snap to.
 - **Files:** the `.mpaint` project file, OpenRaster `.ora` and Photoshop
-  `.psd` with layers, PNG and JPEG. A timelapse recorder writes frames as
+  `.psd` with layers, PNG and JPEG, each layer as its own PNG, animation as
+  GIF, APNG or MP4 with sound. A timelapse recorder writes frames as
   you draw; the Flutter package turns them into a video on Android, iOS and
   macOS.
 - **GPU:** [wgpu](https://wgpu.rs) on Metal, Vulkan, DirectX 12 or OpenGL ES
