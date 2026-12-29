@@ -7,7 +7,7 @@ use std::io::Write;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-use crate::{AnimationFrame, FormatError};
+use crate::{AnimationFrame, Document, FormatError};
 
 fn zlib(data: &[u8]) -> Result<Vec<u8>, FormatError> {
     let mut z = ZlibEncoder::new(Vec::new(), Compression::new(6));
@@ -220,10 +220,110 @@ pub fn encode_png_frames_zip(frames: &[AnimationFrame]) -> Result<Vec<u8>, Forma
         .into_inner())
 }
 
+/// Every layer of `doc` as its own full-size, see-through PNG in a zip,
+/// bottom layer first, named by its place and name (`01 Sketch.png`), for
+/// game engines, motion and web tools. Layer opacity is applied; blend
+/// modes, masks and clipping are not, since each layer stands alone.
+pub fn encode_layers_zip(doc: &Document) -> Result<Vec<u8>, FormatError> {
+    if doc.layers.is_empty() {
+        return Err(FormatError::Invalid("no layers".into()));
+    }
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut used = std::collections::HashSet::new();
+    for (i, layer) in doc.layers.iter().enumerate() {
+        let clean: String = layer
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_control() || "\\/:*?\"<>|".contains(c) {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .take(60)
+            .collect();
+        let clean = clean.trim();
+        let mut name = format!(
+            "{:02} {}{}.png",
+            i + 1,
+            if clean.is_empty() { "Layer" } else { clean },
+            if layer.visible { "" } else { " (hidden)" }
+        );
+        while !used.insert(name.to_lowercase()) {
+            name = format!("{} (2).png", name.trim_end_matches(".png"));
+        }
+        let op = layer.opacity.clamp(0.0, 1.0);
+        let png = crate::ora::png_rows(doc.width, doc.height, |y, buf| {
+            for (x, d) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let p = layer.pixel(x as u32, y);
+                let a = p[3];
+                let un = |c: u8| {
+                    if a == 0 {
+                        0
+                    } else {
+                        ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8
+                    }
+                };
+                let out_a = (f32::from(a) * op).round() as u8;
+                d.copy_from_slice(&[un(p[0]), un(p[1]), un(p[2]), out_a]);
+            }
+        })?;
+        zip.start_file(name, opts)
+            .map_err(|e| FormatError::Invalid(e.to_string()))?;
+        zip.write_all(&png)?;
+    }
+    Ok(zip
+        .finish()
+        .map_err(|e| FormatError::Invalid(e.to_string()))?
+        .into_inner())
+}
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn set_pixel(l: &mut crate::LayerData, x: u32, y: u32, p: [u8; 4]) {
+        use mpaint_core::{TILE_SIZE, TileCoord};
+        let t = l
+            .tiles
+            .entry(TileCoord::new(
+                (x / TILE_SIZE) as i32,
+                (y / TILE_SIZE) as i32,
+            ))
+            .or_insert_with(|| vec![0; crate::TILE_BYTES]);
+        let i = (((y % TILE_SIZE) * TILE_SIZE + x % TILE_SIZE) * 4) as usize;
+        t[i..i + 4].copy_from_slice(&p);
+    }
+
+    #[test]
+    fn layers_zip_has_one_named_png_per_layer() {
+        use crate::LayerData;
+        use mpaint_core::Color;
+        let mut doc = Document::new(40, 20, Color::WHITE);
+        let mut a = LayerData::new("Sketch");
+        set_pixel(&mut a, 3, 4, [100, 0, 0, 200]);
+        let mut b = LayerData::new("In/k");
+        b.opacity = 0.5;
+        b.visible = false;
+        set_pixel(&mut b, 5, 6, [0, 0, 255, 255]);
+        doc.layers = vec![a, b];
+        let bytes = encode_layers_zip(&doc).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let names: Vec<String> = (0..z.len())
+            .map(|i| z.by_index(i).unwrap().name().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["01 Sketch.png", "02 In_k (hidden).png"]);
+        let mut png = Vec::new();
+        std::io::Read::read_to_end(&mut z.by_index(1).unwrap(), &mut png).unwrap();
+        let (w, h, px) = crate::ora::decode_png(&png).unwrap();
+        assert_eq!((w, h), (40, 20));
+        let i = ((6 * 40 + 5) * 4) as usize;
+        assert_eq!(&px[i..i + 4], &[0, 0, 255, 128]);
+    }
 
     fn frame(w: u32, h: u32, c: [u8; 4]) -> AnimationFrame {
         AnimationFrame {

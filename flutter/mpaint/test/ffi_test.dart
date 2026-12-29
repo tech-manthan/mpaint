@@ -619,7 +619,7 @@ void main() {
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 
-  test('a fill can close gaps, and colour range selects matching colour anywhere', () {
+  test('a fill can close gaps, colour range selects a colour anywhere, layers export', () async {
     final engine = MPaintEngine.init();
     final c = engine.newCanvas(width: 120, height: 80, background: const Color(0xFFFFFFFF));
     final top = c.addLayer();
@@ -654,6 +654,11 @@ void main() {
     expect(g(100, 40), 255, reason: 'not outside, though the box has a gap');
     c.selectColorRange(const Offset(35, 40));
     expect(c.selectionOutlines(), isNotEmpty);
+    final out = '${Directory.systemTemp.createTempSync('mp-layers').path}/layers.zip';
+    await c.exportLayers(out);
+    final zip = File(out).readAsBytesSync();
+    expect(zip.sublist(0, 2), [0x50, 0x4B], reason: 'a zip');
+    expect(String.fromCharCodes(zip).contains('.png'), isTrue);
     c.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);

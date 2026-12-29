@@ -267,6 +267,31 @@ pub unsafe extern "C" fn mpaint_canvas_save(
     })
 }
 
+/// Writes every layer as its own see-through PNG in a zip at `path`
+/// (API 30). False on failure, with the reason in `mpaint_last_error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_export_layers(
+    canvas: *const MpCanvas,
+    path: *const c_char,
+    len: usize,
+) -> bool {
+    guard(false, || {
+        // SAFETY: as documented.
+        let (Some(c), Some(path)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(path, len) })
+        else {
+            set_error("no canvas or bad path");
+            return false;
+        };
+        match c.canvas.export_layers(path) {
+            Ok(()) => true,
+            Err(e) => {
+                set_error(e.to_string());
+                false
+            }
+        }
+    })
+}
+
 /// Shows only `count` layers (API 23), an animation's frames: `ids`, each
 /// with an opacity in `opacity` and an onion-skin tint of four floats (r,
 /// g, b, amount) in `tints` (or null for none). The layers don't change.
@@ -2405,7 +2430,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 95] = [
+    let list: [*const c_void; 96] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2501,6 +2526,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_begin_wet as *const c_void,
         mpaint_canvas_select_color_range as *const c_void,
         mpaint_canvas_set_fill_gap as *const c_void,
+        mpaint_canvas_export_layers as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2570,7 +2596,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 95);
+        assert_eq!(mpaint_symbols(), 96);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

@@ -319,6 +319,22 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     }
   }
 
+  bool _flipped = false;
+
+  /// Whether the view is shown mirrored left to right.
+  bool get flipped => _flipped;
+
+  /// Mirrors the view left to right around the middle of the screen, or
+  /// back. Only the screen changes, not the drawing: a fresh look shows
+  /// mistakes the eye has got used to.
+  void flipView() {
+    if (_physical.isEmpty) return;
+    _flipped = !_flipped;
+    _setView(_view.then(_mirror));
+  }
+
+  ViewTransform get _mirror => ViewTransform(-1, 0, 0, 1, _physical.width, 0);
+
   /// Fits the whole canvas in the view again.
   void fit() {
     _userMoved = false;
@@ -396,7 +412,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       area,
       margin: 12 * _dpr,
     );
-    _setView(ViewTransform(t.a, t.b, t.c, t.d, t.tx + p.left, t.ty + p.top));
+    final fitted = ViewTransform(t.a, t.b, t.c, t.d, t.tx + p.left, t.ty + p.top);
+    _setView(_flipped ? fitted.then(_mirror) : fitted);
   }
 
   void _ensureTarget(Size physical) {

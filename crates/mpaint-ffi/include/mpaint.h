@@ -132,6 +132,8 @@ void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size
 /* Colour range (API 30): every pixel of the tapped colour anywhere, soft-edged; arguments as select_wand. */
 void mpaint_canvas_select_color_range(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance,
                                       bool all_layers, uint32_t mode);
+/* Every layer as its own see-through PNG in a zip (API 30); false on failure. */
+bool mpaint_canvas_export_layers(const MpCanvas *canvas, const char *path, size_t len);
 /* Fills close gaps in lines up to `pixels` wide (API 30); 0 is an ordinary fill. */
 void mpaint_canvas_set_fill_gap(const MpCanvas *canvas, uint32_t pixels);
 void mpaint_canvas_begin_wet(const MpCanvas *canvas, uint64_t layer, float wetness);

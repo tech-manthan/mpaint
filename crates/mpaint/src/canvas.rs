@@ -814,6 +814,18 @@ impl Canvas {
         Ok(vec![path.to_path_buf()])
     }
 
+    /// Writes every layer as its own full-size, see-through PNG, all in one
+    /// zip at `path`, bottom layer first and named by place and name.
+    pub fn export_layers(&self, path: impl AsRef<Path>) -> Result<(), Error> {
+        let path = path.as_ref();
+        let bytes = mpaint_format::encode_layers_zip(&self.document()?)?;
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        std::fs::write(&part, bytes)?;
+        std::fs::rename(&part, path)?;
+        Ok(())
+    }
+
     /// Saves the drawing by the path's extension: `.mpaint`, `.ora`, `.psd`,
     /// `.png`, `.jpg`, `.tif` or `.pdf` (the last two at 300 dots per inch). The render thread is busy only while tiles are read back;
     /// compressing and writing happen on the calling thread, so call this

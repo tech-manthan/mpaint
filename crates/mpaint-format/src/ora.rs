@@ -96,7 +96,11 @@ fn esc(s: &str) -> String {
 
 /// Encodes a PNG straight from rows, so a full-canvas background never
 /// needs a whole image in memory.
-fn png_rows(w: u32, h: u32, mut row: impl FnMut(u32, &mut [u8])) -> Result<Vec<u8>, FormatError> {
+pub(crate) fn png_rows(
+    w: u32,
+    h: u32,
+    mut row: impl FnMut(u32, &mut [u8]),
+) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, w, h);
@@ -391,7 +395,7 @@ fn parse_stack(xml: &[u8]) -> Result<Stack, FormatError> {
     Ok((w, h, layers, kept))
 }
 
-fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), FormatError> {
+pub(crate) fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), FormatError> {
     let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);

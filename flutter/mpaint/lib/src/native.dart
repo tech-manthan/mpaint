@@ -347,6 +347,11 @@ class Native {
             Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool, Uint32),
             void Function(Pointer<Void>, int, double, double, int, bool, int)
           >('mpaint_canvas_select_color_range'),
+      exportLayers = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Pointer<Utf8>, Size),
+            bool Function(Pointer<Void>, Pointer<Utf8>, int)
+          >('mpaint_canvas_export_layers'),
       setFillGap = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_fill_gap',
       ),
@@ -581,6 +586,7 @@ class Native {
   final void Function(Pointer<Void>, int, double) beginWet;
   final void Function(Pointer<Void>, int, double, double, int, bool, int) selectColorRange;
   final void Function(Pointer<Void>, int) setFillGap;
+  final bool Function(Pointer<Void>, Pointer<Utf8>, int) exportLayers;
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;
   final void Function(Pointer<Void>, Pointer<Utf8>, int) setAppNotes;

@@ -316,3 +316,8 @@ API; every change is listed here.
   soft edge. C API `mpaint_canvas_set_fill_gap` and
   `mpaint_canvas_select_color_range`; Dart `MPaintCanvas.fillGap` and
   `selectColorRange`.
+- Export each layer as its own full-size, see-through PNG in one zip
+  (`mpaint_format::encode_layers_zip`, `Canvas::export_layers`, C API
+  `mpaint_canvas_export_layers`, Dart `MPaintCanvas.exportLayers`).
+- `MPaintCanvasView` can mirror the view left to right (`flipView`,
+  `flipped`); only the screen changes, and a fit keeps the mirror.

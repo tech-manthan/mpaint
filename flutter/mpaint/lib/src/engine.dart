@@ -658,6 +658,26 @@ class MPaintCanvas {
     }
   }
 
+  /// Writes every layer as its own full-size, see-through PNG, all in one
+  /// zip at [path], bottom layer first and named by place and name, for
+  /// game engines, motion and web tools. Runs on a background isolate.
+  /// Throws [MPaintException].
+  Future<void> exportLayers(String path) async {
+    _check();
+    final address = handle.address;
+    _saving++;
+    try {
+      await Isolate.run(() {
+        final n = Native.instance;
+        final ok = n.withUtf8(path, (s, len) => n.exportLayers(Pointer<Void>.fromAddress(address), s, len));
+        if (!ok) throw MPaintException(n.error);
+      });
+    } finally {
+      _saving--;
+      if (_saving == 0 && _disposeWhenSaved) _free();
+    }
+  }
+
   /// Shows only [frames] (an animation's frames), each with its opacity
   /// and onion-skin tint, instead of the visible layers. The layers don't
   /// change; null shows them as they are again.
