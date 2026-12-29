@@ -78,7 +78,8 @@ canvas.edit(layer, Edit::Picture(Picture { x, y, width, height, rgba }));
 
 Filters: `HueSaturation`, `BrightnessContrast`, `Levels`, `Curves`,
 `ColorBalance`, `GradientMap`, `Invert`, `Blur`, `MotionBlur`, `Sharpen`
-and `Noise`. Each runs on the CPU over the whole layer, stays inside the
+and `Noise`; effects `Pixelate`, `Halftone`, `Glitch`, `Bloom`, `Posterize`
+and `Pattern` (stripes, dots, checks, grid, crosshatch). Each runs on the CPU over the whole layer, stays inside the
 selection, keeps an alpha-locked layer's shape and is one undo step. A
 gradient is linear, radial or sweep; a picture is straight RGBA8 laid over
 the layer. In Flutter: `canvas.applyFilter(MPaintFilter.blur(4))`,
