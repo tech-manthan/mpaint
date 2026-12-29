@@ -1832,6 +1832,24 @@ pub unsafe extern "C" fn mpaint_canvas_begin_clone(
     })
 }
 
+/// Starts a wet paint stroke (API 30): watercolour that spreads, runs to
+/// its edges and dries over a few seconds. `wetness` 0 to 1. The paint
+/// becomes one undo step when it dries, or at once when anything else is
+/// done to the drawing. Not on stroke layers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_begin_wet(
+    canvas: *const MpCanvas,
+    layer: u64,
+    wetness: f32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.begin_wet(layer, wetness);
+        }
+    })
+}
+
 /// Wrap-around for seamless tiles (API 28): strokes come back in at the
 /// far edge and the view repeats the drawing on every side.
 #[unsafe(no_mangle)]
@@ -2348,7 +2366,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 92] = [
+    let list: [*const c_void; 93] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2441,6 +2459,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_stroke_outlines as *const c_void,
         mpaint_canvas_stroke_at as *const c_void,
         mpaint_canvas_strokes_in_lasso as *const c_void,
+        mpaint_canvas_begin_wet as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2510,7 +2529,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 92);
+        assert_eq!(mpaint_symbols(), 93);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

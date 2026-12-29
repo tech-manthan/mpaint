@@ -291,3 +291,12 @@ API; every change is listed here.
   `_strokes_in_lasso`; Dart `MPaintCanvas.setStrokeLayer`, `editStrokes`
   (`MPaintStrokeEdit`), `strokeOutlines`, `strokeAt`, `strokesInLasso` and
   `MPaintLayer.strokes`.
+- Wet paint: watercolour that keeps moving after it goes down. Pigment
+  spreads through wet paper, runs out to the drying edges so they come out
+  darker, settles into the paper grain, and mixes with strokes made while
+  it is wet; the water dries over a few seconds (`mpaint_core::WetPaint`,
+  `Canvas::begin_wet`). It runs on the CPU over a window round the wet
+  area, at half size on large canvases, and becomes one undo step once
+  dry, or at once when anything else changes the drawing. C API
+  `mpaint_canvas_begin_wet`; Dart `beginStroke(wet:)` and
+  `MPaintCanvasView(wet:)`.

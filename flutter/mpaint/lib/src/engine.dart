@@ -902,7 +902,13 @@ class MPaintCanvas {
   ///
   /// With [cloneFrom], the stroke copies paint from that far away instead:
   /// each dab takes the layer's pixels at its own place minus [cloneFrom].
-  void beginStroke({int? layer, bool erase = false, bool smudge = false, Offset? cloneFrom}) {
+  ///
+  /// With [wet] (0 to 1, how much water the brush carries), the paint is
+  /// wet watercolour: it keeps spreading, runs to its edges and dries over a
+  /// few seconds, and strokes made while it is wet mix with it. It becomes
+  /// one undo step once dry, or at once when anything else is done to the
+  /// drawing. Not on stroke layers.
+  void beginStroke({int? layer, bool erase = false, bool smudge = false, Offset? cloneFrom, double? wet}) {
     _check();
     _stroking = true;
     final id = layer ?? _firstLayerId();
@@ -912,6 +918,8 @@ class MPaintCanvas {
       _n.beginClone(handle, id, cloneFrom.dx, cloneFrom.dy);
     } else if (smudge) {
       _n.beginSmudge(handle, id);
+    } else if (wet != null) {
+      _n.beginWet(handle, id, wet);
     } else {
       _n.beginStroke(handle, id);
     }

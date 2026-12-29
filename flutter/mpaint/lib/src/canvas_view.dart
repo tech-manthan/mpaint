@@ -35,6 +35,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.penOnly = false,
     this.eraser = false,
     this.smudge = false,
+    this.wet,
     this.cloneFrom,
     this.onPick,
     this.onPickEnd,
@@ -75,6 +76,10 @@ class MPaintCanvasView extends StatefulWidget {
 
   /// Strokes smudge the paint under the brush instead of painting.
   final bool smudge;
+
+  /// Strokes are wet watercolour that flows and dries, with this much
+  /// water (0 to 1); see [MPaintCanvas.beginStroke].
+  final double? wet;
 
   /// The clone tool: when set, it is called with the canvas point where
   /// each stroke starts and gives how far away (that point minus the
@@ -561,6 +566,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         erase: erase,
         smudge: widget.smudge && !erase,
         cloneFrom: erase ? null : widget.cloneFrom?.call(_toCanvas.apply(e.localPosition * _dpr)),
+        wet: erase || widget.smudge ? null : widget.wet,
       );
       _push(e);
       if (widget.onHoldPick != null) {

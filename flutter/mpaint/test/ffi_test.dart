@@ -591,4 +591,31 @@ void main() {
     c.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('wet paint shows at once and is kept as one step when dry', () async {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 200, height: 120, background: const Color(0xFFFFFFFF));
+    c.setBrushPreset(BrushPreset.watercolour);
+    c.color = const Color(0xFF2040C0);
+    final steps = c.stats.undoSteps;
+    c.beginStroke(wet: 0.9);
+    final v = Float32List(sampleStride * 30);
+    for (var i = 0; i < 30; i++) {
+      v.setAll(i * sampleStride, [30.0 + i * 5, 60, 1, 0, 0, i * 4.0, 0]);
+    }
+    c.pushSamples(v);
+    c.endStroke();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    var px = c.snapshot();
+    expect(px[(60 * 200 + 100) * 4], lessThan(250), reason: 'shows while wet');
+    for (var i = 0; i < 150 && c.stats.undoSteps == steps; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(c.stats.undoSteps, steps + 1);
+    c.undo();
+    px = c.snapshot();
+    expect(px[(60 * 200 + 100) * 4], 255);
+    c.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

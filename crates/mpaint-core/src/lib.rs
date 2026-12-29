@@ -41,6 +41,7 @@ pub mod symmetry;
 pub mod tile;
 pub mod vector;
 pub mod view;
+pub mod wet;
 
 pub use blend::BlendMode;
 pub use brush::{Brush, BrushCategory, BrushPreset, PressureCurve};
@@ -59,3 +60,4 @@ pub use symmetry::{Symmetry, SymmetryKind, wrap_around};
 pub use tile::{TILE_SIZE, TileCoord};
 pub use vector::{VectorEdit, VectorStroke};
 pub use view::ViewTransform;
+pub use wet::WetPaint;

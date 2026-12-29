@@ -9,7 +9,8 @@ use crossbeam_channel::{Receiver, Sender};
 use mpaint_core::selection::Selection;
 use mpaint_core::{
     Assist, Brush, Color, Edit, Filter, Guides, Liquify, LiquifyMode, PenSample, PixelRect, Shape,
-    StrokeBuilder, StrokeOptions, Symmetry, VectorEdit, VectorStroke, ViewTransform, vector,
+    StrokeBuilder, StrokeOptions, Symmetry, VectorEdit, VectorStroke, ViewTransform, WetPaint,
+    vector,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -118,13 +119,19 @@ enum StrokeMode {
     Smudge,
     /// Copies paint from this many whole pixels away (dab minus source).
     Clone(i32, i32),
+    /// Wet paint that keeps moving and dries (see `mpaint_core::wet`), with
+    /// this much water in percent.
+    Wet(u8),
 }
 
 impl StrokeMode {
     /// Smudge and clone dabs read the layer as they go, so they get no
     /// mirrored or wrapped copies.
     fn reads_layer(self) -> bool {
-        matches!(self, StrokeMode::Smudge | StrokeMode::Clone(..))
+        matches!(
+            self,
+            StrokeMode::Smudge | StrokeMode::Clone(..) | StrokeMode::Wet(_)
+        )
     }
 }
 
@@ -360,6 +367,7 @@ impl Canvas {
             timelapse: None,
             frame_due: false,
             liquify: None,
+            wet: None,
             guides: Guides::default(),
             assist: None,
             pixels: None,
@@ -486,6 +494,24 @@ impl Canvas {
     /// Starts a clone stroke on a layer: the current brush's shape copies
     /// the layer's paint from `offset` pixels away (dab position minus
     /// source, rounded to whole pixels), by its flow and pressure. Undoable.
+    /// Starts a wet paint stroke: the paint keeps spreading, runs to its
+    /// edges and dries over a few seconds after it goes down, and strokes
+    /// made while it is wet mix with it. `wetness` (0 to 1) is how much
+    /// water the brush carries. All paint put down while the layer is wet
+    /// becomes one undo step once it dries (or at once, when anything else
+    /// is done to the drawing). Not on stroke layers.
+    pub fn begin_wet(&self, layer: LayerId, wetness: f32) {
+        let w = if wetness.is_finite() {
+            wetness.clamp(0.05, 1.0)
+        } else {
+            0.7
+        };
+        self.send(Command::BeginStroke(
+            layer,
+            StrokeMode::Wet((w * 100.0) as u8),
+        ));
+    }
+
     pub fn begin_clone(&self, layer: LayerId, offset: [f32; 2]) {
         let fix = |v: f32| {
             if v.is_finite() {
@@ -1087,6 +1113,8 @@ struct Worker {
     frame_due: bool,
     /// A liquify in progress: its layer, the warp and the part not yet shown.
     liquify: Option<(LayerId, Liquify, Option<PixelRect>)>,
+    /// Wet paint still moving: its layer, the paint and when it last moved.
+    wet: Option<(LayerId, WetPaint, Instant)>,
 }
 
 impl Worker {
@@ -1095,8 +1123,9 @@ impl Worker {
             // Wait for work. If the last frame couldn't be shown (the surface
             // wasn't ready), only wait a moment and try again, so a frame is
             // never held back until the next input.
-            let first = if self.dirty && self.target.is_some() {
-                match self.rx.recv_timeout(Duration::from_millis(4)) {
+            let first = if (self.dirty && self.target.is_some()) || self.wet.is_some() {
+                let wait = if self.dirty { 4 } else { 30 };
+                match self.rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(c) => Some(c),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
@@ -1121,6 +1150,7 @@ impl Worker {
             }
             self.flush_dabs();
             self.flush_liquify();
+            self.step_wet();
             if self.dirty {
                 self.show_prediction();
                 self.render();
@@ -1128,6 +1158,66 @@ impl Worker {
             self.timelapse_frame();
             self.publish_counters();
         }
+    }
+
+    /// Lets wet paint move on, shows what changed, and keeps it once dry.
+    fn step_wet(&mut self) {
+        let Some((layer, wet, last)) = &mut self.wet else {
+            return;
+        };
+        let now = Instant::now();
+        let dt = now.duration_since(*last).as_secs_f32();
+        *last = now;
+        let layer = *layer;
+        if let Some(r) = wet.step(dt) {
+            match self.gpu.preview_layer(
+                &self.ctx,
+                layer,
+                wet.original(),
+                wet.image(),
+                (r.x0, r.y0, r.x1, r.y1),
+            ) {
+                Ok(changed) => self.dirty |= changed,
+                Err(e) => log::warn!("mpaint: wet paint preview failed: {e}"),
+            }
+        }
+        let painting = matches!(self.stroke_mode, Some((_, StrokeMode::Wet(_))));
+        if !wet.is_wet() && !painting {
+            self.end_wet();
+        }
+    }
+
+    /// Dries wet paint at once and keeps it as one undo step.
+    fn end_wet(&mut self) {
+        let Some((layer, mut wet, _)) = self.wet.take() else {
+            return;
+        };
+        if let Some(r) = wet.dry() {
+            let _ = r;
+        }
+        if !wet.is_changed() {
+            return;
+        }
+        let all = (0, 0, wet.width(), wet.height());
+        // Back to the original without history, then the paint as one edit.
+        if let Err(e) =
+            self.gpu
+                .preview_layer(&self.ctx, layer, wet.original(), wet.original(), all)
+        {
+            log::warn!("mpaint: wet paint reset failed: {e}");
+        }
+        let image = wet.image().to_vec();
+        if let Err(e) = self.gpu.edit_layer(&self.ctx, layer, move |_, _, img| {
+            if img.len() != image.len() {
+                return false;
+            }
+            img.copy_from_slice(&image);
+            true
+        }) {
+            log::warn!("mpaint: wet paint not kept: {e}");
+        }
+        self.dirty = true;
+        self.frame_due = true;
     }
 
     /// Shows the part of a liquify changed since the last frame.
@@ -1261,7 +1351,18 @@ impl Worker {
         if !self.pending_dabs.is_empty() {
             let dabs = std::mem::take(&mut self.pending_dabs);
             let dabs = self.mirrored(dabs);
+            if let Some((_, StrokeMode::Wet(w))) = self.stroke_mode {
+                self.paint_wet(&dabs, w);
+                return;
+            }
             self.gpu.stamp(&self.ctx, &dabs);
+            self.dirty = true;
+        }
+    }
+
+    fn paint_wet(&mut self, dabs: &[mpaint_core::Dab], wetness: u8) {
+        if let Some((_, wet, _)) = &mut self.wet {
+            wet.paint(dabs, f32::from(wetness) / 100.0);
             self.dirty = true;
         }
     }
@@ -1279,7 +1380,7 @@ impl Worker {
         dabs: Vec<mpaint_core::Dab>,
         mode: Option<StrokeMode>,
     ) -> Vec<mpaint_core::Dab> {
-        if mode.is_some_and(StrokeMode::reads_layer) {
+        if mode.is_some_and(|m| matches!(m, StrokeMode::Smudge | StrokeMode::Clone(..))) {
             return dabs;
         }
         let dabs = if self.symmetry.is_off() {
@@ -1299,11 +1400,39 @@ impl Worker {
     fn start_stroke(&mut self, layer: LayerId, mode: StrokeMode) {
         self.stroke = None;
         self.assist = Assist::new(self.guides);
-        let erase = mode != StrokeMode::Paint;
+        let erase = matches!(
+            mode,
+            StrokeMode::Erase | StrokeMode::Smudge | StrokeMode::Clone(..)
+        );
+        if let StrokeMode::Wet(_) = mode {
+            if self.wet.as_ref().is_some_and(|(l, _, _)| *l != layer) {
+                self.end_wet();
+            }
+            if self.wet.is_none() {
+                let (w, h) = self.gpu.size();
+                let started = self
+                    .gpu
+                    .layer_image(&self.ctx, layer)
+                    .ok()
+                    .and_then(|img| WetPaint::new(w, h, img));
+                self.wet = started.map(|p| (layer, p, Instant::now()));
+            }
+            self.stroke = self.wet.is_some().then(|| {
+                StrokeBuilder::new(
+                    self.brush.clone(),
+                    StrokeOptions {
+                        color: self.color,
+                        ..Default::default()
+                    },
+                )
+            });
+            return;
+        }
         match mode {
             StrokeMode::Erase => self.gpu.begin_erase(layer),
             StrokeMode::Smudge => self.gpu.begin_smudge(layer),
             StrokeMode::Clone(dx, dy) => self.gpu.begin_clone(layer, [dx as f32, dy as f32]),
+            StrokeMode::Wet(_) => {}
             StrokeMode::Paint => {
                 self.gpu.begin_stroke(layer, self.brush.opacity);
                 self.gpu
@@ -1325,6 +1454,9 @@ impl Worker {
     /// Turns the stroke so far into the shape it was meant to be, if any,
     /// and returns the shape's kind (0 for none). See `mpaint_core::shape`.
     fn snap_shape(&mut self) -> u32 {
+        if matches!(self.stroke_mode, Some((_, StrokeMode::Wet(_)))) {
+            return 0;
+        }
         if self.shape.is_some() || self.stroke.is_none() {
             return self.shape.map_or(0, |(s, _)| s.kind());
         }
@@ -1359,7 +1491,10 @@ impl Worker {
     /// Draws a guess of the next few milliseconds of the stroke, to come off
     /// again with the next command.
     fn show_prediction(&mut self) {
-        if self.predict_ms <= 0.0 || self.shape.is_some() {
+        if self.predict_ms <= 0.0
+            || self.shape.is_some()
+            || matches!(self.stroke_mode, Some((_, StrokeMode::Wet(_))))
+        {
             return;
         }
         let Some(b) = self.stroke.as_ref() else {
@@ -1592,6 +1727,40 @@ impl Worker {
         {
             self.end_liquify(true);
         }
+        // Wet paint dries at once (and is kept) before anything else
+        // changes the drawing; another wet stroke on the same layer mixes in.
+        if self.wet.is_some() {
+            let wet_layer = self.wet.as_ref().map(|(l, _, _)| *l);
+            let keep_wet = match &c {
+                Command::BeginStroke(l, StrokeMode::Wet(_)) => Some(*l) == wet_layer,
+                Command::Samples(..)
+                | Command::EndStroke
+                | Command::SetBrush(_)
+                | Command::SetColor(_)
+                | Command::SetView(_)
+                | Command::ResizeTarget(..)
+                | Command::Redraw
+                | Command::Sync(_)
+                | Command::Snapshot(_)
+                | Command::ReadLayers(_)
+                | Command::Pick(..)
+                | Command::SetDesk(_)
+                | Command::SetPrediction(_)
+                | Command::SetSymmetry(_)
+                | Command::SetGuides(_)
+                | Command::SetFrames(_)
+                | Command::SetGroups(_)
+                | Command::AttachTarget(_)
+                | Command::DetachTarget(_)
+                | Command::SetMemoryBudget(_)
+                | Command::SetHistoryLimit(_)
+                | Command::Timelapse(..) => true,
+                _ => false,
+            };
+            if !keep_wet {
+                self.end_wet();
+            }
+        }
         // The change before a new stroke gets its frame before the stroke
         // starts, even when both arrive in one batch.
         if matches!(c, Command::BeginStroke(..) | Command::BeginTransform(_)) {
@@ -1759,6 +1928,13 @@ impl Worker {
                     };
                     dabs.extend(b.finish());
                     let dabs = self.copies(dabs, mode);
+                    if let Some(StrokeMode::Wet(w)) = mode {
+                        // The paint goes on moving; it is kept once dry.
+                        self.paint_wet(&dabs, w);
+                        self.gpu.end_batch(mark);
+                        self.restore_loosened();
+                        return true;
+                    }
                     self.gpu.stamp(&self.ctx, &dabs);
                     self.gpu.end_stroke(&self.ctx);
                     if let Some((layer, m @ (StrokeMode::Paint | StrokeMode::Erase))) = current

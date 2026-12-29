@@ -369,6 +369,10 @@ class Native {
       beginSmudge = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_smudge',
       ),
+      beginWet = lib
+          .lookupFunction<Void Function(Pointer<Void>, Uint64, Float), void Function(Pointer<Void>, int, double)>(
+            'mpaint_canvas_begin_wet',
+          ),
       beginClone = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint64, Float, Float),
@@ -566,6 +570,7 @@ class Native {
   final void Function(Pointer<Void>, int) beginErase;
   final void Function(Pointer<Void>, int) beginSmudge;
   final void Function(Pointer<Void>, int, double, double) beginClone;
+  final void Function(Pointer<Void>, int, double) beginWet;
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;
   final void Function(Pointer<Void>, Pointer<Utf8>, int) setAppNotes;

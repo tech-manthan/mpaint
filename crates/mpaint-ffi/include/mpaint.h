@@ -127,6 +127,9 @@ void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size
  * 6 smooth (amount), 7 to top (p0 1) or bottom, 8 duplicate (dx, dy). One undo step each.
  * stroke_outlines: per stroke erase, r, g, b, a, radius, n, then n x/y pairs; returns floats needed.
  * Fill, filters, liquify and clearing a selection on a stroke layer make it a plain layer. */
+/* Wet paint (API 30): watercolour that spreads, darkens at its edges and dries over a few seconds;
+ * wetness 0 to 1. One undo step once dry, or at once when anything else changes the drawing. */
+void mpaint_canvas_begin_wet(const MpCanvas *canvas, uint64_t layer, float wetness);
 bool mpaint_canvas_set_stroke_layer(const MpCanvas *canvas, uint64_t layer, bool on);
 bool mpaint_canvas_is_stroke_layer(const MpCanvas *canvas, uint64_t layer);
 bool mpaint_canvas_edit_strokes(const MpCanvas *canvas, uint64_t layer, uint32_t kind, const uint32_t *ids,

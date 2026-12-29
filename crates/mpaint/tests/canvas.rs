@@ -1500,3 +1500,61 @@ fn stroke_layers_keep_strokes_that_can_be_edited() {
     canvas.end_stroke();
     assert_eq!(canvas.strokes(layer).len(), 1);
 }
+
+#[test]
+fn wet_paint_spreads_dries_and_is_one_undo_step() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(300, 200).background(Color::WHITE))
+        .unwrap();
+    canvas.set_brush(Brush {
+        radius: 14.0,
+        ..Brush::preset(BrushPreset::Watercolour)
+    });
+    canvas.set_color(Color::rgba(0.1, 0.2, 0.8, 1.0));
+    let steps = canvas.stats().undo_steps;
+    canvas.begin_wet(1, 0.9);
+    canvas.push_samples(
+        (0..40)
+            .map(|i| PenSample::new(40.0 + i as f32 * 5.0, 100.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    canvas.sync();
+    let px = |c: &mpaint::Canvas, x: usize, y: usize| {
+        let p = c.snapshot().unwrap();
+        [
+            p[(y * 300 + x) * 4],
+            p[(y * 300 + x) * 4 + 1],
+            p[(y * 300 + x) * 4 + 2],
+        ]
+    };
+    // Shows while still wet, with no undo step yet.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let wet = px(&canvas, 140, 100);
+    assert!(wet[2] > wet[0] && wet[0] < 250, "{wet:?}");
+    assert_eq!(canvas.stats().undo_steps, steps);
+    // Dries within a few seconds and becomes one step.
+    let start = std::time::Instant::now();
+    while canvas.stats().undo_steps == steps && start.elapsed().as_secs() < 15 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(canvas.stats().undo_steps, steps + 1, "dried and kept");
+    let dry = px(&canvas, 140, 100);
+    assert!(dry[2] > dry[0] && dry[0] < 250, "{dry:?}");
+    canvas.undo();
+    assert_eq!(px(&canvas, 140, 100), [255, 255, 255]);
+    // Anything else done while it is wet dries it at once.
+    canvas.begin_wet(1, 0.9);
+    canvas.push_samples(
+        (0..10)
+            .map(|i| PenSample::new(40.0 + i as f32 * 5.0, 50.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    canvas.begin_stroke(1);
+    canvas.push_samples(vec![PenSample::new(10.0, 10.0, 1.0)]);
+    canvas.end_stroke();
+    canvas.sync();
+    assert!(canvas.stats().undo_steps >= steps + 2);
+}
