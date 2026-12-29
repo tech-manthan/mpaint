@@ -52,6 +52,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.guides = MPaintGuides.off,
     this.panWithMouse = false,
     this.panOnly = false,
+    this.penResponse = PenResponse.linear,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -144,6 +145,9 @@ class MPaintCanvasView extends StatefulWidget {
   /// When true, dragging with one finger, a pen or the mouse moves the
   /// canvas instead of drawing: a hand tool, for people who can't pinch.
   final bool panOnly;
+
+  /// How pen pressure maps to brush pressure (see [PenResponse]).
+  final PenResponse penResponse;
 
   /// Space kept clear around the canvas when it is fitted to the view, in
   /// logical pixels, so toolbars drawn over the view don't cover it.
@@ -538,7 +542,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       _drawing = e.pointer;
       _drawingIsTouch = e.kind == PointerDeviceKind.touch;
       _strokeStart = e.timeStamp;
-      _writer.begin(e);
+      _writer
+        ..response = widget.penResponse
+        ..begin(e);
       _shapeTried = false;
       _shapeAnchor = e.localPosition;
       _shapeTimer?.cancel();

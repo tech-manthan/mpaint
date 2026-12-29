@@ -267,3 +267,5 @@ API; every change is listed here.
   `MPaintCanvas.appNotes`.
 - Flutter: `MPaintCanvasView(panOnly:)` makes one finger, a pen or the mouse
   move the canvas, for a hand tool.
+- Flutter: `PenResponse`, a pressure curve for how a pen feels (soft, firm
+  or a custom Bézier), passed as `MPaintCanvasView(penResponse:)`.
