@@ -176,7 +176,7 @@ impl EllipseFrame {
         )
     }
 
-    fn from_unit(&self, q: Point) -> Point {
+    fn point_at(&self, q: Point) -> Point {
         let (a, b) = (q.x * self.rx, q.y * self.ry);
         Point::new(
             self.c.x + a * self.u.x - b * self.u.y,
@@ -196,9 +196,9 @@ impl EllipseFrame {
         let q = self.unit_of(p);
         let len = q.x.hypot(q.y);
         if len < 1e-6 {
-            return self.from_unit(Point::new(k, 0.0));
+            return self.point_at(Point::new(k, 0.0));
         }
-        self.from_unit(Point::new(q.x / len * k, q.y / len * k))
+        self.point_at(Point::new(q.x / len * k, q.y / len * k))
     }
 }
 
