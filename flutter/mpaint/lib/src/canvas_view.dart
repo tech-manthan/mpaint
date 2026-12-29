@@ -63,6 +63,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.onCanvasDrag,
     this.ringRadius,
     this.viewLocked = false,
+    this.overlay,
   });
 
   final MPaintCanvas canvas;
@@ -176,6 +177,11 @@ class MPaintCanvasView extends StatefulWidget {
   /// canvas (buttons and [zoomBy], [fit] and the like still do), so a
   /// stray pinch can't shift a drawing set up just so.
   final bool viewLocked;
+
+  /// Draws the app's own marks over the canvas, such as picked strokes:
+  /// `toScreen` turns a canvas point into this widget's coordinates. A new
+  /// function each build redraws them.
+  final void Function(Canvas canvas, Offset Function(Offset canvasPoint) toScreen)? overlay;
 
   @override
   State<MPaintCanvasView> createState() => MPaintCanvasViewState();
@@ -332,7 +338,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.selectionOutlines, widget.selectionOutlines) ||
         oldWidget.symmetry != widget.symmetry ||
-        oldWidget.guides != widget.guides) {
+        oldWidget.guides != widget.guides ||
+        !identical(oldWidget.overlay, widget.overlay)) {
       _overlay.value++;
     }
     if (oldWidget.onLasso != null && widget.onLasso == null && _lasso != null) {
@@ -1048,6 +1055,7 @@ class _OutlinePainter extends CustomPainter {
         canvas.drawCircle(p, 4.5, over);
       }
     }
+    state.widget.overlay?.call(canvas, (p) => view.apply(p) / dpr);
     if (outlines.isEmpty) return;
     final black = Paint()
       ..color = const Color(0xFF000000)
