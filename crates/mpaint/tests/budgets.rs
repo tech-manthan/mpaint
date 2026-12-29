@@ -189,7 +189,7 @@ fn strokes_and_frames_are_fast_enough() {
         "frame time (engine's own average)",
         f64::from(s.frame_ms),
         "ms",
-        200.0,
+        150.0,
     );
     if cfg!(debug_assertions) {
         eprintln!("budget  (time budgets are checked in release builds only)");
