@@ -205,7 +205,9 @@ void mpaint_canvas_fill(const MpCanvas *canvas, uint64_t layer, float x, float y
 /* Adjustments and filters (API 23), inside the selection; one undo step. kind: 0 hue/saturation (hue, sat,
  * light), 1 brightness/contrast, 2 levels (black, white, gamma), 3 curves (x, y pairs), 4 colour balance (9 floats),
  * 5 gradient map (dark rgba, light rgba), 6 invert, 7 blur (radius), 8 motion blur (distance, angle), 9 sharpen
- * (amount, radius), 10 noise (amount, seed). */
+ * (amount, radius), 10 noise (amount, seed); from API 26: 11 pixelate (size), 12 halftone (size, angle), 13 glitch
+ * (amount, seed), 14 glow (radius, strength), 15 posterize (levels), 16 pattern (kind, size, angle, rgba); from API 29:
+ * 17 watercolour edges (width, strength), 18 thick paint (depth, light angle). */
 void mpaint_canvas_apply_filter(const MpCanvas *canvas, uint64_t layer, uint32_t kind, const float *params,
                                 size_t count);
 /* Gradient over a layer (API 23): kind 0 linear, 1 radial, 2 sweep; colours 0xAARRGGBB. Undoable. */

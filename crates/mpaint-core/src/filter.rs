@@ -67,6 +67,14 @@ pub enum Filter {
         angle: f32,
         color: Color,
     },
+    /// Watercolour edges: paint thins in the middle of each shape and
+    /// gathers at its edges, as it does when wet paint dries; `width`
+    /// pixels (1 to 64), `strength` 0 to 1.
+    WetEdges { width: f32, strength: f32 },
+    /// Thick paint: the layer lit as if its paint stood up from the paper,
+    /// thicker where it is more solid and darker, with light from `angle`
+    /// radians; `depth` 0 to 4.
+    ThickPaint { depth: f32, angle: f32 },
 }
 
 /// The shape of a gradient fill.
@@ -368,6 +376,24 @@ fn apply_filter(filter: &Filter, width: u32, height: u32, img: &mut [u8]) -> boo
             }
             pattern(img, width, kind, size.clamp(4.0, 512.0), angle, color);
         }
+        Filter::WetEdges { width: w, strength } => {
+            if !finite(&[w, strength]) {
+                return false;
+            }
+            wet_edges(
+                img,
+                width,
+                height,
+                w.clamp(1.0, 64.0),
+                strength.clamp(0.0, 1.0),
+            );
+        }
+        Filter::ThickPaint { depth, angle } => {
+            if !finite(&[depth, angle]) {
+                return false;
+            }
+            thick_paint(img, width, height, depth.clamp(0.0, 4.0), angle);
+        }
     }
     true
 }
@@ -532,6 +558,73 @@ fn bloom(img: &mut [u8], width: u32, height: u32, radius: f32, strength: f32) {
         for c in p.iter_mut().take(3) {
             *c = (*c).min(a);
         }
+    }
+}
+
+fn wet_edges(img: &mut [u8], width: u32, height: u32, w: f32, strength: f32) {
+    // How solid the paint is around each pixel.
+    let mut around = img.to_vec();
+    gaussian(&mut around, width, height, w);
+    let (px, _) = img.as_chunks_mut::<4>();
+    let (ar, _) = around.as_chunks::<4>();
+    for (p, b) in px.iter_mut().zip(ar) {
+        let (c, a) = straight(*p);
+        if a <= 0.0 {
+            continue;
+        }
+        let near = unit(b[3]);
+        // Inside a shape `near` is about `a`; at its edge it falls away.
+        // Measured against the paint itself, so soft strokes get edges too.
+        let edge = ((a - near) / a.max(0.02) * 3.0).clamp(0.0, 1.0);
+        let thin = 1.0 - strength * 0.45;
+        let out = (a * thin + edge * strength * 0.9 * a).clamp(0.0, 1.0);
+        // Gathered pigment is a little deeper in colour.
+        let deepen = 1.0 - edge * strength * 0.25;
+        *p = premultiplied(c.map(|v| v * deepen), out);
+    }
+}
+
+fn thick_paint(img: &mut [u8], width: u32, height: u32, depth: f32, angle: f32) {
+    let (w, h) = (width as usize, height as usize);
+    // Height: solid, darker paint stands higher, smoothed a little so the
+    // light rolls over it.
+    let mut height_map = img.to_vec();
+    {
+        let (px, _) = height_map.as_chunks_mut::<4>();
+        for p in px {
+            let (c, a) = straight(*p);
+            let v = a * (0.6 + 0.4 * (1.0 - luma(c)));
+            let b = byte(v);
+            *p = [b, b, b, 255];
+        }
+    }
+    gaussian(&mut height_map, width, height, 1.5);
+    let hm = |x: usize, y: usize| -> f32 {
+        height_map
+            .get((y.min(h - 1) * w + x.min(w - 1)) * 4)
+            .map_or(0.0, |&v| unit(v))
+    };
+    let (lx, ly) = (angle.cos(), angle.sin());
+    let (lz, scale) = (0.75_f32, depth * 6.0);
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (i, p) in px.iter_mut().enumerate() {
+        let (c, a) = straight(*p);
+        if a <= 0.0 {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let dx = (hm(x + 1, y) - hm(x.saturating_sub(1), y)) * scale;
+        let dy = (hm(x, y + 1) - hm(x, y.saturating_sub(1))) * scale;
+        // The surface normal and how much it faces the light.
+        let n = (dx * dx + dy * dy + 1.0).sqrt();
+        let (nx, ny, nz) = (-dx / n, -dy / n, 1.0 / n);
+        let ll = (lx * lx + ly * ly + lz * lz).sqrt();
+        let facing = (nx * lx + ny * ly + nz * lz) / ll;
+        let flat = lz / ll;
+        let shade = 1.0 + (facing - flat) * 1.4;
+        // A little shine where the paint faces the light most.
+        let shine = ((facing - 0.92).max(0.0) / 0.08).powi(2) * 0.35 * depth.min(1.0);
+        *p = premultiplied(c.map(|v| (v * shade + shine).clamp(0.0, 1.0)), a);
     }
 }
 
@@ -1136,6 +1229,14 @@ mod tests {
                 strength: 1.0,
             },
             Filter::Posterize { levels: 3.0 },
+            Filter::WetEdges {
+                width: 4.0,
+                strength: 0.8,
+            },
+            Filter::ThickPaint {
+                depth: 1.0,
+                angle: 2.4,
+            },
             Filter::Pattern {
                 kind: 1,
                 size: 8.0,
@@ -1186,5 +1287,65 @@ mod tests {
         let mut img = solid(2, 2, [10, 10, 10, 255]);
         assert!(!Edit::Filter(Filter::Blur { radius: f32::NAN }).apply(2, 2, &mut img));
         assert!(!Edit::Filter(Filter::Invert).apply(3, 2, &mut img));
+    }
+
+    #[test]
+    fn wet_edges_thin_the_middle_and_darken_the_edge() {
+        let (w, h) = (64u32, 64u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        for y in 16..48 {
+            for x in 16..48 {
+                let i = ((y * w + x) * 4) as usize;
+                img[i..i + 4].copy_from_slice(&[40, 80, 160, 255]);
+            }
+        }
+        assert!(apply_filter(
+            &Filter::WetEdges {
+                width: 6.0,
+                strength: 1.0,
+            },
+            w,
+            h,
+            &mut img,
+        ));
+        let a = |x: u32, y: u32| img[((y * w + x) * 4 + 3) as usize];
+        assert!(a(32, 32) < 200, "middle thinned: {}", a(32, 32));
+        assert!(a(16, 32) > a(32, 32), "edge stays stronger");
+        assert_eq!(a(4, 4), 0, "outside stays clear");
+    }
+
+    #[test]
+    fn thick_paint_lights_one_side_and_shades_the_other() {
+        let (w, h) = (64u32, 64u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        // A soft round dab of paint.
+        for y in 0..h {
+            for x in 0..w {
+                let d = ((x as f32 - 32.0).hypot(y as f32 - 32.0) / 20.0).min(1.0);
+                let a = ((1.0 - d) * 255.0) as u8;
+                let i = ((y * w + x) * 4) as usize;
+                img[i..i + 4].copy_from_slice(&[a / 2, a / 2, a / 2, a]);
+            }
+        }
+        let before = img.clone();
+        // Light from the left.
+        assert!(apply_filter(
+            &Filter::ThickPaint {
+                depth: 2.0,
+                angle: std::f32::consts::PI,
+            },
+            w,
+            h,
+            &mut img,
+        ));
+        let lit =
+            img[((32 * w + 22) * 4) as usize] as i32 - before[((32 * w + 22) * 4) as usize] as i32;
+        let dark =
+            img[((32 * w + 42) * 4) as usize] as i32 - before[((32 * w + 42) * 4) as usize] as i32;
+        assert!(lit > 0 && dark < 0, "lit {lit}, dark {dark}");
+        assert_eq!(
+            img[((32 * w + 22) * 4 + 3) as usize],
+            before[((32 * w + 22) * 4 + 3) as usize]
+        );
     }
 }

@@ -1407,6 +1407,15 @@ class MPaintFilter {
   factory MPaintFilter.pattern(MPaintPattern pattern, double size, Color color, {double angle = 0}) =>
       MPaintFilter._(16, [pattern.index.toDouble(), size, angle, color.r, color.g, color.b, color.a]);
 
+  /// Watercolour edges: paint thins in the middle of each shape and
+  /// gathers at its edges, [width] pixels wide, [strength] 0 to 1.
+  factory MPaintFilter.wetEdges(double width, double strength) => MPaintFilter._(17, [width, strength]);
+
+  /// Thick paint: the layer lit as if the paint stood up from the paper,
+  /// [depth] 0 to 4, with light from [angle] radians (0 is from the right,
+  /// counting clockwise on screen).
+  factory MPaintFilter.thickPaint(double depth, {double angle = -2.36}) => MPaintFilter._(18, [depth, angle]);
+
   /// The C API's filter number.
   final int kind;
 

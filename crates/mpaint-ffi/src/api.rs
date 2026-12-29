@@ -1275,6 +1275,14 @@ pub unsafe extern "C" fn mpaint_canvas_apply_filter(
                 angle: v(2),
                 color: Color::rgba(v(3), v(4), v(5), v(6)),
             },
+            17 => Filter::WetEdges {
+                width: v(0),
+                strength: v(1),
+            },
+            18 => Filter::ThickPaint {
+                depth: v(0),
+                angle: v(1),
+            },
             _ => return,
         };
         c.canvas.apply_filter(layer, filter);

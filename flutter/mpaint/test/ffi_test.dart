@@ -359,11 +359,14 @@ void main() {
       MPaintFilter.glitch(4),
       MPaintFilter.bloom(4),
       MPaintFilter.posterize(3),
+      MPaintFilter.wetEdges(4, 0.8),
+      MPaintFilter.thickPaint(1.5),
     ]) {
       canvas.applyFilter(f, layer: layer);
     }
     canvas.snapshot();
-    for (var i = 0; i < 6; i++) {
+    expect(canvas.stats.undoSteps, greaterThanOrEqualTo(8));
+    for (var i = 0; i < 8; i++) {
       canvas.undo();
     }
     canvas.snapshot();

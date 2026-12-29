@@ -273,3 +273,7 @@ API; every change is listed here.
   ellipse, and others on a smaller or larger one of the same shape. C API
   kind 7 in `mpaint_canvas_set_guide_points`; Dart `MPaintGuideKind.ellipse`
   with draggable centre and axis handles.
+- Two paint looks as filters: `Filter::WetEdges` (paint thins in the middle
+  and gathers at the edges, like dried watercolour) and `Filter::ThickPaint`
+  (the layer lit as if its paint stood up from the paper). C API filter
+  kinds 17 and 18; Dart `MPaintFilter.wetEdges` and `MPaintFilter.thickPaint`.
