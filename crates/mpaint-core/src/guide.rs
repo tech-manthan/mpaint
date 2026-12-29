@@ -168,7 +168,7 @@ impl EllipseFrame {
     }
 
     /// `p` in the frame where the ellipse is the unit circle.
-    fn to_unit(&self, p: Point) -> Point {
+    fn unit_of(&self, p: Point) -> Point {
         let (dx, dy) = (p.x - self.c.x, p.y - self.c.y);
         Point::new(
             (dx * self.u.x + dy * self.u.y) / self.rx,
@@ -187,13 +187,13 @@ impl EllipseFrame {
     /// How far round `p` is, as an ellipse of this shape scaled by the
     /// returned size (1 is the ruler itself).
     fn scale_of(&self, p: Point) -> f32 {
-        let q = self.to_unit(p);
+        let q = self.unit_of(p);
         q.x.hypot(q.y)
     }
 
     /// The point on the ellipse scaled by `k` in the direction of `p`.
     fn snap(&self, p: Point, k: f32) -> Point {
-        let q = self.to_unit(p);
+        let q = self.unit_of(p);
         let len = q.x.hypot(q.y);
         if len < 1e-6 {
             return self.from_unit(Point::new(k, 0.0));
