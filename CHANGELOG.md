@@ -269,3 +269,7 @@ API; every change is listed here.
   move the canvas, for a hand tool.
 - Flutter: `PenResponse`, a pressure curve for how a pen feels (soft, firm
   or a custom Bézier), passed as `MPaintCanvasView(penResponse:)`.
+- Ellipse ruler: `GuideKind::Ellipse` keeps strokes started near it on the
+  ellipse, and others on a smaller or larger one of the same shape. C API
+  kind 7 in `mpaint_canvas_set_guide_points`; Dart `MPaintGuideKind.ellipse`
+  with draggable centre and axis handles.

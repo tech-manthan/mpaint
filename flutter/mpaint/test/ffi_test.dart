@@ -3,6 +3,7 @@ import 'dart:convert';
 // Build first: cargo build -p mpaint-ffi, then
 // MPAINT_FFI_LIB=<target>/debug/libmpaint_ffi.so flutter test
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
@@ -445,6 +446,30 @@ void main() {
     canvas.endStroke();
     expect(canvas.pickColor(const Offset(60, 100))!.toARGB32() & 0xFF, lessThan(80));
     expect(canvas.pickColor(const Offset(60, 108))!.toARGB32(), 0xFFFFFFFF);
+    // An ellipse ruler pulls a stroke round it.
+    canvas.undo();
+    canvas.guides = const MPaintGuides(
+      MPaintGuideKind.ellipse,
+      left: Offset(60, 60),
+      right: Offset(100, 60),
+      third: Offset(60, 40),
+      assist: true,
+    );
+    expect(canvas.guides.ellipse.ry, closeTo(20, 1e-9));
+    canvas.beginStroke();
+    final e = Float32List(sampleStride * 16);
+    for (var i = 0; i < 16; i++) {
+      final t = i * 0.08;
+      e.setAll(i * sampleStride, [60 + 44 * math.cos(t), 60 + 17 * math.sin(t), 1, 0, 0, i * 4.0, 0]);
+    }
+    canvas.pushSamples(e);
+    canvas.endStroke();
+    expect(
+      canvas.pickColor(Offset(60 + 40 * math.cos(0.6), 60 + 20 * math.sin(0.6)))!.toARGB32() & 0xFF,
+      lessThan(120),
+    );
+    expect(canvas.pickColor(Offset(60 + 44 * math.cos(0.6), 60 + 17 * math.sin(0.6) + 4))!.toARGB32(), 0xFFFFFFFF);
+    canvas.undo();
     final three = MPaintGuides.forCanvas(MPaintGuideKind.threePoint, const Size(120, 120));
     expect(three.isPerspective, isTrue);
     expect(three.lines(const Size(120, 120)), isNotEmpty);

@@ -616,6 +616,8 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       MPaintGuideKind.twoPoint => [(0, g.left), (1, g.right)],
       MPaintGuideKind.threePoint => [(0, g.left), (1, g.right), (2, g.third)],
       MPaintGuideKind.ruler => [(0, g.left), (1, g.right), if (widget.guidesEditing) (3, (g.left + g.right) / 2)],
+      // The centre moves the whole ellipse; the other two shape it.
+      MPaintGuideKind.ellipse => [(3, g.left), (1, g.right), (2, g.third)],
       _ => const [],
     };
   }
@@ -640,6 +642,15 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       // One- and two-point keep both points on one horizon.
       (0, MPaintGuideKind.twoPoint) => g.copyWith(left: g.left + d, right: Offset(g.right.dx, g.left.dy + d.dy)),
       (1, MPaintGuideKind.twoPoint) => g.copyWith(right: g.right + d, left: Offset(g.left.dx, g.right.dy + d.dy)),
+      // Turning the main axis turns the other with it.
+      (1, MPaintGuideKind.ellipse) => () {
+        final e = g.ellipse;
+        final right = g.right + d;
+        final a = right - g.left;
+        final dir = a.direction;
+        return g.copyWith(right: right, third: g.left + Offset.fromDirection(dir - math.pi / 2, e.ry));
+      }(),
+      (3, MPaintGuideKind.ellipse) => g.copyWith(left: g.left + d, right: g.right + d, third: g.third + d),
       (0, _) => g.copyWith(left: g.left + d),
       (1, _) => g.copyWith(right: g.right + d),
       (2, _) => g.copyWith(third: g.third + d),
@@ -910,6 +921,42 @@ class _OutlinePainter extends CustomPainter {
         canvas.drawCircle(view.apply(guides.left) / dpr, big, dot);
         if (guides.kind != MPaintGuideKind.onePoint) canvas.drawCircle(view.apply(guides.right) / dpr, big, dot);
         if (guides.kind == MPaintGuideKind.threePoint) canvas.drawCircle(view.apply(guides.third) / dpr, big, dot);
+      }
+      if (guides.kind == MPaintGuideKind.ellipse) {
+        final e = guides.ellipse;
+        // The ellipse in canvas pixels, through the view.
+        final path = Path();
+        for (var i = 0; i <= 96; i++) {
+          final t = i / 96 * 2 * math.pi;
+          final local = Offset(math.cos(t) * e.rx, math.sin(t) * e.ry);
+          final p = guides.left + Offset.fromDirection(local.direction + e.angle, local.distance);
+          final s = view.apply(p) / dpr;
+          i == 0 ? path.moveTo(s.dx, s.dy) : path.lineTo(s.dx, s.dy);
+        }
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0x261E6FD9)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 14,
+        );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0xB31E6FD9)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+        canvas.drawCircle(view.apply(guides.right) / dpr, big, dot);
+        canvas.drawCircle(view.apply(guides.third) / dpr, big, dot);
+        canvas.drawCircle(
+          view.apply(guides.left) / dpr,
+          big,
+          Paint()
+            ..color = const Color(0xCC1E6FD9)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2,
+        );
       }
       if (guides.kind == MPaintGuideKind.ruler) {
         final a = view.apply(guides.left) / dpr, b = view.apply(guides.right) / dpr;

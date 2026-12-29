@@ -28,6 +28,15 @@ pub enum GuideKind {
     /// A straight edge from `a` to `b`: strokes started near it run along
     /// it, and others run parallel to it.
     Ruler { a: Point, b: Point },
+    /// An ellipse ruler round `center`, with `major` the end of one axis and
+    /// `minor` a point at the other axis's distance: strokes started near it
+    /// run round it, and others run round an ellipse of the same shape
+    /// through where they start, for wheels, plates and eyes.
+    Ellipse {
+        center: Point,
+        major: Point,
+        minor: Point,
+    },
 }
 
 /// How close to a ruler, in canvas pixels, a stroke must start to be drawn
@@ -36,7 +45,8 @@ pub const RULER_REACH: f32 = 48.0;
 
 impl GuideKind {
     /// Kind number used across the C API: 0 off, 1 grid, 2 isometric,
-    /// 3 one-point, 4 two-point, 5 three-point perspective, 6 ruler.
+    /// 3 one-point, 4 two-point, 5 three-point perspective, 6 ruler,
+    /// 7 ellipse.
     pub fn number(&self) -> u32 {
         match self {
             GuideKind::Off => 0,
@@ -46,6 +56,7 @@ impl GuideKind {
             GuideKind::TwoPoint { .. } => 4,
             GuideKind::ThreePoint { .. } => 5,
             GuideKind::Ruler { .. } => 6,
+            GuideKind::Ellipse { .. } => 7,
         }
     }
 }
@@ -99,6 +110,8 @@ impl Guides {
                 .filter_map(toward)
                 .collect(),
             GuideKind::Ruler { a, b } => unit(b.x - a.x, b.y - a.y).into_iter().collect(),
+            // Ellipse strokes are moved round the ellipse, not along a line.
+            GuideKind::Ellipse { .. } => Vec::new(),
         }
     }
 
@@ -131,6 +144,64 @@ impl Guides {
     }
 }
 
+/// An ellipse ruler in its own frame: centre, unit major axis, radii.
+#[derive(Clone, Copy, Debug)]
+struct EllipseFrame {
+    c: Point,
+    u: Point,
+    rx: f32,
+    ry: f32,
+}
+
+impl EllipseFrame {
+    fn new(center: Point, major: Point, minor: Point) -> Option<Self> {
+        let u = unit(major.x - center.x, major.y - center.y)?;
+        let rx = (major.x - center.x).hypot(major.y - center.y);
+        // The minor radius is the minor point's distance from the major axis.
+        let ry = ((minor.x - center.x) * -u.y + (minor.y - center.y) * u.x).abs();
+        (rx > 1.0 && ry > 1.0 && rx.is_finite() && ry.is_finite()).then_some(Self {
+            c: center,
+            u,
+            rx,
+            ry,
+        })
+    }
+
+    /// `p` in the frame where the ellipse is the unit circle.
+    fn to_unit(&self, p: Point) -> Point {
+        let (dx, dy) = (p.x - self.c.x, p.y - self.c.y);
+        Point::new(
+            (dx * self.u.x + dy * self.u.y) / self.rx,
+            (-dx * self.u.y + dy * self.u.x) / self.ry,
+        )
+    }
+
+    fn from_unit(&self, q: Point) -> Point {
+        let (a, b) = (q.x * self.rx, q.y * self.ry);
+        Point::new(
+            self.c.x + a * self.u.x - b * self.u.y,
+            self.c.y + a * self.u.y + b * self.u.x,
+        )
+    }
+
+    /// How far round `p` is, as an ellipse of this shape scaled by the
+    /// returned size (1 is the ruler itself).
+    fn scale_of(&self, p: Point) -> f32 {
+        let q = self.to_unit(p);
+        q.x.hypot(q.y)
+    }
+
+    /// The point on the ellipse scaled by `k` in the direction of `p`.
+    fn snap(&self, p: Point, k: f32) -> Point {
+        let q = self.to_unit(p);
+        let len = q.x.hypot(q.y);
+        if len < 1e-6 {
+            return self.from_unit(Point::new(k, 0.0));
+        }
+        self.from_unit(Point::new(q.x / len * k, q.y / len * k))
+    }
+}
+
 /// Keeps one stroke on a guide line: samples are held until the pen has
 /// moved far enough to tell which way it is going, then every sample is
 /// moved onto the line through the stroke's start in that direction.
@@ -140,16 +211,27 @@ pub struct Assist {
     start: Option<Point>,
     dir: Option<Point>,
     held: Vec<PenSample>,
+    /// For an ellipse ruler: its frame, and the scale this stroke runs at.
+    ellipse: Option<(EllipseFrame, Option<f32>)>,
 }
 
 impl Assist {
     /// `None` when the guides don't snap strokes.
     pub fn new(guides: Guides) -> Option<Self> {
+        let ellipse = match guides.kind {
+            GuideKind::Ellipse {
+                center,
+                major,
+                minor,
+            } => Some((EllipseFrame::new(center, major, minor)?, None)),
+            _ => None,
+        };
         (guides.assist && guides.kind != GuideKind::Off).then_some(Self {
             guides,
             start: None,
             dir: None,
             held: Vec::new(),
+            ellipse,
         })
     }
 
@@ -170,6 +252,28 @@ impl Assist {
     /// Takes the pen's samples and returns those ready to draw, on the line.
     pub fn push(&mut self, samples: &[PenSample]) -> Vec<PenSample> {
         let mut out = Vec::new();
+        if let Some((frame, scale)) = &mut self.ellipse {
+            for s in samples.iter().copied().filter(PenSample::is_valid) {
+                // The stroke keeps the scale it starts at, or the ruler's
+                // own when it starts close to it.
+                let k = *scale.get_or_insert_with(|| {
+                    let k = frame.scale_of(s.point());
+                    let near = frame.snap(s.point(), 1.0);
+                    if (near.x - s.x).hypot(near.y - s.y) <= RULER_REACH {
+                        1.0
+                    } else {
+                        k.max(0.02)
+                    }
+                });
+                let p = frame.snap(s.point(), k);
+                out.push(PenSample {
+                    x: p.x,
+                    y: p.y,
+                    ..s
+                });
+            }
+            return out;
+        }
         for s in samples.iter().copied().filter(PenSample::is_valid) {
             if self.dir.is_some() {
                 out.push(self.snap(s));
@@ -297,5 +401,55 @@ mod tests {
         let dot = [PenSample::new(5.0, 5.0, 1.0), PenSample::new(6.0, 5.5, 1.0)];
         assert!(a.push(&dot).is_empty());
         assert_eq!(a.finish().len(), 2);
+    }
+
+    #[test]
+    fn ellipse_ruler_keeps_strokes_on_the_ellipse_and_concentric_ones() {
+        let g = Guides::new(
+            GuideKind::Ellipse {
+                center: Point::new(200.0, 200.0),
+                major: Point::new(300.0, 200.0),
+                minor: Point::new(200.0, 150.0),
+            },
+            true,
+        );
+        // Started near the ruler: lands on it (rx 100, ry 50).
+        let mut a = Assist::new(g).unwrap();
+        let near: Vec<_> = (0..30)
+            .map(|i| {
+                let t = i as f32 * 0.1;
+                PenSample::new(200.0 + 110.0 * t.cos(), 200.0 + 40.0 * t.sin(), 1.0)
+            })
+            .collect();
+        for s in a.push(&near) {
+            let (x, y) = ((s.x - 200.0) / 100.0, (s.y - 200.0) / 50.0);
+            assert!((x.hypot(y) - 1.0).abs() < 1e-3, "on the ruler: {s:?}");
+        }
+        // Started far inside: runs round half-size.
+        let mut b = Assist::new(g).unwrap();
+        let inner: Vec<_> = (0..20)
+            .map(|i| {
+                let t = i as f32 * 0.2;
+                PenSample::new(200.0 + 40.0 * t.cos() + 3.0, 200.0 + 20.0 * t.sin(), 1.0)
+            })
+            .collect();
+        let out = b.push(&inner);
+        let k = ((out[0].x - 200.0) / 100.0).hypot((out[0].y - 200.0) / 50.0);
+        for s in &out {
+            let (x, y) = ((s.x - 200.0) / 100.0, (s.y - 200.0) / 50.0);
+            assert!((x.hypot(y) - k).abs() < 1e-3);
+        }
+        assert!(k > 0.35 && k < 0.5, "a smaller one: {k}");
+        assert!(b.finish().is_empty());
+        // A flat ellipse does nothing.
+        let flat = Guides::new(
+            GuideKind::Ellipse {
+                center: Point::new(0.0, 0.0),
+                major: Point::new(100.0, 0.0),
+                minor: Point::new(50.0, 0.0),
+            },
+            true,
+        );
+        assert!(Assist::new(flat).is_none());
     }
 }

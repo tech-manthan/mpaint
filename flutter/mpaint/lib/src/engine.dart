@@ -239,7 +239,7 @@ class MPaintSymmetry {
 }
 
 /// Which drawing guide is shown; numbers match the C API.
-enum MPaintGuideKind { off, grid, isometric, onePoint, twoPoint, threePoint, ruler }
+enum MPaintGuideKind { off, grid, isometric, onePoint, twoPoint, threePoint, ruler, ellipse }
 
 /// What a liquify move does; numbers match the C API.
 enum MPaintLiquifyMode { push, twirlRight, twirlLeft, pinch, expand, restore }
@@ -268,11 +268,24 @@ class MPaintGuides {
   final Offset left;
 
   /// The right vanishing point (two- and three-point), or the ruler's
-  /// second end; the ruler's first end is [left].
+  /// second end; the ruler's first end is [left]. For an ellipse ruler,
+  /// [left] is the centre and [right] the end of one axis.
   final Offset right;
 
-  /// The third vanishing point, above or below (three-point).
+  /// The third vanishing point, above or below (three-point). For an
+  /// ellipse ruler, a point at the other axis's distance from the centre.
   final Offset third;
+
+  /// An ellipse ruler's radii and turn (radians), worked out from its
+  /// points.
+  ({double rx, double ry, double angle}) get ellipse {
+    final a = right - left;
+    final rx = a.distance;
+    final angle = a.direction;
+    final d = third - left;
+    final ry = rx == 0 ? 0.0 : ((d.dx * -a.dy + d.dy * a.dx) / rx).abs();
+    return (rx: rx, ry: ry, angle: angle);
+  }
 
   bool get isPerspective =>
       kind == MPaintGuideKind.onePoint || kind == MPaintGuideKind.twoPoint || kind == MPaintGuideKind.threePoint;
@@ -305,6 +318,14 @@ class MPaintGuides {
         kind,
         left: Offset(canvas.width * 0.15, canvas.height * 0.6),
         right: Offset(canvas.width * 0.85, canvas.height * 0.45),
+        assist: assist,
+      ),
+      // An ellipse a little wider than tall, in the middle.
+      MPaintGuideKind.ellipse => MPaintGuides(
+        kind,
+        left: Offset(canvas.width / 2, canvas.height / 2),
+        right: Offset(canvas.width / 2 + canvas.shortestSide * 0.3, canvas.height / 2),
+        third: Offset(canvas.width / 2, canvas.height / 2 - canvas.shortestSide * 0.17),
         assist: assist,
       ),
       _ => MPaintGuides(kind, size: (canvas.shortestSide / 16).roundToDouble().clamp(8, 512), assist: assist),
@@ -379,8 +400,8 @@ class MPaintGuides {
             out.add((p, p + Offset.fromDirection(toMiddle + i * math.pi / 64, reach)));
           }
         }
-      case MPaintGuideKind.ruler:
-        // Drawn by the view as a band; no grid lines.
+      case MPaintGuideKind.ruler || MPaintGuideKind.ellipse:
+        // Drawn by the view itself; no grid lines.
         break;
     }
     return out;
@@ -1011,6 +1032,7 @@ class MPaintCanvas {
       MPaintGuideKind.twoPoint => [g.left, g.right],
       MPaintGuideKind.threePoint => [g.left, g.right, g.third],
       MPaintGuideKind.ruler => [g.left, g.right],
+      MPaintGuideKind.ellipse => [g.left, g.right, g.third],
       _ => const <Offset>[],
     };
     final buf = calloc<Float>(6);

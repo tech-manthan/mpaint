@@ -229,7 +229,8 @@ int32_t mpaint_canvas_export_animation(const MpCanvas *canvas, const char *path,
                                        size_t count, const uint64_t *always, size_t always_count, float fps,
                                        uint32_t max_side);
 /* Sets the drawing guide from count x,y pairs (API 24). Kinds as mpaint_canvas_set_guides plus 5 three-point
- * perspective (left, right, third point) and 6 ruler (its two ends). size is the grid spacing. */
+ * perspective (left, right, third point), 6 ruler (its two ends) and, from API 29, 7 ellipse ruler (centre, end of one
+ * axis, a point at the other axis's distance). size is the grid spacing. */
 void mpaint_canvas_set_guide_points(const MpCanvas *canvas, uint32_t kind, float size, const float *points, size_t count,
                                     bool assist);
 /* Starts a liquify on a layer (API 24); false when there is no such layer. */

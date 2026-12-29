@@ -1445,6 +1445,11 @@ pub unsafe extern "C" fn mpaint_canvas_set_guide_points(
                 GuideKind::ThreePoint { left, right, third }
             }
             (6, Some(a), Some(b), _) => GuideKind::Ruler { a, b },
+            (7, Some(center), Some(major), Some(minor)) => GuideKind::Ellipse {
+                center,
+                major,
+                minor,
+            },
             _ => GuideKind::Off,
         };
         cv.canvas.set_guides(Guides::new(kind, assist));
