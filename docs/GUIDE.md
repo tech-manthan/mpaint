@@ -32,6 +32,14 @@ position in canvas pixels, pressure from 0 to 1, tilt, and time.
 - `begin_erase(layer)` and `begin_smudge(layer)` start eraser and smudge
   strokes with the same brush tip. In Flutter: `beginStroke(erase: true)` or
   `beginStroke(smudge: true)`.
+- `begin_clone(layer, offset)` copies from the same layer at `offset` pixels
+  away (a clone stamp). In Flutter: `beginStroke(cloneFrom: source)`.
+- `set_wrap(true)` turns on tile mode: a stroke that leaves one edge comes
+  back at the other, and the canvas shows the tile repeated round itself,
+  so seamless patterns line up. In Flutter: `canvas.wrap = true`.
+- `MPaintCanvasView(panOnly: true)` makes one finger move the drawing
+  instead of painting; `penResponse` reshapes pressure with a curve
+  (`PenResponse.soft`, `.firm` or your own).
 - Smoothing comes from the brush. `set_prediction(ms)` draws a short guess of
   where the pen is going, so the line keeps up with a fast pen; the guess is
   replaced by the real points.
@@ -79,7 +87,9 @@ canvas.edit(layer, Edit::Picture(Picture { x, y, width, height, rgba }));
 Filters: `HueSaturation`, `BrightnessContrast`, `Levels`, `Curves`,
 `ColorBalance`, `GradientMap`, `Invert`, `Blur`, `MotionBlur`, `Sharpen`
 and `Noise`; effects `Pixelate`, `Halftone`, `Glitch`, `Bloom`, `Posterize`
-and `Pattern` (stripes, dots, checks, grid, crosshatch). Each runs on the CPU over the whole layer, stays inside the
+and `Pattern` (stripes, dots, checks, grid, crosshatch); paint looks
+`WetEdges` (watercolour: thin in the middle, darker at the edges) and
+`ThickPaint` (impasto light and shadow from the paint's own shape). Each runs on the CPU over the whole layer, stays inside the
 selection, keeps an alpha-locked layer's shape and is one undo step. A
 gradient is linear, radial or sweep; a picture is straight RGBA8 laid over
 the layer. In Flutter: `canvas.applyFilter(MPaintFilter.blur(4))`,
@@ -144,7 +154,9 @@ canvas.set_guides(Guides { kind: GuideKind::TwoPoint { left, right }, assist: tr
 ```
 
 Kinds: `Grid { size }`, `Isometric { size }`, `OnePoint { vp }`,
-`TwoPoint { left, right }`. With `assist`, after the pen has moved a short
+`TwoPoint { left, right }`, `ThreePoint`, `Ruler` and
+`Ellipse { center, major, minor }` (strokes snap onto the ellipse, or onto
+a smaller or larger one with the same shape). With `assist`, after the pen has moved a short
 way the stroke follows the nearest guide direction. In Flutter,
 `canvas.guides = MPaintGuides(…)`; `MPaintCanvasView` draws the lines.
 
@@ -154,7 +166,7 @@ way the stroke follows the nearest guide direction. In Flutter,
 
 | Extension | Keeps |
 |---|---|
-| `.mpaint` | Everything: layers, names, blend modes, clipping, alpha lock, background. |
+| `.mpaint` | Everything: layers, names, blend modes, clipping, alpha lock, background, and the app's own notes (`set_app_notes`, up to 1 MB, for things like layer comps). |
 | `.ora` | OpenRaster: layers, names, blend modes. Opens in Krita and MyPaint. |
 | `.psd` | Photoshop: layers, names, blend modes, clipping, alpha lock. |
 | `.png`, `.jpg` | The flattened picture. `save_with(path, transparent)` leaves out the background in a PNG. |
