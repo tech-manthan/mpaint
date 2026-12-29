@@ -80,6 +80,14 @@ final class MpBrush extends Struct {
   external double lightnessJitter;
   @Uint32()
   external int count;
+  @Float()
+  external double hueJitter;
+  @Float()
+  external double saturationJitter;
+  @Float()
+  external double speedSize;
+  @Float()
+  external double speedFlow;
 }
 
 final class MpLayer extends Struct {

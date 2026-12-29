@@ -76,6 +76,10 @@ class MPaintEngine {
           angleJitter: r.angleJitter,
           followDirection: r.followDirection,
           lightnessJitter: r.lightnessJitter,
+          hueJitter: r.hueJitter,
+          saturationJitter: r.saturationJitter,
+          speedSize: r.speedSize,
+          speedFlow: r.speedFlow,
         ),
         name: name,
         category: BrushCategory.values[cat.value.clamp(0, BrushCategory.values.length - 1)],
@@ -458,7 +462,11 @@ class MPaintCanvas {
         ..angleJitter = b.angleJitter
         ..followDirection = b.followDirection
         ..lightnessJitter = b.lightnessJitter
-        ..count = b.count;
+        ..count = b.count
+        ..hueJitter = b.hueJitter
+        ..saturationJitter = b.saturationJitter
+        ..speedSize = b.speedSize
+        ..speedFlow = b.speedFlow;
       _n.setBrushValues(handle, p);
     } finally {
       calloc.free(p);

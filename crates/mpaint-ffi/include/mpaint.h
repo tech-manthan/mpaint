@@ -94,6 +94,9 @@ typedef struct MpBrush {
   float follow_direction; /* tip turns with the stroke, 0 to 1 */
   float lightness_jitter; /* 0 to 1 */
   uint32_t count;         /* dabs per step, 1 to 16 */
+  /* API 27: */
+  float hue_jitter, saturation_jitter; /* 0 to 1 */
+  float speed_size, speed_flow;        /* fast strokes thinner, lighter: 0 to 1 */
 } MpBrush;
 void mpaint_canvas_set_brush_values(const MpCanvas *canvas, const MpBrush *brush);
 uint32_t mpaint_brush_preset_count(void);

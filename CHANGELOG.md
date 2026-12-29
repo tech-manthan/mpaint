@@ -240,3 +240,10 @@ API; every change is listed here.
   `libmpaint_ffi` at 14 MB, and the Linux and Windows app checks fail when
   MPaint Studio takes too long to start (`tool/linux_smoke.sh`,
   `tool/windows_smoke.ps1`).
+- Brushes: `hue_jitter` and `saturation_jitter` (each dab's colour turns or
+  gets stronger or greyer at random), `speed_size` and `speed_flow` (a fast
+  stroke thins and lightens the line, as with a real brush), and brushes up
+  to 3000 px. Some presets use them (ink and brush pens thin with speed,
+  watercolour and leaves vary in colour). C API version 27 adds the four
+  values at the end of `MpBrush`; Flutter adds them to `BrushSettings`,
+  with `toJson` and `fromJson` to save and share brushes.

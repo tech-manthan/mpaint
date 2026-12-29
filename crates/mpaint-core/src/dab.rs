@@ -80,7 +80,13 @@ pub struct DabGenerator {
     /// Random state for jitter and scatter: the same samples always give
     /// the same dabs.
     rng: u32,
+    /// Pen speed, 0 (still) to 1 (fast), smoothed over recent samples.
+    speed: f32,
 }
+
+/// Pen speed, in canvas pixels per millisecond, that counts as fully fast
+/// for the speed dynamics.
+const FAST: f32 = 3.0;
 
 impl DabGenerator {
     pub fn new(brush: Brush, color: Color) -> Self {
@@ -91,6 +97,7 @@ impl DabGenerator {
             next_at: 0.0,
             direction: 0.0,
             rng: 0x9E37_79B9,
+            speed: 0.0,
         }
     }
 
@@ -132,8 +139,13 @@ impl DabGenerator {
     fn spot(&mut self, p: Point, pressure: f32, tilt: (f32, f32), out: &mut Vec<Dab>) -> f32 {
         let (angle, roundness) = self.shape(tilt.0, tilt.1);
         let angle = angle + self.brush.follow_direction * self.direction;
-        let radius = self.brush.radius_at(pressure);
-        let alpha = (self.color.a * self.brush.flow_at(pressure)).clamp(0.0, 1.0);
+        let fast = self.speed;
+        let radius = (self.brush.radius_at(pressure) * (1.0 - self.brush.speed_size * fast * 0.85))
+            .max(0.25);
+        let alpha = (self.color.a
+            * self.brush.flow_at(pressure)
+            * (1.0 - self.brush.speed_flow * fast * 0.85))
+            .clamp(0.0, 1.0);
         for _ in 0..self.brush.count.max(1) {
             let b = &self.brush;
             let (scatter, size_j, flow_j, angle_j, light_j) = (
@@ -143,6 +155,7 @@ impl DabGenerator {
                 b.angle_jitter,
                 b.lightness_jitter,
             );
+            let (hue_j, sat_j) = (b.hue_jitter, b.saturation_jitter);
             let mut d = Dab {
                 x: p.x,
                 y: p.y,
@@ -179,6 +192,14 @@ impl DabGenerator {
                 color.g = (color.g * k).clamp(0.0, 1.0);
                 color.b = (color.b * k).clamp(0.0, 1.0);
             }
+            if hue_j > 0.0 || sat_j > 0.0 {
+                let turn = 0.5 * hue_j * self.signed();
+                let sat = 1.0 + sat_j * self.signed();
+                let [r, g, bl] = jitter_hue_saturation([color.r, color.g, color.b], turn, sat);
+                color.r = r;
+                color.g = g;
+                color.b = bl;
+            }
             d.color = color.premultiplied();
             out.push(d);
         }
@@ -203,6 +224,12 @@ impl DabGenerator {
             return;
         }
         self.direction = (s.y - prev.y).atan2(s.x - prev.x);
+        let dt = (s.time_ms - prev.time_ms) as f32;
+        if dt > 0.0 && dt.is_finite() {
+            let now = (seg / dt / FAST).clamp(0.0, 1.0);
+            // Smoothed so one jumpy sample doesn't pinch the line.
+            self.speed += (now - self.speed) * (dt / 40.0).clamp(0.1, 1.0);
+        }
         let mut at = self.next_at;
         // Bounded so a wild sample can never stall the stroke thread.
         let mut guard = 0u32;
@@ -220,6 +247,51 @@ impl DabGenerator {
         self.next_at = (at - seg).max(0.0);
         self.last = Some(s);
     }
+}
+
+/// Turns the hue of straight RGB by `turn` (fractions of the wheel) and
+/// scales its saturation by `sat`, keeping its lightness.
+fn jitter_hue_saturation(c: [f32; 3], turn: f32, sat: f32) -> [f32; 3] {
+    let max = c[0].max(c[1]).max(c[2]);
+    let min = c[0].min(c[1]).min(c[2]);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d <= 1e-6 {
+        return c;
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if max == c[0] {
+        ((c[1] - c[2]) / d).rem_euclid(6.0)
+    } else if max == c[1] {
+        (c[2] - c[0]) / d + 2.0
+    } else {
+        (c[0] - c[1]) / d + 4.0
+    } / 6.0;
+    let h = (h + turn).rem_euclid(1.0);
+    let s = (s * sat).clamp(0.0, 1.0);
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let ch = |t: f32| {
+        let t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    [ch(h + 1.0 / 3.0), ch(h), ch(h - 1.0 / 3.0)].map(|v| v.clamp(0.0, 1.0))
 }
 
 #[cfg(test)]
@@ -402,5 +474,54 @@ mod tests {
         let right = out.last().map(|d| d.angle).unwrap_or_default();
         let quarter = std::f32::consts::FRAC_PI_2;
         assert!((down - right - quarter).abs() < 1e-3, "{down} {right}");
+    }
+
+    #[test]
+    fn fast_strokes_thin_and_lighten_with_speed_dynamics() {
+        let b = Brush {
+            radius: 10.0,
+            spacing: 0.1,
+            speed_size: 1.0,
+            speed_flow: 1.0,
+            size_pressure: crate::brush::PressureCurve::NONE,
+            flow_pressure: crate::brush::PressureCurve::NONE,
+            ..Brush::default()
+        };
+        let run = |step_ms: f64| {
+            let mut g = DabGenerator::new(b.clone(), Color::BLACK);
+            let mut out = Vec::new();
+            for i in 0..40 {
+                let mut s = PenSample::new(i as f32 * 10.0, 0.0, 1.0);
+                s.time_ms = i as f64 * step_ms;
+                g.add(s, &mut out);
+            }
+            let last = out.last().copied().unwrap_or(out[0]);
+            (last.radius, last.color[3])
+        };
+        let (slow_r, slow_a) = run(40.0);
+        let (fast_r, fast_a) = run(1.0);
+        assert!(fast_r < slow_r * 0.5, "fast {fast_r} slow {slow_r}");
+        assert!(fast_a < slow_a * 0.5, "fast {fast_a} slow {slow_a}");
+    }
+
+    #[test]
+    fn hue_jitter_changes_colour_but_keeps_greys() {
+        assert_eq!(
+            jitter_hue_saturation([0.5, 0.5, 0.5], 0.3, 2.0),
+            [0.5, 0.5, 0.5]
+        );
+        let red = jitter_hue_saturation([1.0, 0.0, 0.0], 1.0 / 3.0, 1.0);
+        assert!(red[1] > 0.99 && red[0] < 0.01, "{red:?}");
+        let b = Brush {
+            hue_jitter: 1.0,
+            ..Brush::default()
+        };
+        let mut g = DabGenerator::new(b, Color::rgba(0.9, 0.2, 0.1, 1.0));
+        let mut out = Vec::new();
+        for i in 0..30 {
+            g.add(PenSample::new(i as f32 * 4.0, 0.0, 1.0), &mut out);
+        }
+        let first = out[0].color;
+        assert!(out.iter().any(|d| (d.color[1] - first[1]).abs() > 0.1));
     }
 }

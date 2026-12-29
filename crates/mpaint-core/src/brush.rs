@@ -87,6 +87,14 @@ pub struct Brush {
     pub follow_direction: f32,
     /// How much each dab's colour gets lighter or darker at random, 0 to 1.
     pub lightness_jitter: f32,
+    /// How much each dab's hue turns at random, 0 to 1 (half the colour wheel).
+    pub hue_jitter: f32,
+    /// How much each dab's colour gets stronger or greyer at random, 0 to 1.
+    pub saturation_jitter: f32,
+    /// How much a fast stroke thins the line, 0 to 1, as with a real brush.
+    pub speed_size: f32,
+    /// How much a fast stroke lightens the line, 0 to 1.
+    pub speed_flow: f32,
 }
 
 /// Groups for showing the presets. Numbers never change.
@@ -267,6 +275,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Ink => Brush {
                 name: "Ink pen".into(),
@@ -290,6 +302,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.25,
+                speed_flow: 0.0,
             },
             BrushPreset::Airbrush => Brush {
                 name: "Airbrush".into(),
@@ -313,6 +329,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Charcoal => Brush {
                 name: "Charcoal".into(),
@@ -336,6 +356,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::HardPencil => Brush {
                 name: "Hard pencil".into(),
@@ -359,6 +383,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::SoftPencil => Brush {
                 name: "Soft pencil".into(),
@@ -382,6 +410,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::TechnicalPen => Brush {
                 name: "Technical pen".into(),
@@ -405,6 +437,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::BrushPen => Brush {
                 name: "Brush pen".into(),
@@ -428,6 +464,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.6,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.4,
+                speed_flow: 0.0,
             },
             BrushPreset::Marker => Brush {
                 name: "Marker".into(),
@@ -451,6 +491,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Fineliner => Brush {
                 name: "Fineliner".into(),
@@ -474,6 +518,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Calligraphy => Brush {
                 name: "Calligraphy nib".into(),
@@ -497,6 +545,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.15,
+                speed_flow: 0.0,
             },
             BrushPreset::RoundBrush => Brush {
                 name: "Round brush".into(),
@@ -520,6 +572,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.2,
+                speed_flow: 0.15,
             },
             BrushPreset::FlatBrush => Brush {
                 name: "Flat brush".into(),
@@ -543,6 +599,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 1.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Gouache => Brush {
                 name: "Gouache".into(),
@@ -566,6 +626,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Watercolour => Brush {
                 name: "Watercolour".into(),
@@ -589,6 +653,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.08,
+                hue_jitter: 0.02,
+                saturation_jitter: 0.1,
+                speed_size: 0.0,
+                speed_flow: 0.3,
             },
             BrushPreset::Oil => Brush {
                 name: "Oil paint".into(),
@@ -612,6 +680,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.8,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::HardAirbrush => Brush {
                 name: "Hard airbrush".into(),
@@ -635,6 +707,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Spray => Brush {
                 name: "Spray paint".into(),
@@ -658,6 +734,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Chalk => Brush {
                 name: "Chalk".into(),
@@ -681,6 +761,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Pastel => Brush {
                 name: "Soft pastel".into(),
@@ -704,6 +788,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Crayon => Brush {
                 name: "Crayon".into(),
@@ -727,6 +815,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Stipple => Brush {
                 name: "Stipple".into(),
@@ -750,6 +842,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Splatter => Brush {
                 name: "Splatter".into(),
@@ -773,6 +869,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Grass => Brush {
                 name: "Grass".into(),
@@ -796,6 +896,10 @@ impl Brush {
                 angle_jitter: 0.12,
                 follow_direction: 0.0,
                 lightness_jitter: 0.3,
+                hue_jitter: 0.04,
+                saturation_jitter: 0.15,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::MechanicalPencil => Brush {
                 name: "Mechanical pencil".into(),
@@ -819,6 +923,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Graphite => Brush {
                 name: "Graphite stick".into(),
@@ -842,6 +950,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::ColouredPencil => Brush {
                 name: "Coloured pencil".into(),
@@ -865,6 +977,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.04,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::SketchLiner => Brush {
                 name: "Sketch liner".into(),
@@ -888,6 +1004,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::DipPen => Brush {
                 name: "Dip pen".into(),
@@ -911,6 +1031,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.3,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.35,
+                speed_flow: 0.0,
             },
             BrushPreset::Ballpoint => Brush {
                 name: "Ballpoint pen".into(),
@@ -934,6 +1058,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::FeltTip => Brush {
                 name: "Felt tip".into(),
@@ -957,6 +1085,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Wash => Brush {
                 name: "Wash".into(),
@@ -980,6 +1112,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.05,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.3,
             },
             BrushPreset::DryBrush => Brush {
                 name: "Dry brush".into(),
@@ -1003,6 +1139,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 1.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Acrylic => Brush {
                 name: "Acrylic".into(),
@@ -1026,6 +1166,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.5,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::PaletteKnife => Brush {
                 name: "Palette knife".into(),
@@ -1049,6 +1193,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 1.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::FineAirbrush => Brush {
                 name: "Fine airbrush".into(),
@@ -1072,6 +1220,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Conte => Brush {
                 name: "Conté crayon".into(),
@@ -1095,6 +1247,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Sponge => Brush {
                 name: "Sponge".into(),
@@ -1118,6 +1274,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.0,
+                hue_jitter: 0.0,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Leaves => Brush {
                 name: "Leaves".into(),
@@ -1141,6 +1301,10 @@ impl Brush {
                 angle_jitter: 0.5,
                 follow_direction: 0.0,
                 lightness_jitter: 0.35,
+                hue_jitter: 0.06,
+                saturation_jitter: 0.2,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
             BrushPreset::Sparkle => Brush {
                 name: "Sparkle".into(),
@@ -1164,6 +1328,10 @@ impl Brush {
                 angle_jitter: 0.0,
                 follow_direction: 0.0,
                 lightness_jitter: 0.2,
+                hue_jitter: 0.15,
+                saturation_jitter: 0.0,
+                speed_size: 0.0,
+                speed_flow: 0.0,
             },
         }
     }
@@ -1178,7 +1346,7 @@ impl Brush {
                 default
             }
         };
-        self.radius = fix(self.radius, 0.25, 2000.0, 4.0);
+        self.radius = fix(self.radius, 0.25, 3000.0, 4.0);
         self.hardness = fix(self.hardness, 0.0, 1.0, 0.8);
         self.flow = fix(self.flow, 0.0, 1.0, 1.0);
         self.opacity = fix(self.opacity, 0.0, 1.0, 1.0);
@@ -1200,6 +1368,10 @@ impl Brush {
         self.angle_jitter = fix(self.angle_jitter, 0.0, 1.0, 0.0);
         self.follow_direction = fix(self.follow_direction, 0.0, 1.0, 0.0);
         self.lightness_jitter = fix(self.lightness_jitter, 0.0, 1.0, 0.0);
+        self.hue_jitter = fix(self.hue_jitter, 0.0, 1.0, 0.0);
+        self.saturation_jitter = fix(self.saturation_jitter, 0.0, 1.0, 0.0);
+        self.speed_size = fix(self.speed_size, 0.0, 1.0, 0.0);
+        self.speed_flow = fix(self.speed_flow, 0.0, 1.0, 0.0);
         self
     }
 

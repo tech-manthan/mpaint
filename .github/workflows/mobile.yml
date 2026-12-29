@@ -224,7 +224,7 @@ jobs:
         working-directory: mpaint-studio
         run: flutter build linux --release
       - name: Open MPaint Studio, draw a test stroke, check the startup budget
-        run: mpaint/tool/linux_smoke.sh mpaint-studio/build/linux/x64/release/bundle/mpaint_studio 10000
+        run: mpaint/tool/linux_smoke.sh mpaint-studio/build/linux/x64/release/bundle/mpaint_studio 5000
       - uses: actions/upload-artifact@v4
         with:
           name: mpaint-studio-linux
@@ -263,7 +263,7 @@ jobs:
         run: flutter build windows --release
       - name: Open MPaint Studio and draw a test stroke
         shell: pwsh
-        run: mpaint/tool/windows_smoke.ps1 -App mpaint-studio/build/windows/x64/runner/Release/mpaint_studio.exe -StartupBudgetMs 20000
+        run: mpaint/tool/windows_smoke.ps1 -App mpaint-studio/build/windows/x64/runner/Release/mpaint_studio.exe -StartupBudgetMs 8000
       - uses: actions/upload-artifact@v4
         if: always()
         with:

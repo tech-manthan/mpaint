@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    26
+    27
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -651,6 +651,10 @@ pub unsafe extern "C" fn mpaint_canvas_set_brush(
             angle_jitter: 0.0,
             follow_direction: 0.0,
             lightness_jitter: 0.0,
+            hue_jitter: 0.0,
+            saturation_jitter: 0.0,
+            speed_size: 0.0,
+            speed_flow: 0.0,
         });
     })
 }
@@ -681,6 +685,11 @@ pub struct MpBrush {
     pub follow_direction: f32,
     pub lightness_jitter: f32,
     pub count: u32,
+    /// API 27.
+    pub hue_jitter: f32,
+    pub saturation_jitter: f32,
+    pub speed_size: f32,
+    pub speed_flow: f32,
 }
 
 impl From<&Brush> for MpBrush {
@@ -708,6 +717,10 @@ impl From<&Brush> for MpBrush {
             follow_direction: b.follow_direction,
             lightness_jitter: b.lightness_jitter,
             count: b.count,
+            hue_jitter: b.hue_jitter,
+            saturation_jitter: b.saturation_jitter,
+            speed_size: b.speed_size,
+            speed_flow: b.speed_flow,
         }
     }
 }
@@ -736,6 +749,10 @@ impl From<&MpBrush> for Brush {
             angle_jitter: b.angle_jitter,
             follow_direction: b.follow_direction,
             lightness_jitter: b.lightness_jitter,
+            hue_jitter: b.hue_jitter,
+            saturation_jitter: b.saturation_jitter,
+            speed_size: b.speed_size,
+            speed_flow: b.speed_flow,
         }
     }
 }

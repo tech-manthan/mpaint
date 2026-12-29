@@ -210,7 +210,7 @@ the engine uses and fails when it goes over budget:
 | Undo one stroke | 200 ms on lavapipe |
 | One frame in a 1280 x 800 window | 150 ms on lavapipe |
 | Release `libmpaint_ffi` | 14 MB |
-| MPaint Studio start to first frame | 10 s on Linux CI, 20 s on Windows CI |
+| MPaint Studio start to first frame | 5 s on Linux CI, 8 s on Windows CI |
 
 The time budgets are for GitHub's machines drawing with software renderers,
 which are many times slower than a phone's GPU; they are there to catch a

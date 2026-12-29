@@ -89,6 +89,10 @@ class BrushSettings {
     this.angleJitter = 0,
     this.followDirection = 0,
     this.lightnessJitter = 0,
+    this.hueJitter = 0,
+    this.saturationJitter = 0,
+    this.speedSize = 0,
+    this.speedFlow = 0,
   });
 
   /// Dab radius in canvas pixels at full pressure.
@@ -149,6 +153,18 @@ class BrushSettings {
   /// Random lightening or darkening of each dab, 0 to 1.
   final double lightnessJitter;
 
+  /// How much each dab's hue turns at random, 0 to 1 (half the colour wheel).
+  final double hueJitter;
+
+  /// How much each dab's colour gets stronger or greyer at random, 0 to 1.
+  final double saturationJitter;
+
+  /// How much a fast stroke thins the line, 0 to 1, as with a real brush.
+  final double speedSize;
+
+  /// How much a fast stroke lightens the line, 0 to 1.
+  final double speedFlow;
+
   /// The same values as the engine's presets, as a starting point to edit.
   factory BrushSettings.preset(BrushPreset preset) => switch (preset) {
     BrushPreset.pencil => const BrushSettings(
@@ -174,6 +190,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.ink => const BrushSettings(
       radius: 6.0,
@@ -198,6 +218,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.25,
+      speedFlow: 0.0,
     ),
     BrushPreset.airbrush => const BrushSettings(
       radius: 40.0,
@@ -222,6 +246,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.charcoal => const BrushSettings(
       radius: 14.0,
@@ -246,6 +274,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.hardPencil => const BrushSettings(
       radius: 2.0,
@@ -270,6 +302,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.softPencil => const BrushSettings(
       radius: 5.0,
@@ -294,6 +330,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.technicalPen => const BrushSettings(
       radius: 2.5,
@@ -318,6 +358,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.brushPen => const BrushSettings(
       radius: 9.0,
@@ -342,6 +386,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.6,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.4,
+      speedFlow: 0.0,
     ),
     BrushPreset.marker => const BrushSettings(
       radius: 12.0,
@@ -366,6 +414,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.fineliner => const BrushSettings(
       radius: 1.4,
@@ -390,6 +442,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.calligraphy => const BrushSettings(
       radius: 10.0,
@@ -414,6 +470,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.15,
+      speedFlow: 0.0,
     ),
     BrushPreset.roundBrush => const BrushSettings(
       radius: 18.0,
@@ -438,6 +498,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.2,
+      speedFlow: 0.15,
     ),
     BrushPreset.flatBrush => const BrushSettings(
       radius: 20.0,
@@ -462,6 +526,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 1.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.gouache => const BrushSettings(
       radius: 22.0,
@@ -486,6 +554,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.watercolour => const BrushSettings(
       radius: 28.0,
@@ -510,6 +582,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.08,
+      hueJitter: 0.02,
+      saturationJitter: 0.1,
+      speedSize: 0.0,
+      speedFlow: 0.3,
     ),
     BrushPreset.oil => const BrushSettings(
       radius: 24.0,
@@ -534,6 +610,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.8,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.hardAirbrush => const BrushSettings(
       radius: 25.0,
@@ -558,6 +638,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.spray => const BrushSettings(
       radius: 1.6,
@@ -582,6 +666,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.chalk => const BrushSettings(
       radius: 12.0,
@@ -606,6 +694,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.pastel => const BrushSettings(
       radius: 16.0,
@@ -630,6 +722,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.crayon => const BrushSettings(
       radius: 6.0,
@@ -654,6 +750,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.stipple => const BrushSettings(
       radius: 2.0,
@@ -678,6 +778,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.splatter => const BrushSettings(
       radius: 4.0,
@@ -702,6 +806,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.grass => const BrushSettings(
       radius: 11.0,
@@ -726,6 +834,10 @@ class BrushSettings {
       angleJitter: 0.12,
       followDirection: 0.0,
       lightnessJitter: 0.3,
+      hueJitter: 0.04,
+      saturationJitter: 0.15,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.mechanicalPencil => const BrushSettings(
       radius: 1.5,
@@ -750,6 +862,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.graphite => const BrushSettings(
       radius: 9.0,
@@ -774,6 +890,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.colouredPencil => const BrushSettings(
       radius: 3.5,
@@ -798,6 +918,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.04,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.sketchLiner => const BrushSettings(
       radius: 2.0,
@@ -822,6 +946,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.dipPen => const BrushSettings(
       radius: 5.0,
@@ -846,6 +974,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.3,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.35,
+      speedFlow: 0.0,
     ),
     BrushPreset.ballpoint => const BrushSettings(
       radius: 1.6,
@@ -870,6 +1002,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.feltTip => const BrushSettings(
       radius: 4.0,
@@ -894,6 +1030,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.wash => const BrushSettings(
       radius: 40.0,
@@ -918,6 +1058,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.05,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.3,
     ),
     BrushPreset.dryBrush => const BrushSettings(
       radius: 18.0,
@@ -942,6 +1086,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 1.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.acrylic => const BrushSettings(
       radius: 20.0,
@@ -966,6 +1114,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.5,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.paletteKnife => const BrushSettings(
       radius: 22.0,
@@ -990,6 +1142,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 1.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.fineAirbrush => const BrushSettings(
       radius: 8.0,
@@ -1014,6 +1170,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.conte => const BrushSettings(
       radius: 8.0,
@@ -1038,6 +1198,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.sponge => const BrushSettings(
       radius: 6.0,
@@ -1062,6 +1226,10 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.0,
+      hueJitter: 0.0,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.leaves => const BrushSettings(
       radius: 9.0,
@@ -1086,6 +1254,10 @@ class BrushSettings {
       angleJitter: 0.5,
       followDirection: 0.0,
       lightnessJitter: 0.35,
+      hueJitter: 0.06,
+      saturationJitter: 0.2,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
     BrushPreset.sparkle => const BrushSettings(
       radius: 2.5,
@@ -1110,8 +1282,80 @@ class BrushSettings {
       angleJitter: 0.0,
       followDirection: 0.0,
       lightnessJitter: 0.2,
+      hueJitter: 0.15,
+      saturationJitter: 0.0,
+      speedSize: 0.0,
+      speedFlow: 0.0,
     ),
   };
+
+  /// The values as JSON, to save or share a brush.
+  Map<String, Object> toJson() => {
+    'radius': radius,
+    'hardness': hardness,
+    'flow': flow,
+    'opacity': opacity,
+    'spacing': spacing,
+    'sizeMin': sizeMin,
+    'sizeGamma': sizeGamma,
+    'flowMin': flowMin,
+    'flowGamma': flowGamma,
+    'smoothing': smoothing,
+    'angle': angle,
+    'roundness': roundness,
+    'tiltShape': tiltShape,
+    'grain': grain,
+    'grainScale': grainScale,
+    'scatter': scatter,
+    'count': count,
+    'sizeJitter': sizeJitter,
+    'flowJitter': flowJitter,
+    'angleJitter': angleJitter,
+    'followDirection': followDirection,
+    'lightnessJitter': lightnessJitter,
+    'hueJitter': hueJitter,
+    'saturationJitter': saturationJitter,
+    'speedSize': speedSize,
+    'speedFlow': speedFlow,
+  };
+
+  /// Reads [toJson]'s output; missing or wrong values keep their defaults,
+  /// and the engine clamps the rest.
+  factory BrushSettings.fromJson(Map<String, Object?> j) {
+    const d = BrushSettings();
+    double n(String k, double fallback) => switch (j[k]) {
+      final num v when v.isFinite => v.toDouble(),
+      _ => fallback,
+    };
+    return BrushSettings(
+      radius: n('radius', d.radius),
+      hardness: n('hardness', d.hardness),
+      flow: n('flow', d.flow),
+      opacity: n('opacity', d.opacity),
+      spacing: n('spacing', d.spacing),
+      sizeMin: n('sizeMin', d.sizeMin),
+      sizeGamma: n('sizeGamma', d.sizeGamma),
+      flowMin: n('flowMin', d.flowMin),
+      flowGamma: n('flowGamma', d.flowGamma),
+      smoothing: n('smoothing', d.smoothing),
+      angle: n('angle', d.angle),
+      roundness: n('roundness', d.roundness),
+      tiltShape: n('tiltShape', d.tiltShape),
+      grain: n('grain', d.grain),
+      grainScale: n('grainScale', d.grainScale),
+      scatter: n('scatter', d.scatter),
+      count: (j['count'] is int ? j['count']! as int : d.count).clamp(1, 16),
+      sizeJitter: n('sizeJitter', d.sizeJitter),
+      flowJitter: n('flowJitter', d.flowJitter),
+      angleJitter: n('angleJitter', d.angleJitter),
+      followDirection: n('followDirection', d.followDirection),
+      lightnessJitter: n('lightnessJitter', d.lightnessJitter),
+      hueJitter: n('hueJitter', d.hueJitter),
+      saturationJitter: n('saturationJitter', d.saturationJitter),
+      speedSize: n('speedSize', d.speedSize),
+      speedFlow: n('speedFlow', d.speedFlow),
+    );
+  }
 
   BrushSettings copyWith({
     double? radius,
@@ -1134,6 +1378,10 @@ class BrushSettings {
     double? angleJitter,
     double? followDirection,
     double? lightnessJitter,
+    double? hueJitter,
+    double? saturationJitter,
+    double? speedSize,
+    double? speedFlow,
   }) => BrushSettings(
     radius: radius ?? this.radius,
     hardness: hardness ?? this.hardness,
@@ -1157,5 +1405,9 @@ class BrushSettings {
     angleJitter: angleJitter ?? this.angleJitter,
     followDirection: followDirection ?? this.followDirection,
     lightnessJitter: lightnessJitter ?? this.lightnessJitter,
+    hueJitter: hueJitter ?? this.hueJitter,
+    saturationJitter: saturationJitter ?? this.saturationJitter,
+    speedSize: speedSize ?? this.speedSize,
+    speedFlow: speedFlow ?? this.speedFlow,
   );
 }
