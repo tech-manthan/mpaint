@@ -2090,6 +2090,23 @@ impl GpuCanvas {
                 }
                 wrapped_batches.push((*page, start..wrapped.len() as u32));
             }
+            // The copies are shaded a little, so the drawing itself stands
+            // out in the middle.
+            let start = wrapped.len() as u32;
+            for oy in [-h, 0.0, h] {
+                for ox in [-w, 0.0, w] {
+                    if ox == 0.0 && oy == 0.0 {
+                        continue;
+                    }
+                    wrapped.push(TileDraw {
+                        rect: [ox, oy, ox + w, oy + h],
+                        params: [0.0, 1.0, 1.0, 0.0],
+                        uv: [1.0, 1.0, 0.0, 0.0],
+                        color: [0.0, 0.0, 0.0, 0.035],
+                    });
+                }
+            }
+            wrapped_batches.push((0, start..wrapped.len() as u32));
             draws = wrapped;
             batches = wrapped_batches;
         }
