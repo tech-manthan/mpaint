@@ -194,3 +194,23 @@ and macOS.
 | Windows, Linux | Each frame is drawn into memory and Flutter copies it. |
 
 Build the native library with the script for your platform in `tool/`.
+
+## Speed and memory budgets
+
+`cargo test --release -p mpaint --test budgets -- --nocapture` prints what
+the engine uses and fails when it goes over budget:
+
+| Check | Budget |
+| --- | --- |
+| 30 empty layers on a 4096 px drawing | under 1 MB, no tiles |
+| One stroke across a 4096 px drawing | at most 48 tiles, 32 MB |
+| 60 big strokes with a 256 MB memory budget | stays under 256 MB, keeps undo |
+| A 200-sample stroke, painted and shown | 400 ms on lavapipe |
+| Undo one stroke | 200 ms on lavapipe |
+| One frame in a 1280 x 800 window | 150 ms on lavapipe |
+| Release `libmpaint_ffi` | 14 MB |
+| MPaint Studio start to first frame | 10 s on Linux CI, 20 s on Windows CI |
+
+The time budgets are for GitHub's machines drawing with software renderers,
+which are many times slower than a phone's GPU; they are there to catch a
+change that makes things much slower, not to describe real speed.

@@ -45,6 +45,15 @@ jobs:
       - run: cargo check -p mpaint-ffi --target aarch64-linux-android
       - run: cargo check -p mpaint-ffi --target aarch64-apple-ios
       - run: cargo build -p mpaint-ffi
+      - name: Speed, memory and size budgets
+        run: |
+          cargo test --release -p mpaint --test budgets -- --nocapture --test-threads=1
+          cargo build --release -p mpaint-ffi
+          size=$(stat -c %s target/release/libmpaint_ffi.so)
+          echo "libmpaint_ffi.so: $((size / 1048576)) MB (budget 14 MB)"
+          test "$size" -le $((14 * 1048576))
+        env:
+          MPAINT_REQUIRE_GPU: "1"
       - uses: actions/upload-artifact@v4
         with:
           name: libmpaint_ffi-linux

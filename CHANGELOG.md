@@ -233,3 +233,10 @@ API; every change is listed here.
   crosshatch in one colour, laid over the layer). C API version 26 adds
   filter kinds 11 to 16; Flutter adds the matching `MPaintFilter`
   factories and `MPaintPattern`.
+- Speed, memory and size budgets: `crates/mpaint/tests/budgets.rs` checks
+  that empty layers hold no memory, a stroke touches only the tiles under
+  it, undo history stays inside the memory budget, and (in release builds)
+  strokes, undo and frames stay fast. CI also caps the release
+  `libmpaint_ffi` at 14 MB, and the Linux and Windows app checks fail when
+  MPaint Studio takes too long to start (`tool/linux_smoke.sh`,
+  `tool/windows_smoke.ps1`).

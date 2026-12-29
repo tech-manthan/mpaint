@@ -1,7 +1,7 @@
 # Opens MPaint Studio on Windows, lets it draw a test stroke and checks that
 # it reported doing so. Used on GitHub's Windows machines, which have no
 # graphics card, so the engine runs on Windows' software renderer (WARP).
-param([string]$App = "mpaint-studio/build/windows/x64/runner/Release/mpaint_studio.exe")
+param([string]$App = "mpaint-studio/build/windows/x64/runner/Release/mpaint_studio.exe", [int]$StartupBudgetMs = 20000)
 
 $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $report = Join-Path $temp "smoke.txt"
@@ -30,3 +30,8 @@ Write-Host "MPaint Studio: $line"
 $p.WaitForExit(20000) | Out-Null
 if (-not $p.HasExited) { Stop-Process $p -Force }
 if ($line -notlike "ok*") { exit 1 }
+if ($line -match "startup_ms=(\d+)") {
+  $startup = [int]$Matches[1]
+  Write-Host "startup $startup ms (budget $StartupBudgetMs ms)"
+  if ($startup -gt $StartupBudgetMs) { exit 1 }
+}
