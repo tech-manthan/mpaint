@@ -51,6 +51,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.symmetry = MPaintSymmetry.off,
     this.guides = MPaintGuides.off,
     this.panWithMouse = false,
+    this.panOnly = false,
     this.tapGestures = true,
     this.deskColor = const Color(0xFF2A2A2D),
     this.fitPadding = EdgeInsets.zero,
@@ -139,6 +140,10 @@ class MPaintCanvasView extends StatefulWidget {
   /// of drawing: for holding Space on a computer. The middle button always
   /// moves it.
   final bool panWithMouse;
+
+  /// When true, dragging with one finger, a pen or the mouse moves the
+  /// canvas instead of drawing: a hand tool, for people who can't pinch.
+  final bool panOnly;
 
   /// Space kept clear around the canvas when it is fitted to the view, in
   /// logical pixels, so toolbars drawn over the view don't cover it.
@@ -420,10 +425,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _onDown(PointerDownEvent e) {
-    if (e.kind == PointerDeviceKind.mouse &&
-        _mousePan == null &&
+    final mouse = e.kind == PointerDeviceKind.mouse;
+    if (_mousePan == null &&
         _drawing == null &&
-        ((e.buttons & kMiddleMouseButton) != 0 || (widget.panWithMouse && (e.buttons & kPrimaryMouseButton) != 0))) {
+        ((widget.panOnly && _active.isEmpty) ||
+            (mouse &&
+                ((e.buttons & kMiddleMouseButton) != 0 ||
+                    (widget.panWithMouse && (e.buttons & kPrimaryMouseButton) != 0))))) {
       _mousePan = e.pointer;
       _mousePanLast = e.localPosition;
       return;
