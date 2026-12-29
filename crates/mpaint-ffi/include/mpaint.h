@@ -115,6 +115,10 @@ void mpaint_canvas_begin_erase(const MpCanvas *canvas, uint64_t layer);
 void mpaint_canvas_begin_smudge(const MpCanvas *canvas, uint64_t layer);
 /* Starts a clone stroke (API 28): dabs copy paint from (offset_x, offset_y) pixels away (dab minus source). */
 void mpaint_canvas_begin_clone(const MpCanvas *canvas, uint64_t layer, float offset_x, float offset_y);
+/* The app's notes kept with the drawing (API 29): copies into buf, returns the full length. */
+size_t mpaint_canvas_app_notes(const MpCanvas *canvas, char *buf, size_t len);
+/* Replaces the app's notes (API 29): len bytes of UTF-8, at most 1 MB, saved in .mpaint files. */
+void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size_t len);
 /* Wrap-around for seamless tiles (API 28). */
 void mpaint_canvas_set_wrap(const MpCanvas *canvas, bool on);
 void mpaint_canvas_undo(const MpCanvas *canvas);

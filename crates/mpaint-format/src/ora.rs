@@ -428,6 +428,7 @@ pub fn load_openraster<R: Read + Seek>(input: R) -> Result<Document, FormatError
         background: Color::WHITE,
         layers: Vec::new(),
         groups,
+        app_notes: String::new(),
     };
     doc.validate()?;
     // Bottom first.

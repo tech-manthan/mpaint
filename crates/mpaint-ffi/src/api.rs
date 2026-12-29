@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    28
+    29
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -572,6 +572,40 @@ pub unsafe extern "C" fn mpaint_canvas_set_layer_name(
         // SAFETY: as documented.
         if let (Some(c), Some(name)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(name, len) }) {
             c.canvas.set_layer_name(layer, name);
+        }
+    })
+}
+
+/// Copies the app's notes kept with the drawing (API 29) into `buf`
+/// (NUL-terminated, cut to `len`). Returns their full length in bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_app_notes(
+    canvas: *const MpCanvas,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return 0;
+        };
+        copy_str(&c.canvas.app_notes(), buf, len)
+    })
+}
+
+/// Replaces the app's notes kept with the drawing (API 29): `len` bytes of
+/// UTF-8, at most 1 MB. Saved in `.mpaint` files.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_app_notes(
+    canvas: *const MpCanvas,
+    notes: *const c_char,
+    len: usize,
+) {
+    guard((), || {
+        // SAFETY: as documented.
+        if let (Some(c), Some(notes)) = (unsafe { canvas_ref(canvas) }, unsafe { utf8(notes, len) })
+        {
+            c.canvas.set_app_notes(notes);
         }
     })
 }
@@ -2082,7 +2116,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 84] = [
+    let list: [*const c_void; 86] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2167,6 +2201,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_set_groups as *const c_void,
         mpaint_canvas_begin_clone as *const c_void,
         mpaint_canvas_set_wrap as *const c_void,
+        mpaint_canvas_app_notes as *const c_void,
+        mpaint_canvas_set_app_notes as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2236,7 +2272,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 84);
+        assert_eq!(mpaint_symbols(), 86);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

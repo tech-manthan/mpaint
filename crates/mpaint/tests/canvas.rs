@@ -263,6 +263,23 @@ fn painted_canvas(engine: &Engine) -> mpaint::Canvas {
 }
 
 #[test]
+fn app_notes_are_kept_with_the_drawing() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(64, 64)).unwrap();
+    assert_eq!(canvas.app_notes(), "");
+    let notes = r#"{"comps":[{"name":"Sketch only","layers":[true,false]}],"note":"नमस्ते"}"#;
+    canvas.set_app_notes(notes);
+    assert_eq!(canvas.app_notes(), notes);
+    let path = temp_dir("notes").join("notes.mpaint");
+    canvas.save(&path).unwrap();
+    let opened = engine.open(&path).unwrap();
+    assert_eq!(opened.app_notes(), notes);
+    // Too long to keep: dropped, not cut.
+    canvas.set_app_notes(&"x".repeat(mpaint::format::MAX_APP_NOTES + 1));
+    assert_eq!(canvas.app_notes(), "");
+}
+
+#[test]
 fn save_and_open_every_file_type() {
     let Some(engine) = engine() else { return };
     let canvas = painted_canvas(&engine);

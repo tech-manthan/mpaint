@@ -513,6 +513,19 @@ class MPaintCanvas {
     _n.withUtf8(name, (s, len) => _n.setLayerName(handle, id, s, len));
   }
 
+  /// The app's own notes kept with the drawing in `.mpaint` files, such as
+  /// saved layer combinations: any text (JSON suits), up to 1 MB. MPaint
+  /// keeps them as they are. Empty for a new drawing.
+  String get appNotes {
+    _check();
+    return _n.readLong((b, l) => _n.appNotes(handle, b, l));
+  }
+
+  set appNotes(String notes) {
+    _check();
+    _n.withUtf8(notes, (s, len) => _n.setAppNotes(handle, s, len));
+  }
+
   /// Saves the drawing; the file type comes from the extension: `.mpaint`
   /// (project, keeps layers), `.ora` (OpenRaster, for Krita and others),
   /// `.psd` (Photoshop, keeps layers), `.png` or `.jpg` (flattened). With

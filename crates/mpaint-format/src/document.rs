@@ -24,7 +24,14 @@ pub struct Document {
     pub layers: Vec<LayerData>,
     /// Layer groups; layers name theirs by [`LayerData::group`].
     pub groups: Vec<GroupData>,
+    /// Notes the app keeps with the drawing, such as saved layer
+    /// combinations or a page layout, as JSON text. MPaint keeps them as
+    /// they are and doesn't read them; at most [`MAX_APP_NOTES`] bytes.
+    pub app_notes: String,
 }
+
+/// The most bytes of [`Document::app_notes`] kept with a drawing.
+pub const MAX_APP_NOTES: usize = 1 << 20;
 
 /// A layer group: a named folder of layers whose visibility and opacity
 /// apply to every layer in it. Blending passes through the group.
@@ -107,6 +114,7 @@ impl Document {
             background,
             layers: vec![LayerData::new("Layer 1")],
             groups: Vec::new(),
+            app_notes: String::new(),
         }
     }
 

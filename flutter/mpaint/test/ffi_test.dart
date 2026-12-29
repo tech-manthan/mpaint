@@ -263,11 +263,16 @@ void main() {
     final top = canvas.addLayer();
     canvas.renameLayer(top, 'Ink ✍️');
     final picture = canvas.snapshot();
+    expect(canvas.appNotes, '');
+    final notes = '{"comps":[{"name":"Line art","shown":[1]}],"हिंदी":"${'x' * 400}"}';
+    canvas.appNotes = notes;
+    expect(canvas.appNotes, notes);
     final dir = Directory.systemTemp.createTempSync('mpaint_dart');
     try {
       final path = '${dir.path}/drawing.mpaint';
       await canvas.save(path);
       final opened = await engine.openCanvas(path);
+      expect(opened.appNotes, notes);
       expect([opened.width, opened.height], [300, 120]);
       expect(opened.layers.map((l) => l.name).last, 'Ink ✍️');
       expect(opened.snapshot(), picture);

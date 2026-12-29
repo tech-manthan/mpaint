@@ -58,6 +58,7 @@ pub fn animation_frames(
                 background: doc.background,
                 layers,
                 groups: Vec::new(),
+                app_notes: String::new(),
             };
             let rgba = flatten(&one, false);
             let rgba = if scale < 1.0 {
@@ -153,6 +154,7 @@ mod tests {
             background: Color::WHITE,
             layers: Vec::new(),
             groups: Vec::new(),
+            app_notes: String::new(),
         };
         for i in 0..n {
             let mut l = LayerData::new(format!("Frame {i}"));

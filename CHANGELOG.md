@@ -260,3 +260,10 @@ API; every change is listed here.
 - Wrap-around for seamless tiles: `Canvas::set_wrap` copies dabs that cross
   an edge to the far side and shows the drawing repeated on every side.
   C API 28 adds `mpaint_canvas_set_wrap`; Dart `MPaintCanvas.wrap`.
+- App notes: `Document::app_notes` and `Canvas::app_notes`/`set_app_notes`
+  keep up to 1 MB of the app's own text (such as saved layer combinations)
+  in `.mpaint` files; MPaint doesn't read it. C API 29 adds
+  `mpaint_canvas_app_notes` and `mpaint_canvas_set_app_notes`; Dart
+  `MPaintCanvas.appNotes`.
+- Flutter: `MPaintCanvasView(panOnly:)` makes one finger, a pen or the mouse
+  move the canvas, for a hand tool.

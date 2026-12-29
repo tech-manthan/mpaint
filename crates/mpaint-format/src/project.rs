@@ -21,8 +21,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::document::GroupData;
 use crate::{
-    Document, FormatError, LayerData, MAX_LAYERS, TILE_BYTES, encode_png, flatten, invalid,
-    thumbnail,
+    Document, FormatError, LayerData, MAX_APP_NOTES, MAX_LAYERS, TILE_BYTES, encode_png, flatten,
+    invalid, thumbnail,
 };
 
 /// The project file version this crate writes.
@@ -45,6 +45,9 @@ struct Manifest {
     /// Added in MPaint 0.2; older files have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     groups: Vec<ManifestGroup>,
+    /// The app's own notes (JSON text). Added in MPaint 0.3.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    app_notes: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -133,6 +136,11 @@ pub fn save_project<W: Write + Seek>(doc: &Document, out: W) -> Result<(), Forma
                 collapsed: g.collapsed,
             })
             .collect(),
+        app_notes: if doc.app_notes.len() <= MAX_APP_NOTES {
+            doc.app_notes.clone()
+        } else {
+            String::new()
+        },
     };
     zip.start_file("manifest.json", deflated())?;
     serde_json::to_writer_pretty(&mut zip, &manifest).map_err(|e| invalid(e.to_string()))?;
@@ -234,6 +242,11 @@ pub fn load_project<R: Read + Seek>(input: R) -> Result<Document, FormatError> {
                 collapsed: g.collapsed,
             })
             .collect(),
+        app_notes: if manifest.app_notes.len() <= MAX_APP_NOTES {
+            manifest.app_notes
+        } else {
+            String::new()
+        },
     };
     // Check the size before reading any tiles.
     doc.validate()?;

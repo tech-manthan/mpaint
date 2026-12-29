@@ -35,7 +35,9 @@ mod psd;
 mod psd_read;
 
 pub use animation::{AnimationFrame, animation_frames, encode_gif, write_jpeg_frames};
-pub use document::{Document, GroupData, LayerData, MAX_LAYERS, MAX_SIDE, TILE_BYTES};
+pub use document::{
+    Document, GroupData, LayerData, MAX_APP_NOTES, MAX_LAYERS, MAX_SIDE, TILE_BYTES,
+};
 pub use export::{encode_apng, encode_pdf, encode_png_frames_zip, encode_tiff};
 pub use flatten::{encode_jpeg, encode_png, flatten, thumbnail};
 pub use ora::{load_openraster, save_openraster};

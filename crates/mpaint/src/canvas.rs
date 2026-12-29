@@ -259,6 +259,8 @@ struct Shared {
     pixels: Mutex<(Vec<u8>, u32, u32)>,
     /// Layer groups.
     groups: Mutex<Vec<GroupData>>,
+    /// The app's notes, kept with the drawing.
+    app_notes: Mutex<String>,
 }
 
 /// A canvas. Cheap calls that queue work for the canvas's render thread.
@@ -282,8 +284,10 @@ impl Canvas {
         let mut gpu = GpuCanvas::new(&ctx, spec.width, spec.height, spec.background)?;
         let mut names = HashMap::new();
         let mut groups = Vec::new();
+        let mut app_notes = String::new();
         if let Some(mut doc) = doc {
             groups = std::mem::take(&mut doc.groups);
+            app_notes = std::mem::take(&mut doc.app_notes);
             gpu.set_groups(group_shows(&groups));
             let (w, h) = (doc.width, doc.height);
             if (w, h) != (spec.width, spec.height) {
@@ -323,6 +327,7 @@ impl Canvas {
             selection: Mutex::new(None),
             pixels: Mutex::new((Vec::new(), 0, 0)),
             groups: Mutex::new(groups),
+            app_notes: Mutex::new(app_notes),
         });
         let next_layer = AtomicU64::new(gpu.layers().iter().map(|l| l.id).max().unwrap_or(0) + 1);
         let worker = Worker {
@@ -699,6 +704,7 @@ impl Canvas {
             width: self.size.0,
             height: self.size.1,
             groups: self.groups(),
+            app_notes: self.app_notes(),
             background: self.background(),
             layers: layers
                 .into_iter()
@@ -866,6 +872,29 @@ impl Canvas {
     /// goes back to how it was.
     pub fn liquify_end(&self, keep: bool) {
         self.send(Command::LiquifyEnd(keep));
+    }
+
+    /// The app's own notes kept with the drawing (JSON text, or empty).
+    pub fn app_notes(&self) -> String {
+        self.shared
+            .app_notes
+            .lock()
+            .map(|n| n.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replaces the app's notes, saved with the drawing in `.mpaint` files.
+    /// Longer than [`mpaint_format::MAX_APP_NOTES`] bytes, they're dropped.
+    pub fn set_app_notes(&self, notes: &str) {
+        let notes = if notes.len() <= mpaint_format::MAX_APP_NOTES {
+            notes.to_owned()
+        } else {
+            log::warn!("mpaint: app notes too long, not kept");
+            String::new()
+        };
+        if let Ok(mut n) = self.shared.app_notes.lock() {
+            *n = notes;
+        }
     }
 
     /// The layer groups. Layers say which they are in by

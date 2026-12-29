@@ -487,6 +487,16 @@ class Native {
             Size Function(Pointer<Void>, Uint64, Pointer<Utf8>, Size),
             int Function(Pointer<Void>, int, Pointer<Utf8>, int)
           >('mpaint_canvas_layer_name'),
+      appNotes = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Pointer<Utf8>, Size),
+            int Function(Pointer<Void>, Pointer<Utf8>, int)
+          >('mpaint_canvas_app_notes'),
+      setAppNotes = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Pointer<Utf8>, Size),
+            void Function(Pointer<Void>, Pointer<Utf8>, int)
+          >('mpaint_canvas_set_app_notes'),
       setLayerName = lib
           .lookupFunction<
             Void Function(Pointer<Void>, Uint64, Pointer<Utf8>, Size),
@@ -530,6 +540,8 @@ class Native {
   final void Function(Pointer<Void>, int) beginSmudge;
   final void Function(Pointer<Void>, int, double, double) beginClone;
   final void Function(Pointer<Void>, bool) setWrap;
+  final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;
+  final void Function(Pointer<Void>, Pointer<Utf8>, int) setAppNotes;
   final void Function(Pointer<Void>, int, double, double, int, bool) fill;
   final void Function(Pointer<Void>, int, int, Pointer<Float>, int) applyFilter;
   final void Function(Pointer<Void>, int, int, double, double, double, double, int, int) fillGradient;
