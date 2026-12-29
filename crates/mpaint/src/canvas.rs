@@ -693,10 +693,11 @@ impl Canvas {
 
     /// Saves an animation whose frames are the layers `frames`, in play
     /// order, each shown alone over the background with the layers in
-    /// `always`, at most `max_side` pixels across. A path ending in `.gif`
-    /// gets a looping GIF at `fps`; any other path is a folder that gets
-    /// `frame_000000.jpg` and on, for a video encoder. Returns the files
-    /// written. Call it off the UI thread.
+    /// `always`, at most `max_side` pixels across. By the path's ending:
+    /// `.gif` a looping GIF and `.png` or `.apng` a looping animated PNG at
+    /// `fps`, `.zip` numbered PNGs, `.pdf` one page per frame; any other
+    /// path is a folder that gets `frame_000000.jpg` and on, for a video
+    /// encoder. Returns the files written. Call it off the UI thread.
     pub fn export_animation(
         &self,
         path: impl AsRef<Path>,
@@ -714,22 +715,26 @@ impl Canvas {
         if pictures.is_empty() {
             return Err(FormatError::Invalid("no frames".into()).into());
         }
-        let gif = path
+        let ext = path
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
-        if gif {
-            let bytes = mpaint_format::encode_gif(&pictures, fps)?;
-            let part = path.with_extension("gif.part");
-            std::fs::write(&part, bytes)?;
-            std::fs::rename(&part, path)?;
-            Ok(vec![path.to_path_buf()])
-        } else {
-            Ok(mpaint_format::write_jpeg_frames(path, &pictures)?)
-        }
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let bytes = match ext.as_deref() {
+            Some("gif") => mpaint_format::encode_gif(&pictures, fps)?,
+            Some("png" | "apng") => mpaint_format::encode_apng(&pictures, fps)?,
+            Some("zip") => mpaint_format::encode_png_frames_zip(&pictures)?,
+            Some("pdf") => mpaint_format::encode_pdf(&pictures, 300)?,
+            _ => return Ok(mpaint_format::write_jpeg_frames(path, &pictures)?),
+        };
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        std::fs::write(&part, bytes)?;
+        std::fs::rename(&part, path)?;
+        Ok(vec![path.to_path_buf()])
     }
 
-    /// Saves the drawing by the path's extension: `.mpaint`, `.ora`, `.png`
-    /// or `.jpg`. The render thread is busy only while tiles are read back;
+    /// Saves the drawing by the path's extension: `.mpaint`, `.ora`, `.psd`,
+    /// `.png`, `.jpg`, `.tif` or `.pdf` (the last two at 300 dots per inch). The render thread is busy only while tiles are read back;
     /// compressing and writing happen on the calling thread, so call this
     /// off the UI thread.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), Error> {

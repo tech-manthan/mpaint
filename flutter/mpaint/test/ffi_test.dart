@@ -1,3 +1,4 @@
+import 'dart:convert';
 // Runs the real engine through the Dart bindings on a desktop host.
 // Build first: cargo build -p mpaint-ffi, then
 // MPAINT_FFI_LIB=<target>/debug/libmpaint_ffi.so flutter test
@@ -284,7 +285,7 @@ void main() {
       final psd = await engine.openCanvas('${dir.path}/layers.psd');
       expect(psd.layers.map((l) => l.name).last, 'Ink ✍️');
       psd.dispose();
-      await expectLater(canvas.save('${dir.path}/x.tiff'), throwsA(isA<MPaintException>()));
+      await expectLater(canvas.save('${dir.path}/x.webp'), throwsA(isA<MPaintException>()));
       await expectLater(engine.openCanvas('${dir.path}/missing.ora'), throwsA(isA<MPaintException>()));
       // Dispose while a save runs: the save still finishes.
       final pending = canvas.save('${dir.path}/late.ora');
@@ -389,6 +390,14 @@ void main() {
     expect(await canvas.exportAnimation('${dir.path}/a.gif', [first, second], fps: 4), 1);
     expect(File('${dir.path}/a.gif').lengthSync(), greaterThan(50));
     expect(await canvas.exportAnimation('${dir.path}/frames', [first, second]), 2);
+    for (final name in ['a.png', 'a.zip', 'a.pdf']) {
+      expect(await canvas.exportAnimation('${dir.path}/$name', [first, second]), 1, reason: name);
+    }
+    expect(File('${dir.path}/a.pdf').readAsStringSync(encoding: latin1), contains('/Count 2'));
+    for (final name in ['print.tif', 'print.pdf']) {
+      await canvas.save('${dir.path}/$name');
+      expect(File('${dir.path}/$name').lengthSync(), greaterThan(100), reason: name);
+    }
     await expectLater(canvas.exportAnimation('${dir.path}/b.gif', [12345]), throwsA(isA<MPaintException>()));
     dir.deleteSync(recursive: true);
     canvas.dispose();

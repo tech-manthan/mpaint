@@ -27,6 +27,7 @@
 
 mod animation;
 mod document;
+mod export;
 mod flatten;
 mod ora;
 mod project;
@@ -35,6 +36,7 @@ mod psd_read;
 
 pub use animation::{AnimationFrame, animation_frames, encode_gif, write_jpeg_frames};
 pub use document::{Document, GroupData, LayerData, MAX_LAYERS, MAX_SIDE, TILE_BYTES};
+pub use export::{encode_apng, encode_pdf, encode_png_frames_zip, encode_tiff};
 pub use flatten::{encode_jpeg, encode_png, flatten, thumbnail};
 pub use ora::{load_openraster, save_openraster};
 pub use project::{PROJECT_VERSION, load_project, save_project};
@@ -84,6 +86,10 @@ pub enum FileKind {
     Jpeg,
     /// Photoshop: saved with layers, opened with layers (`.psd` and `.psb`).
     Psd,
+    /// TIFF for print, saved flattened (`.tif`, `.tiff`); not opened.
+    Tiff,
+    /// PDF for print, one page, saved flattened; not opened.
+    Pdf,
 }
 
 impl FileKind {
@@ -95,6 +101,8 @@ impl FileKind {
             "png" => Some(FileKind::Png),
             "jpg" | "jpeg" => Some(FileKind::Jpeg),
             "psd" | "psb" => Some(FileKind::Psd),
+            "tif" | "tiff" => Some(FileKind::Tiff),
+            "pdf" => Some(FileKind::Pdf),
             _ => None,
         }
     }

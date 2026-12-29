@@ -122,6 +122,9 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
         FileKind::Project => mpaint_format::load_project(file)?,
         FileKind::OpenRaster => mpaint_format::load_openraster(file)?,
         FileKind::Psd => mpaint_format::load_psd(file)?,
+        FileKind::Tiff | FileKind::Pdf => {
+            return Err(Error::UnknownFileType(path.display().to_string()));
+        }
         FileKind::Png | FileKind::Jpeg => {
             let mut reader = image::ImageReader::new(file)
                 .with_guessed_format()
@@ -156,6 +159,22 @@ pub fn write_document(doc: &Document, path: &Path, transparent: bool) -> Result<
             FileKind::Png => {
                 let px = mpaint_format::flatten(doc, transparent);
                 file.write_all(&mpaint_format::encode_png(doc.width, doc.height, &px)?)
+                    .map_err(FormatError::from)?;
+            }
+            FileKind::Tiff => {
+                let px = mpaint_format::flatten(doc, transparent);
+                file.write_all(&mpaint_format::encode_tiff(
+                    doc.width, doc.height, &px, 300,
+                )?)
+                .map_err(FormatError::from)?;
+            }
+            FileKind::Pdf => {
+                let page = mpaint_format::AnimationFrame {
+                    width: doc.width,
+                    height: doc.height,
+                    rgba: mpaint_format::flatten(doc, false),
+                };
+                file.write_all(&mpaint_format::encode_pdf(&[page], 300)?)
                     .map_err(FormatError::from)?;
             }
             FileKind::Jpeg => {

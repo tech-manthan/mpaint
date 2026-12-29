@@ -247,3 +247,9 @@ API; every change is listed here.
   watercolour and leaves vary in colour). C API version 27 adds the four
   values at the end of `MpBrush`; Flutter adds them to `BrushSettings`,
   with `toJson` and `fromJson` to save and share brushes.
+- More ways out: `Canvas::save` writes `.tif` (deflate, 300 dpi, with
+  transparency) and `.pdf` (one page at 300 dpi) for print;
+  `Canvas::export_animation` writes `.png`/`.apng` (looping animated PNG),
+  `.zip` (numbered PNG frames) and `.pdf` (one frame per page). In
+  `mpaint-format`: `encode_tiff`, `encode_pdf`, `encode_apng` and
+  `encode_png_frames_zip`, with no new dependencies.

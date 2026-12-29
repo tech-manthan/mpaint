@@ -320,9 +320,24 @@ fn save_and_open_every_file_type() {
     let worst = max_diff(&back.snapshot().unwrap(), &picture);
     assert!(worst <= 3, "PSD round trip differs by {worst}");
 
+    // TIFF and PDF save the flattened picture for print, but don't open.
+    canvas.save(dir.join("print.tif")).unwrap();
+    canvas.save(dir.join("print.pdf")).unwrap();
+    assert_eq!(&std::fs::read(dir.join("print.tif")).unwrap()[..4], b"II*\0");
+    assert!(std::fs::read(dir.join("print.pdf")).unwrap().starts_with(b"%PDF"));
+    assert!(matches!(
+        engine.open(dir.join("print.tif")),
+        Err(mpaint::Error::UnknownFileType(_))
+    ));
+    if let Ok(keep) = std::env::var("MPAINT_KEEP_EXPORTS") {
+        for f in ["print.tif", "print.pdf"] {
+            std::fs::copy(dir.join(f), std::path::Path::new(&keep).join(f)).unwrap();
+        }
+    }
+
     // Bad names and files fail cleanly.
     assert!(matches!(
-        canvas.save(dir.join("drawing.tiff")),
+        canvas.save(dir.join("drawing.webp")),
         Err(mpaint::Error::UnknownFileType(_))
     ));
     std::fs::write(dir.join("broken.mpaint"), b"not a zip").unwrap();
