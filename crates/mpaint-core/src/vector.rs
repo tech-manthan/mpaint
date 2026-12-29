@@ -268,6 +268,9 @@ pub fn apply(strokes: &mut Vec<VectorStroke>, edit: &VectorEdit) -> bool {
                 return false;
             }
             let (dx, dy) = (to.x - from.x, to.y - from.y);
+            // More points where the line bends, so the bend comes out as a
+            // smooth curve rather than a few straight pieces.
+            densify(&mut s.samples, (reach / 12.0).max(0.5), *from, reach * 1.5);
             let mut changed = false;
             for p in &mut s.samples {
                 let d = p.point().distance(*from);
@@ -343,6 +346,41 @@ pub fn apply(strokes: &mut Vec<VectorStroke>, edit: &VectorEdit) -> bool {
             !ids.is_empty()
         }
     }
+}
+
+/// Adds points between samples further apart than `step`, where the
+/// segment comes within `near` of `around`. Pressure, tilt and time are
+/// blended along.
+fn densify(samples: &mut Vec<PenSample>, step: f32, around: Point, near: f32) {
+    if samples.len() < 2 || !step.is_finite() || step <= 0.0 {
+        return;
+    }
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for pair in samples.windows(2) {
+        let [a, b] = pair else { continue };
+        out.push(*a);
+        let len = a.point().distance(b.point());
+        if len <= step || segment_distance(around, a.point(), b.point()) > near {
+            continue;
+        }
+        let n = ((len / step).ceil() as usize).min(256);
+        for k in 1..n {
+            let t = k as f32 / n as f32;
+            out.push(PenSample {
+                x: a.x + (b.x - a.x) * t,
+                y: a.y + (b.y - a.y) * t,
+                pressure: a.pressure + (b.pressure - a.pressure) * t,
+                tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * t,
+                tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * t,
+                time_ms: a.time_ms + (b.time_ms - a.time_ms) * f64::from(t),
+                kind: a.kind,
+            });
+        }
+    }
+    if let Some(last) = samples.last() {
+        out.push(*last);
+    }
+    *samples = out;
 }
 
 const MAGIC: &[u8; 4] = b"MPV1";
@@ -663,8 +701,10 @@ mod tests {
                 reach: 30.0
             }
         ));
-        assert_eq!(s[0].samples[5].y, 20.0);
+        let peak = s[0].samples.iter().map(|p| p.y).fold(0.0, f32::max);
+        assert!((peak - 20.0).abs() < 0.01, "{peak}");
         assert_eq!(s[0].samples[0].y, 0.0);
+        assert!(s[0].samples.len() > 11, "points added where it bends");
         assert!(apply(
             &mut s,
             &VectorEdit::Order {

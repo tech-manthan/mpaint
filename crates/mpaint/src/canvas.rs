@@ -1810,6 +1810,8 @@ impl Worker {
                         self.gpu.set_layer_data(layer, data, true)
                     }
                 };
+                // The caller sees the layer list as it is now.
+                self.publish_counters();
                 let _ = reply.send(ok);
             }
             Command::EditStrokes(layer, edit) => {
