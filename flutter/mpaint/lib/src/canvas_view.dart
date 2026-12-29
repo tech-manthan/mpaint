@@ -73,9 +73,11 @@ class MPaintCanvasView extends StatefulWidget {
   /// Strokes smudge the paint under the brush instead of painting.
   final bool smudge;
 
-  /// When set, strokes copy paint from this far away (dab minus source, in
-  /// canvas pixels) instead of painting: the clone tool.
-  final Offset? cloneFrom;
+  /// The clone tool: when set, it is called with the canvas point where
+  /// each stroke starts and gives how far away (that point minus the
+  /// source, in canvas pixels) the stroke copies paint from. Returning null
+  /// paints normally.
+  final Offset? Function(Offset start)? cloneFrom;
 
   /// When set, the pen or finger picks colours instead of painting: this
   /// gets the colour under it as it moves (an eyedropper). Gestures still
@@ -537,7 +539,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         layer: widget.layer,
         erase: erase,
         smudge: widget.smudge && !erase,
-        cloneFrom: erase ? null : widget.cloneFrom,
+        cloneFrom: erase ? null : widget.cloneFrom?.call(_toCanvas.apply(e.localPosition * _dpr)),
       );
       _push(e);
       if (widget.onHoldPick != null) {
