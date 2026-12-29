@@ -23,13 +23,17 @@ abstract final class MPaintTimelapse {
 
   /// Writes [frames] (JPEG paths, oldest first) to [output] as an MP4 at
   /// [fps], holding the last frame for [holdLast] more frames so the
-  /// finished picture stays on screen. Returns whether it worked. Runs off
+  /// finished picture stays on screen. With [audio], that sound from
+  /// [audioStart] plays under it, cut to the video's length (a video whose
+  /// sound couldn't be added is still kept). Returns whether it worked. Runs off
   /// the UI thread; a long timelapse takes some seconds.
   static Future<bool> encodeVideo({
     required List<String> frames,
     required String output,
     int fps = 30,
     int holdLast = 45,
+    String? audio,
+    Duration audioStart = Duration.zero,
   }) async {
     if (!canEncodeVideo || frames.isEmpty) return false;
     final ok = await _channel.invokeMethod<bool>('encodeTimelapse', {
@@ -37,6 +41,8 @@ abstract final class MPaintTimelapse {
       'output': output,
       'fps': fps,
       'holdLast': holdLast,
+      'audio': ?audio,
+      'audioStartMs': audioStart.inMilliseconds,
     });
     return ok ?? false;
   }

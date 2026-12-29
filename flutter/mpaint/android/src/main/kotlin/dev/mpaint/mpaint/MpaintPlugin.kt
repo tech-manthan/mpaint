@@ -41,6 +41,7 @@ class MpaintPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        Sound.stop()
         for (v in views.values) {
             nativeDetachSurface(v.canvas)
             v.producer.release()
@@ -50,15 +51,39 @@ class MpaintPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "playSound" -> {
+                val path = call.argument<String>("path") ?: return result.error("bad_args", "no path", null)
+                result.success(Sound.play(path, (call.argument<Number>("startMs") ?: 0).toInt()))
+                return
+            }
+            "stopSound" -> {
+                Sound.stop()
+                result.success(true)
+                return
+            }
+            "soundInfo" -> {
+                val path = call.argument<String>("path") ?: return result.error("bad_args", "no path", null)
+                val buckets = (call.argument<Number>("buckets") ?: 400).toInt()
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                Thread {
+                    val info = Sound.info(path, buckets)
+                    main.post { result.success(info) }
+                }.apply { name = "mpaint-sound-info" }.start()
+                return
+            }
+        }
         if (call.method == "encodeTimelapse") {
             val frames = call.argument<List<String>>("frames") ?: emptyList()
             val output = call.argument<String>("output") ?: return result.error("bad_args", "no output", null)
             val fps = (call.argument<Number>("fps") ?: 30).toInt()
             val hold = (call.argument<Number>("holdLast") ?: 0).toInt()
+            val audio = call.argument<String>("audio")
+            val audioStart = (call.argument<Number>("audioStartMs") ?: 0).toLong()
             val main = android.os.Handler(android.os.Looper.getMainLooper())
             // Encoding takes a while; keep it off the UI thread.
             Thread {
-                val ok = TimelapseVideo.encode(frames, output, fps, hold)
+                val ok = TimelapseVideo.encode(frames, output, fps, hold, audio, audioStart)
                 main.post { result.success(ok) }
             }.apply { name = "mpaint-timelapse-video" }.start()
             return

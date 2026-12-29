@@ -17,9 +17,21 @@ import java.io.File
 internal object TimelapseVideo {
     private const val TIMEOUT_US = 10_000L
 
-    fun encode(frames: List<String>, output: String, fps: Int, holdLast: Int): Boolean {
+    fun encode(
+        frames: List<String>,
+        output: String,
+        fps: Int,
+        holdLast: Int,
+        audio: String? = null,
+        audioStartMs: Long = 0,
+    ): Boolean {
         if (frames.isEmpty()) return false
         val rate = fps.coerceIn(1, 60)
+        val hold = holdLast.coerceIn(0, 600)
+        // The sound under the video, cut to the video's length.
+        val sound = audio?.let {
+            Sound.aac(it, audioStartMs.coerceAtLeast(0) * 1000, (frames.size + hold) * 1_000_000L / rate)
+        }
         val first = BitmapFactory.decodeFile(frames[0]) ?: return false
         // Encoders want even sizes.
         val width = first.width and 1.inv()
@@ -61,8 +73,14 @@ internal object TimelapseVideo {
                         if (!end || ++idle > 500) return
                     } else if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         track = mux.addTrack(codec.outputFormat)
+                        val soundTrack = sound?.let { mux.addTrack(it.format) }
                         mux.start()
                         started = true
+                        if (sound != null && soundTrack != null) {
+                            for ((bytes, info0) in sound.samples) {
+                                mux.writeSampleData(soundTrack, java.nio.ByteBuffer.wrap(bytes), info0)
+                            }
+                        }
                     } else if (i >= 0) {
                         val buf = codec.getOutputBuffer(i)
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
@@ -78,7 +96,7 @@ internal object TimelapseVideo {
             }
 
             val dst = Rect(0, 0, width, height)
-            val list = frames + List(holdLast.coerceIn(0, 600)) { frames.last() }
+            val list = frames + List(hold) { frames.last() }
             var last: android.graphics.Bitmap? = null
             var lastPath: String? = null
             for (path in list) {

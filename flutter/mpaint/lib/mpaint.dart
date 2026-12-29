@@ -9,5 +9,6 @@ export 'src/canvas_view.dart';
 export 'src/engine.dart';
 export 'src/layers.dart';
 export 'src/samples.dart';
+export 'src/sound.dart';
 export 'src/timelapse.dart';
 export 'src/view_transform.dart';

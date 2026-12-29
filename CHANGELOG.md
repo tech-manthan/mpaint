@@ -300,3 +300,11 @@ API; every change is listed here.
   dry, or at once when anything else changes the drawing. C API
   `mpaint_canvas_begin_wet`; Dart `beginStroke(wet:)` and
   `MPaintCanvasView(wet:)`.
+- Flutter: `MPaintSound` plays a sound with the system's own player
+  (Android `MediaPlayer`, iOS and macOS `AVAudioPlayer`) and reads its
+  length and a loudness outline for a timeline (`MPaintSoundInfo`); WAV
+  files are read in Dart on every platform. `MPaintTimelapse.encodeVideo`
+  takes `audio` and `audioStart` to put a sound under the video: AAC (M4A)
+  is copied as it is and other sounds are encoded with the system's AAC
+  encoder on Android; iOS and macOS mix it in with `AVAssetExportSession`.
+  Not yet run on a device.

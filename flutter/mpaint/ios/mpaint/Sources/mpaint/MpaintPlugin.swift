@@ -121,6 +121,32 @@ public class MpaintPlugin: NSObject, FlutterPlugin {
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any] ?? [:]
+    switch call.method {
+    case "playSound":
+      guard let path = args["path"] as? String else {
+        result(FlutterError(code: "bad_args", message: "no path", details: nil))
+        return
+      }
+      result(Sound.play(path: path, startMs: (args["startMs"] as? NSNumber)?.intValue ?? 0))
+      return
+    case "stopSound":
+      Sound.stop()
+      result(true)
+      return
+    case "soundInfo":
+      guard let path = args["path"] as? String else {
+        result(FlutterError(code: "bad_args", message: "no path", details: nil))
+        return
+      }
+      let buckets = (args["buckets"] as? NSNumber)?.intValue ?? 400
+      DispatchQueue.global(qos: .userInitiated).async {
+        let info = Sound.info(path: path, buckets: buckets)
+        DispatchQueue.main.async { result(info) }
+      }
+      return
+    default:
+      break
+    }
     if call.method == "encodeTimelapse" {
       let frames = args["frames"] as? [String] ?? []
       guard let output = args["output"] as? String else {
@@ -129,9 +155,15 @@ public class MpaintPlugin: NSObject, FlutterPlugin {
       }
       let fps = (args["fps"] as? NSNumber)?.intValue ?? 30
       let hold = (args["holdLast"] as? NSNumber)?.intValue ?? 0
+      let audio = args["audio"] as? String
+      let audioStart = (args["audioStartMs"] as? NSNumber)?.intValue ?? 0
       // Encoding takes a while; keep it off the main thread.
       DispatchQueue.global(qos: .userInitiated).async {
-        let ok = TimelapseVideo.encode(frames: frames, output: output, fps: fps, holdLast: hold)
+        var ok = TimelapseVideo.encode(frames: frames, output: output, fps: fps, holdLast: hold)
+        // Without its sound the video is still kept.
+        if ok, let audio = audio {
+          ok = Sound.addAudio(video: output, audio: audio, startMs: audioStart) || ok
+        }
         DispatchQueue.main.async { result(ok) }
       }
       return
