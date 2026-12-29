@@ -129,6 +129,11 @@ void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size
  * Fill, filters, liquify and clearing a selection on a stroke layer make it a plain layer. */
 /* Wet paint (API 30): watercolour that spreads, darkens at its edges and dries over a few seconds;
  * wetness 0 to 1. One undo step once dry, or at once when anything else changes the drawing. */
+/* Colour range (API 30): every pixel of the tapped colour anywhere, soft-edged; arguments as select_wand. */
+void mpaint_canvas_select_color_range(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance,
+                                      bool all_layers, uint32_t mode);
+/* Fills close gaps in lines up to `pixels` wide (API 30); 0 is an ordinary fill. */
+void mpaint_canvas_set_fill_gap(const MpCanvas *canvas, uint32_t pixels);
 void mpaint_canvas_begin_wet(const MpCanvas *canvas, uint64_t layer, float wetness);
 bool mpaint_canvas_set_stroke_layer(const MpCanvas *canvas, uint64_t layer, bool on);
 bool mpaint_canvas_is_stroke_layer(const MpCanvas *canvas, uint64_t layer);

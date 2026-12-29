@@ -308,3 +308,11 @@ API; every change is listed here.
   is copied as it is and other sounds are encoded with the system's AAC
   encoder on Android; iOS and macOS mix it in with `AVAssetExportSession`.
   Not yet run on a device.
+- Fills can close gaps in line art (`mpaint_core::fill::flood_fill_closing`,
+  `Canvas::set_fill_gap`): lines are thickened to close gaps up to the set
+  width, the area is filled, then grown back right up to the real lines.
+  Colour range selection (`fill::color_range`,
+  `Canvas::select_color_range`) picks the tapped colour everywhere, with a
+  soft edge. C API `mpaint_canvas_set_fill_gap` and
+  `mpaint_canvas_select_color_range`; Dart `MPaintCanvas.fillGap` and
+  `selectColorRange`.

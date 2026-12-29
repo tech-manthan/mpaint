@@ -536,7 +536,7 @@ fn bucket_fill_stays_inside_lines_and_undoes() {
     paint(ctx, &mut g, &ring);
     let lined = g.read_pixels(ctx).unwrap();
     let red = Color::rgba(0.9, 0.1, 0.1, 1.0);
-    assert!(g.fill(ctx, 1, 200.0, 150.0, red, 32, false).unwrap());
+    assert!(g.fill(ctx, 1, 200.0, 150.0, red, 32, false, 0).unwrap());
     let filled = g.read_pixels(ctx).unwrap();
     let at = |px: &[u8], x: usize, y: usize| -> [u8; 4] {
         let i = (y * w as usize + x) * 4;
@@ -567,7 +567,10 @@ fn bucket_fill_stays_inside_lines_and_undoes() {
     );
     // Filling everything shown, from outside, on a new empty layer.
     let top = g.add_layer();
-    assert!(g.fill(ctx, top, 5.0, 5.0, Color::BLACK, 32, true).unwrap());
+    assert!(
+        g.fill(ctx, top, 5.0, 5.0, Color::BLACK, 32, true, 0)
+            .unwrap()
+    );
     let outside = g.read_pixels(ctx).unwrap();
     assert_eq!(at(&outside, 5, 5)[..3], [0, 0, 0]);
     assert_eq!(
@@ -575,7 +578,10 @@ fn bucket_fill_stays_inside_lines_and_undoes() {
         [255, 255, 255, 255],
         "inside the ring untouched"
     );
-    assert!(!g.fill(ctx, top, -1.0, 5.0, Color::BLACK, 32, true).unwrap());
+    assert!(
+        !g.fill(ctx, top, -1.0, 5.0, Color::BLACK, 32, true, 0)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -724,7 +730,7 @@ fn selection_limits_paint_erase_smudge_fill_and_clear() {
     // A fill from inside covers only the selected white.
     let painted = gpu;
     let green = Color::rgba(0.1, 0.8, 0.2, 1.0);
-    assert!(g.fill(ctx, 1, 300.0, 230.0, green, 32, true).unwrap());
+    assert!(g.fill(ctx, 1, 300.0, 230.0, green, 32, true, 0).unwrap());
     let filled = g.read_pixels(ctx).unwrap();
     let at = |px: &[u8], x: usize, y: usize| -> [u8; 4] {
         let i = (y * w as usize + x) * 4;

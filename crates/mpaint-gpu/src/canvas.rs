@@ -2901,6 +2901,7 @@ impl GpuCanvas {
         color: Color,
         tolerance: u8,
         all_layers: bool,
+        gap: u32,
     ) -> Result<bool, GpuError> {
         self.cancel_stroke();
         if self.layer(layer).is_none() || !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
@@ -2942,7 +2943,8 @@ impl GpuCanvas {
             }
             img
         };
-        let mut mask = mpaint_core::fill::flood_fill(w, h, &source, px, py, tolerance, 1);
+        let mut mask =
+            mpaint_core::fill::flood_fill_closing(w, h, &source, (px, py), tolerance, 1, gap);
         if let Some(sel) = &self.selection {
             for (m, s) in mask.iter_mut().zip(sel.mask()) {
                 *m = ((u16::from(*m) * u16::from(*s) + 127) / 255) as u8;

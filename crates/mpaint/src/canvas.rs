@@ -186,6 +186,7 @@ enum Command {
     Select(SelectOp),
     ClearSelected(LayerId),
     StrokeLayer(LayerId, bool, Sender<bool>),
+    SetFillGap(u32),
     EditStrokes(LayerId, Box<VectorEdit>),
     Shutdown,
 }
@@ -252,6 +253,8 @@ enum SelectOp {
         tolerance: u8,
         all_layers: bool,
         mode: SelectMode,
+        /// Every matching pixel, not only those joined to the one tapped.
+        anywhere: bool,
     },
     Feather(f32),
     All,
@@ -368,6 +371,7 @@ impl Canvas {
             frame_due: false,
             liquify: None,
             wet: None,
+            fill_gap: 0,
             guides: Guides::default(),
             assist: None,
             pixels: None,
@@ -875,7 +879,37 @@ impl Canvas {
             tolerance,
             all_layers,
             mode,
+            anywhere: false,
         }));
+    }
+
+    /// Selects every pixel of the colour at (x, y), wherever it is, within
+    /// `tolerance` (0 to 255), with a soft edge.
+    pub fn select_color_range(
+        &self,
+        layer: LayerId,
+        x: f32,
+        y: f32,
+        tolerance: u8,
+        all_layers: bool,
+        mode: SelectMode,
+    ) {
+        self.send(Command::Select(SelectOp::Wand {
+            layer,
+            x,
+            y,
+            tolerance,
+            all_layers,
+            mode,
+            anywhere: true,
+        }));
+    }
+
+    /// Lets a fill close gaps in the lines up to this many pixels wide, so
+    /// it doesn't run out of a shape whose outline doesn't quite meet. 0
+    /// (the default) is an ordinary fill.
+    pub fn set_fill_gap(&self, pixels: u32) {
+        self.send(Command::SetFillGap(pixels.min(32)));
     }
 
     /// Softens the selection's edge over about `radius` pixels.
@@ -1115,6 +1149,8 @@ struct Worker {
     liquify: Option<(LayerId, Liquify, Option<PixelRect>)>,
     /// Wet paint still moving: its layer, the paint and when it last moved.
     wet: Option<(LayerId, WetPaint, Instant)>,
+    /// Gaps in lines a fill closes, in pixels.
+    fill_gap: u32,
 }
 
 impl Worker {
@@ -1754,6 +1790,7 @@ impl Worker {
                 | Command::DetachTarget(_)
                 | Command::SetMemoryBudget(_)
                 | Command::SetHistoryLimit(_)
+                | Command::SetFillGap(_)
                 | Command::Timelapse(..) => true,
                 _ => false,
             };
@@ -1974,6 +2011,7 @@ impl Worker {
                 self.pixel_edit(l, true, |w| w.gpu.clear_layer(l));
                 self.dirty = true;
             }
+            Command::SetFillGap(g) => self.fill_gap = g,
             Command::StrokeLayer(layer, on, reply) => {
                 self.stroke = None;
                 let info = self.gpu.layers().into_iter().find(|l| l.id == layer);
@@ -2137,6 +2175,7 @@ impl Worker {
                         tolerance,
                         all_layers,
                         mode,
+                        anywhere,
                     } => {
                         let inside = x.is_finite()
                             && y.is_finite()
@@ -2146,9 +2185,15 @@ impl Worker {
                             && (y as u32) < h;
                         match self.gpu.source_pixels(&self.ctx, layer, all_layers) {
                             Ok(px) if inside => {
-                                let mask = mpaint_core::fill::flood_fill(
-                                    w, h, &px, x as u32, y as u32, tolerance, 0,
-                                );
+                                let mask = if anywhere {
+                                    mpaint_core::fill::color_range(
+                                        w, h, &px, x as u32, y as u32, tolerance,
+                                    )
+                                } else {
+                                    mpaint_core::fill::flood_fill(
+                                        w, h, &px, x as u32, y as u32, tolerance, 0,
+                                    )
+                                };
                                 match Selection::from_mask(w, h, mask) {
                                     Some(wand) => {
                                         Selection::combine(now.as_deref(), wand, mode.into())
@@ -2190,8 +2235,9 @@ impl Worker {
             Command::Fill(layer, x, y, tolerance, all) => {
                 self.stroke = None;
                 let color = self.color;
+                let gap = self.fill_gap;
                 self.pixel_edit(layer, false, |w| {
-                    match w.gpu.fill(&w.ctx, layer, x, y, color, tolerance, all) {
+                    match w.gpu.fill(&w.ctx, layer, x, y, color, tolerance, all, gap) {
                         Ok(changed) => w.dirty |= changed,
                         Err(e) => log::warn!("mpaint: fill failed: {e}"),
                     }

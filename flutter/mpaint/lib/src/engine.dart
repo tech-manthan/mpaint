@@ -1299,6 +1299,33 @@ class MPaintCanvas {
     _n.selectWand(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers, mode.index);
   }
 
+  /// Selects every pixel of the colour at [p], wherever it is in the
+  /// drawing (not only those joined to it), within [tolerance] (0 to 255),
+  /// with a soft edge.
+  void selectColorRange(
+    Offset p, {
+    int tolerance = 32,
+    bool allLayers = true,
+    SelectMode mode = SelectMode.replace,
+    int? layer,
+  }) {
+    _check();
+    _n.selectColorRange(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers, mode.index);
+  }
+
+  int _fillGap = 0;
+
+  /// Gaps in lines, in canvas pixels, that a fill treats as closed so it
+  /// doesn't run out of a shape whose outline doesn't quite meet. 0 (the
+  /// default) is an ordinary fill.
+  int get fillGap => _fillGap;
+
+  set fillGap(int pixels) {
+    _check();
+    _fillGap = pixels.clamp(0, 32);
+    _n.setFillGap(handle, _fillGap);
+  }
+
   /// The selection's edges as closed outlines in canvas pixels, for
   /// marching ants; empty with no selection. Waits for queued work, so a
   /// wand or feather just sent is included.

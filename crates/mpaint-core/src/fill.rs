@@ -80,6 +80,144 @@ pub fn flood_fill(
     mask
 }
 
+/// Like [`flood_fill`], but gaps in the lines up to `gap` pixels wide are
+/// treated as closed, so a fill doesn't run out of a shape whose outline
+/// doesn't quite meet. The fill still reaches right up to the lines.
+pub fn flood_fill_closing(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    (x, y): (u32, u32),
+    tolerance: u8,
+    grow: u32,
+    gap: u32,
+) -> Vec<u8> {
+    let gap = gap.min(32);
+    let (w, h) = (width as usize, height as usize);
+    if gap == 0 || x as usize >= w || y as usize >= h || rgba.len() < w * h * 4 {
+        return flood_fill(width, height, rgba, x, y, tolerance, grow);
+    }
+    let px = |i: usize| -> [u8; 4] {
+        rgba.get(i * 4..i * 4 + 4)
+            .and_then(|p| p.try_into().ok())
+            .unwrap_or([0; 4])
+    };
+    let start = px(y as usize * w + x as usize);
+    let close = |i: usize| {
+        let p = px(i);
+        (0..4).all(|c| {
+            p.get(c)
+                .zip(start.get(c))
+                .is_some_and(|(a, b)| a.abs_diff(*b) <= tolerance)
+        })
+    };
+    // The lines, made thicker so gaps up to `gap` wide close up.
+    let lines: Vec<u8> = (0..w * h).map(|i| if close(i) { 0 } else { 255 }).collect();
+    let mut walls = lines.clone();
+    for _ in 0..gap.div_ceil(2) {
+        walls = dilate_round(&walls, w, h);
+    }
+    let si = y as usize * w + x as usize;
+    if walls.get(si) == Some(&255) {
+        // Started right by a line: an ordinary fill.
+        return flood_fill(width, height, rgba, x, y, tolerance, grow);
+    }
+    // Fill the open area between the thick walls...
+    let mut open = vec![0u8; w * h * 4];
+    for (i, v) in walls.iter().enumerate() {
+        let c = if *v == 0 { [255u8; 4] } else { [0, 0, 0, 255] };
+        if let Some(d) = open.get_mut(i * 4..i * 4 + 4) {
+            d.copy_from_slice(&c);
+        }
+    }
+    let mut mask = flood_fill(width, height, &open, x, y, 0, 0);
+    // ...then grow it back up to the real lines, as far as the walls took.
+    for _ in 0..gap.div_ceil(2) + 1 {
+        let grown = dilate_round(&mask, w, h);
+        for ((m, g), l) in mask.iter_mut().zip(grown).zip(&lines) {
+            if *l == 0 {
+                *m = g;
+            }
+        }
+    }
+    for _ in 0..grow.min(16) {
+        mask = dilate(&mask, w, h);
+    }
+    mask
+}
+
+/// Widens a mask by one pixel in all eight directions.
+fn dilate_round(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = mask.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if mask.get(i) == Some(&255) {
+                continue;
+            }
+            let mut near = false;
+            for (dx, dy) in [
+                (-1i64, -1i64),
+                (0, -1),
+                (1, -1),
+                (-1, 0),
+                (1, 0),
+                (-1, 1),
+                (0, 1),
+                (1, 1),
+            ] {
+                let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                if nx >= 0
+                    && ny >= 0
+                    && (nx as usize) < w
+                    && (ny as usize) < h
+                    && mask.get(ny as usize * w + nx as usize) == Some(&255)
+                {
+                    near = true;
+                    break;
+                }
+            }
+            if near && let Some(o) = out.get_mut(i) {
+                *o = 255;
+            }
+        }
+    }
+    out
+}
+
+/// Every pixel anywhere in the image within `tolerance` of the colour at
+/// (`x`, `y`), not only those joined to it: 255 inside, fading to 0 just
+/// past the tolerance so the edge is soft.
+pub fn color_range(width: u32, height: u32, rgba: &[u8], x: u32, y: u32, tolerance: u8) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut mask = vec![0u8; w * h];
+    if x as usize >= w || y as usize >= h || rgba.len() < w * h * 4 {
+        return mask;
+    }
+    let i0 = (y as usize * w + x as usize) * 4;
+    let Some(start) = rgba.get(i0..i0 + 4) else {
+        return mask;
+    };
+    let tol = f32::from(tolerance).max(1.0);
+    let soft = (tol * 0.5).max(4.0);
+    for (i, m) in mask.iter_mut().enumerate() {
+        let Some(p) = rgba.get(i * 4..i * 4 + 4) else {
+            continue;
+        };
+        let d = p
+            .iter()
+            .zip(start)
+            .map(|(a, b)| f32::from(a.abs_diff(*b)))
+            .fold(0.0, f32::max);
+        *m = if d <= tol {
+            255
+        } else {
+            ((1.0 - (d - tol) / soft).clamp(0.0, 1.0) * 255.0) as u8
+        };
+    }
+    mask
+}
+
 /// Widens a mask by one pixel in the four directions.
 fn dilate(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = mask.to_vec();
@@ -173,5 +311,49 @@ mod tests {
         let img = vec![200u8; (w * h * 4) as usize];
         let m = flood_fill(w, h, &img, 700, 600, 0, 0);
         assert!(m.iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn closing_gaps_keeps_the_fill_inside() {
+        // A ring with a 2 px gap in its right side.
+        let (w, h) = (40, 30);
+        let mut img = vec![255u8; w * h * 4];
+        for y in 5..=25 {
+            for x in 5..=25 {
+                let edge = x == 5 || x == 25 || y == 5 || y == 25;
+                let gap = x == 25 && (14..=15).contains(&y);
+                if edge && !gap {
+                    let i = (y * w + x) * 4;
+                    img[i..i + 3].copy_from_slice(&[0, 0, 0]);
+                }
+            }
+        }
+        let leaky = flood_fill(w as u32, h as u32, &img, 15, 15, 10, 0);
+        assert_eq!(leaky[2 * w + 2], 255, "an ordinary fill runs out");
+        let closed = flood_fill_closing(w as u32, h as u32, &img, (15, 15), 10, 0, 4);
+        assert_eq!(closed[2 * w + 2], 0, "closing the gap keeps it in");
+        assert_eq!(closed[15 * w + 15], 255);
+        // It still reaches the lines.
+        assert_eq!(closed[6 * w + 6], 255);
+        assert_eq!(closed[15 * w + 24], 255);
+        // Far outside stays empty even beyond the gap.
+        assert_eq!(closed[15 * w + 30], 0);
+    }
+
+    #[test]
+    fn color_range_picks_matching_colour_everywhere() {
+        let (w, h) = (10, 1);
+        let mut img = vec![255u8; w * h * 4];
+        for x in [1, 5, 8] {
+            img[x * 4..x * 4 + 3].copy_from_slice(&[200, 10, 10]);
+        }
+        img[3 * 4..3 * 4 + 3].copy_from_slice(&[190, 20, 10]);
+        let m = color_range(w as u32, h as u32, &img, 1, 0, 12);
+        assert_eq!(m[1], 255);
+        assert_eq!(m[5], 255);
+        assert_eq!(m[8], 255);
+        assert_eq!(m[3], 255, "close enough");
+        assert_eq!(m[0], 0);
+        assert_eq!(color_range(4, 1, &img, 9, 0, 0), vec![0; 4]);
     }
 }

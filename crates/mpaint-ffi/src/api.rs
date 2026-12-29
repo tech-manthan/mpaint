@@ -1616,6 +1616,45 @@ pub unsafe extern "C" fn mpaint_canvas_select_wand(
     })
 }
 
+/// Selects every pixel of the colour at (`x`, `y`), wherever it is, within
+/// `tolerance` (0 to 255), with a soft edge (API 30). Arguments as for
+/// `mpaint_canvas_select_wand`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_select_color_range(
+    canvas: *const MpCanvas,
+    layer: u64,
+    x: f32,
+    y: f32,
+    tolerance: u32,
+    all_layers: bool,
+    mode: u32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            let mode = match mode {
+                1 => SelectMode::Add,
+                2 => SelectMode::Subtract,
+                _ => SelectMode::Replace,
+            };
+            c.canvas
+                .select_color_range(layer, x, y, tolerance.min(255) as u8, all_layers, mode);
+        }
+    })
+}
+
+/// Lets fills close gaps in lines up to `pixels` wide (API 30); 0 is an
+/// ordinary fill.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_fill_gap(canvas: *const MpCanvas, pixels: u32) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_fill_gap(pixels);
+        }
+    })
+}
+
 /// Softens the selection's edge over about `radius` pixels (API 23).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mpaint_canvas_feather_selection(canvas: *const MpCanvas, radius: f32) {
@@ -2366,7 +2405,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 93] = [
+    let list: [*const c_void; 95] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2460,6 +2499,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_stroke_at as *const c_void,
         mpaint_canvas_strokes_in_lasso as *const c_void,
         mpaint_canvas_begin_wet as *const c_void,
+        mpaint_canvas_select_color_range as *const c_void,
+        mpaint_canvas_set_fill_gap as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2529,7 +2570,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 93);
+        assert_eq!(mpaint_symbols(), 95);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

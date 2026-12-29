@@ -618,4 +618,43 @@ void main() {
     c.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('a fill can close gaps, and colour range selects matching colour anywhere', () {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 120, height: 80, background: const Color(0xFFFFFFFF));
+    final top = c.addLayer();
+    c.setBrushPreset(BrushPreset.technicalPen);
+    c.color = const Color(0xFF000000);
+    // A box with a small gap in its right side.
+    void line(List<Offset> pts) {
+      c.beginStroke(layer: 1);
+      final v = Float32List(sampleStride * pts.length);
+      for (var i = 0; i < pts.length; i++) {
+        v.setAll(i * sampleStride, [pts[i].dx, pts[i].dy, 1, 0, 0, i * 4.0, 0]);
+      }
+      c.pushSamples(v);
+      c.endStroke();
+    }
+
+    List<Offset> seg(Offset a, Offset b) => [for (var t = 0; t <= 20; t++) Offset.lerp(a, b, t / 20)!];
+    line([
+      ...seg(const Offset(60, 37), const Offset(60, 10)),
+      ...seg(const Offset(60, 10), const Offset(10, 10)),
+      ...seg(const Offset(10, 10), const Offset(10, 70)),
+      ...seg(const Offset(10, 70), const Offset(60, 70)),
+      ...seg(const Offset(60, 70), const Offset(60, 43)),
+    ]);
+    c.color = const Color(0xFFFF0000);
+    c.fillGap = 10;
+    expect(c.fillGap, 10);
+    c.fill(const Offset(35, 40), layer: top);
+    var px = c.snapshot();
+    int g(int x, int y) => px[(y * 120 + x) * 4 + 1];
+    expect(g(35, 40), lessThan(30), reason: 'filled inside');
+    expect(g(100, 40), 255, reason: 'not outside, though the box has a gap');
+    c.selectColorRange(const Offset(35, 40));
+    expect(c.selectionOutlines(), isNotEmpty);
+    c.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }

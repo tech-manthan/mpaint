@@ -342,6 +342,14 @@ class Native {
             Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool, Uint32),
             void Function(Pointer<Void>, int, double, double, int, bool, int)
           >('mpaint_canvas_select_wand'),
+      selectColorRange = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Float, Float, Uint32, Bool, Uint32),
+            void Function(Pointer<Void>, int, double, double, int, bool, int)
+          >('mpaint_canvas_select_color_range'),
+      setFillGap = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
+        'mpaint_canvas_set_fill_gap',
+      ),
       featherSelection = lib.lookupFunction<Void Function(Pointer<Void>, Float), void Function(Pointer<Void>, double)>(
         'mpaint_canvas_feather_selection',
       ),
@@ -571,6 +579,8 @@ class Native {
   final void Function(Pointer<Void>, int) beginSmudge;
   final void Function(Pointer<Void>, int, double, double) beginClone;
   final void Function(Pointer<Void>, int, double) beginWet;
+  final void Function(Pointer<Void>, int, double, double, int, bool, int) selectColorRange;
+  final void Function(Pointer<Void>, int) setFillGap;
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;
   final void Function(Pointer<Void>, Pointer<Utf8>, int) setAppNotes;
