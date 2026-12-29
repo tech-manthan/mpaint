@@ -151,6 +151,10 @@ pub const TILE_BYTES: usize = (TILE_SIZE * TILE_SIZE * 4) as usize;
 /// smudge brush to about 500 px across.
 const SMUDGE_WINDOW: u32 = 1024;
 
+/// A layer tile a smudge or clone dab draws on: its slot, its uniform's
+/// offset, and the dab's area in it (x, y, width, height).
+type SmudgeTile = (Slot, u32, (u32, u32, u32, u32));
+
 /// Tiles read back per GPU round trip (32 MB).
 const READ_CHUNK: usize = 128;
 
@@ -334,6 +338,11 @@ pub struct GpuCanvas {
     smudging: bool,
     /// Where the last smudge dab was.
     smudge_prev: Option<[f32; 2]>,
+    /// While cloning: how far from each dab, in whole pixels, its paint is
+    /// copied from (dab minus source).
+    clone_offset: Option<[i64; 2]>,
+    /// Show the drawing repeated around itself, for seamless tiles.
+    wrap: bool,
     transform: Option<TransformState>,
     /// An animation view: the frames shown instead of the visible layers.
     frames: Option<HashMap<LayerId, FrameShow>>,
@@ -428,6 +437,8 @@ impl GpuCanvas {
             erasing: false,
             smudging: false,
             smudge_prev: None,
+            clone_offset: None,
+            wrap: false,
             transform: None,
             frames: None,
             groups: HashMap::new(),
@@ -718,6 +729,7 @@ impl GpuCanvas {
             self.stroke_layer = Some(layer);
             self.erasing = false;
             self.smudging = false;
+            self.clone_offset = None;
             self.stroke_opacity = if opacity.is_finite() {
                 opacity.clamp(0.0, 1.0)
             } else {
@@ -764,6 +776,24 @@ impl GpuCanvas {
         }
     }
 
+    /// Starts a clone stroke on `layer`: each dab copies the layer's paint
+    /// from `offset` pixels away (rounded to whole pixels), mixing by its
+    /// coverage times its alpha. Works straight on the layer; undoable.
+    pub fn begin_clone(&mut self, layer: LayerId, offset: [f32; 2]) {
+        self.begin_smudge(layer);
+        if self.smudging && offset.iter().all(|v| v.is_finite()) {
+            self.clone_offset = Some([offset[0].round() as i64, offset[1].round() as i64]);
+        } else {
+            self.cancel_stroke();
+        }
+    }
+
+    /// Shows the drawing repeated on every side, so the edges of a tile can
+    /// be checked and painted across.
+    pub fn set_wrap(&mut self, on: bool) {
+        self.wrap = on;
+    }
+
     pub fn is_stroking(&self) -> bool {
         self.stroke_layer.is_some()
     }
@@ -792,6 +822,7 @@ impl GpuCanvas {
         self.erase_before.clear();
         self.erasing = false;
         self.smudging = false;
+        self.clone_offset = None;
     }
 
     /// Stamps dabs into the stroke buffer. Returns how many tiles were touched.
@@ -1087,6 +1118,7 @@ impl GpuCanvas {
         if self.erasing || self.smudging {
             self.erasing = false;
             self.smudging = false;
+            self.clone_offset = None;
             let mut tiles: Vec<(TileCoord, Option<Slot>)> = self.erase_before.drain().collect();
             tiles.sort_by_key(|(tc, _)| *tc);
             let touched: Vec<TileCoord> = tiles.iter().map(|(tc, _)| *tc).collect();
@@ -1262,28 +1294,89 @@ impl GpuCanvas {
         // Plan every dab first: (dab index, window rect, tiles to draw).
         /// x, y, width, height inside a tile.
         type Scissor = (u32, u32, u32, u32);
+        /// An area of the layer (canvas pixels) and where its top-left
+        /// corner goes in the window.
+        type Copy = ((i64, i64, i64, i64), (i64, i64));
         struct Step {
             dab: u32,
-            window: (i64, i64, i64, i64),
+            /// The window's size.
+            size: (i64, i64),
+            copies: Vec<Copy>,
+            /// Clear the window first: some of it gets no paint.
+            clear: bool,
             /// Each tile drawn, its uniform, and the dab's area in it.
             tiles: Vec<(Slot, u32, Scissor)>,
         }
+        let clone = self.clone_offset;
+        let half = i64::from(SMUDGE_WINDOW / 2);
         let mut steps: Vec<Step> = Vec::new();
         let mut uniforms: Vec<u8> = Vec::new();
         for (i, d) in dabs.iter().enumerate() {
+            let b = d.bounds().intersect(&canvas);
+            let pad = 2.0;
+            // Cloning: the window holds the dab's area on the left and the
+            // area it copies from on the right, `half` pixels over, so the
+            // shader's "behind" is always (-half, 0).
+            if let Some([ox, oy]) = clone {
+                if b.is_empty() {
+                    continue;
+                }
+                let wx0 = (b.min.x - pad).floor().max(0.0) as i64;
+                let wy0 = (b.min.y - pad).floor().max(0.0) as i64;
+                let wx1 = (b.max.x + pad).ceil().min(canvas.max.x) as i64;
+                let wy1 = (b.max.y + pad).ceil().min(canvas.max.y) as i64;
+                if wx1 <= wx0 || wy1 <= wy0 {
+                    continue;
+                }
+                if wx1 - wx0 > half || wy1 - wy0 > i64::from(SMUDGE_WINDOW) {
+                    log::warn!("mpaint-gpu: clone dab too large, skipped");
+                    continue;
+                }
+                let (cw, ch) = (canvas.max.x as i64, canvas.max.y as i64);
+                let (sx0, sy0, sx1, sy1) = (wx0 - ox, wy0 - oy, wx1 - ox, wy1 - oy);
+                let (cx0, cy0) = (sx0.clamp(0, cw), sy0.clamp(0, ch));
+                let (cx1, cy1) = (sx1.clamp(0, cw), sy1.clamp(0, ch));
+                let mut copies: Vec<Copy> = vec![((wx0, wy0, wx1, wy1), (0, 0))];
+                if cx1 > cx0 && cy1 > cy0 {
+                    copies.push(((cx0, cy0, cx1, cy1), (half + cx0 - sx0, cy0 - sy0)));
+                }
+                let tiles = self.smudge_tiles(
+                    device,
+                    &mut enc,
+                    layer_id,
+                    &b,
+                    &mut uniforms,
+                    SmudgeUniform {
+                        origins: [0.0, 0.0, wx0 as f32, wy0 as f32],
+                        delta_size: [
+                            -(half as f32),
+                            0.0,
+                            (half + wx1 - wx0) as f32,
+                            (wy1 - wy0) as f32,
+                        ],
+                        mask: [mask_on, 0.0, 0.0, 0.0],
+                    },
+                );
+                steps.push(Step {
+                    dab: i as u32,
+                    size: (half + wx1 - wx0, wy1 - wy0),
+                    copies,
+                    clear: true,
+                    tiles,
+                });
+                continue;
+            }
             let prev = self.smudge_prev.replace([d.x, d.y]);
             let Some(prev) = prev else { continue };
             let delta = [d.x - prev[0], d.y - prev[1]];
             if delta[0].abs() < 1e-3 && delta[1].abs() < 1e-3 {
                 continue;
             }
-            let b = d.bounds().intersect(&canvas);
             if b.is_empty() {
                 continue;
             }
             // The window holds the dab and the area it pulls from, plus a
             // pixel for the bilinear taps, cut to the canvas.
-            let pad = 2.0;
             let wx0 = (b.min.x.min(b.min.x - delta[0]) - pad).floor().max(0.0) as i64;
             let wy0 = (b.min.y.min(b.min.y - delta[1]) - pad).floor().max(0.0) as i64;
             let wx1 = (b.max.x.max(b.max.x - delta[0]) + pad)
@@ -1299,58 +1392,28 @@ impl GpuCanvas {
                 log::warn!("mpaint-gpu: smudge dab too large, skipped");
                 continue;
             }
-            let mut tiles = Vec::new();
-            for tc in TileCoord::covering(&b) {
-                if !self.erase_before.contains_key(&tc) {
-                    let before = self.snapshot_tile(device, &mut enc, layer_id, tc);
-                    self.erase_before.insert(tc, before);
-                }
-                let existing = self.layer(layer_id).and_then(|l| l.tiles.get(&tc)).copied();
-                let slot = match existing {
-                    Some(s) => s,
-                    None => match self.layer_pool.alloc(device, &mut enc) {
-                        Some(s) => {
-                            if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer_id) {
-                                l.tiles.insert(tc, s);
-                            }
-                            s
-                        }
-                        None => {
-                            log::warn!("mpaint-gpu: layer tile pool full");
-                            continue;
-                        }
-                    },
-                };
-                self.dirty.insert(tc);
-                let (ox, oy) = tc.origin();
-                let offset = uniforms.len() as u32;
-                let u = SmudgeUniform {
-                    origins: [ox as f32, oy as f32, wx0 as f32, wy0 as f32],
+            let tiles = self.smudge_tiles(
+                device,
+                &mut enc,
+                layer_id,
+                &b,
+                &mut uniforms,
+                SmudgeUniform {
+                    origins: [0.0, 0.0, wx0 as f32, wy0 as f32],
                     delta_size: [delta[0], delta[1], (wx1 - wx0) as f32, (wy1 - wy0) as f32],
                     mask: [mask_on, 0.0, 0.0, 0.0],
-                };
-                uniforms.extend_from_slice(bytemuck::bytes_of(&u));
-                uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
-                // Only the dab's pixels in this tile are drawn.
-                let ts = i64::from(TILE_SIZE);
-                let sx0 = (b.min.x.floor() as i64 - ox).clamp(0, ts);
-                let sy0 = (b.min.y.floor() as i64 - oy).clamp(0, ts);
-                let sx1 = (b.max.x.ceil() as i64 - ox).clamp(0, ts);
-                let sy1 = (b.max.y.ceil() as i64 - oy).clamp(0, ts);
-                if sx1 <= sx0 || sy1 <= sy0 {
-                    continue;
-                }
-                let scissor = (
-                    sx0 as u32,
-                    sy0 as u32,
-                    (sx1 - sx0) as u32,
-                    (sy1 - sy0) as u32,
-                );
-                tiles.push((slot, offset, scissor));
-            }
+                },
+            );
+            let window = (wx0, wy0, wx1, wy1);
+            let rect = Rect::new(wx0 as f32, wy0 as f32, wx1 as f32, wy1 as f32);
+            let layer = self.layers.iter().find(|l| l.id == layer_id);
+            let clear = !TileCoord::covering(&rect)
+                .all(|tc| layer.is_some_and(|l| l.tiles.contains_key(&tc)));
             steps.push(Step {
                 dab: i as u32,
-                window: (wx0, wy0, wx1, wy1),
+                size: (wx1 - wx0, wy1 - wy0),
+                copies: vec![(window, (0, 0))],
+                clear,
                 tiles,
             });
         }
@@ -1388,15 +1451,10 @@ impl GpuCanvas {
         let layer = self.layers.iter().find(|l| l.id == layer_id);
         let mut touched = 0;
         for step in &steps {
-            let (wx0, wy0, wx1, wy1) = step.window;
-            let wrect = Rect::new(wx0 as f32, wy0 as f32, wx1 as f32, wy1 as f32);
-            // Copy the area into the window; clear it first if some of it
-            // has no tile.
-            let covering: Vec<TileCoord> = TileCoord::covering(&wrect).collect();
-            let all_there = covering
-                .iter()
-                .all(|tc| layer.is_some_and(|l| l.tiles.contains_key(tc)));
-            if !all_there {
+            let _ = step.size;
+            // Copy the areas into the window; clear it first if some of it
+            // gets no paint.
+            if step.clear {
                 let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("mpaint smudge clear"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1411,49 +1469,52 @@ impl GpuCanvas {
                     ..Default::default()
                 });
             }
-            for tc in covering {
-                let Some(slot) = layer.and_then(|l| l.tiles.get(&tc)).copied() else {
-                    continue;
-                };
-                let Some(page) = self.layer_pool.page(slot.page) else {
-                    continue;
-                };
-                let (ox, oy) = tc.origin();
-                let s = i64::from(TILE_SIZE);
-                let x0 = wx0.max(ox);
-                let y0 = wy0.max(oy);
-                let x1 = wx1.min(ox + s);
-                let y1 = wy1.min(oy + s);
-                if x1 <= x0 || y1 <= y0 {
-                    continue;
+            for &((wx0, wy0, wx1, wy1), (dx, dy)) in &step.copies {
+                let wrect = Rect::new(wx0 as f32, wy0 as f32, wx1 as f32, wy1 as f32);
+                for tc in TileCoord::covering(&wrect) {
+                    let Some(slot) = layer.and_then(|l| l.tiles.get(&tc)).copied() else {
+                        continue;
+                    };
+                    let Some(page) = self.layer_pool.page(slot.page) else {
+                        continue;
+                    };
+                    let (ox, oy) = tc.origin();
+                    let s = i64::from(TILE_SIZE);
+                    let x0 = wx0.max(ox);
+                    let y0 = wy0.max(oy);
+                    let x1 = wx1.min(ox + s);
+                    let y1 = wy1.min(oy + s);
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    enc.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &page.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: (x0 - ox) as u32,
+                                y: (y0 - oy) as u32,
+                                z: slot.layer,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: window_tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: (x0 - wx0 + dx) as u32,
+                                y: (y0 - wy0 + dy) as u32,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d {
+                            width: (x1 - x0) as u32,
+                            height: (y1 - y0) as u32,
+                            depth_or_array_layers: 1,
+                        },
+                    );
                 }
-                enc.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &page.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: (x0 - ox) as u32,
-                            y: (y0 - oy) as u32,
-                            z: slot.layer,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: window_tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: (x0 - wx0) as u32,
-                            y: (y0 - wy0) as u32,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: (x1 - x0) as u32,
-                        height: (y1 - y0) as u32,
-                        depth_or_array_layers: 1,
-                    },
-                );
             }
             for (slot, offset, (sx, sy, sw, sh)) in &step.tiles {
                 let Some(view) = self.layer_pool.view(*slot) else {
@@ -1482,6 +1543,68 @@ impl GpuCanvas {
         }
         ctx.queue.submit([enc.finish()]);
         touched
+    }
+
+    /// Gets ready to draw a smudge or clone dab over `b`: keeps each layer
+    /// tile as it was for undo, makes missing ones, and adds a uniform per
+    /// tile (from `base`, with the tile's origin) to `uniforms`.
+    fn smudge_tiles(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        layer_id: LayerId,
+        b: &Rect,
+        uniforms: &mut Vec<u8>,
+        base: SmudgeUniform,
+    ) -> Vec<SmudgeTile> {
+        let mut tiles = Vec::new();
+        for tc in TileCoord::covering(b) {
+            if !self.erase_before.contains_key(&tc) {
+                let before = self.snapshot_tile(device, enc, layer_id, tc);
+                self.erase_before.insert(tc, before);
+            }
+            let existing = self.layer(layer_id).and_then(|l| l.tiles.get(&tc)).copied();
+            let slot = match existing {
+                Some(s) => s,
+                None => match self.layer_pool.alloc(device, enc) {
+                    Some(s) => {
+                        if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer_id) {
+                            l.tiles.insert(tc, s);
+                        }
+                        s
+                    }
+                    None => {
+                        log::warn!("mpaint-gpu: layer tile pool full");
+                        continue;
+                    }
+                },
+            };
+            self.dirty.insert(tc);
+            let (ox, oy) = tc.origin();
+            let offset = uniforms.len() as u32;
+            let mut u = base;
+            u.origins[0] = ox as f32;
+            u.origins[1] = oy as f32;
+            uniforms.extend_from_slice(bytemuck::bytes_of(&u));
+            uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
+            // Only the dab's pixels in this tile are drawn.
+            let ts = i64::from(TILE_SIZE);
+            let sx0 = (b.min.x.floor() as i64 - ox).clamp(0, ts);
+            let sy0 = (b.min.y.floor() as i64 - oy).clamp(0, ts);
+            let sx1 = (b.max.x.ceil() as i64 - ox).clamp(0, ts);
+            let sy1 = (b.max.y.ceil() as i64 - oy).clamp(0, ts);
+            if sx1 <= sx0 || sy1 <= sy0 {
+                continue;
+            }
+            let scissor = (
+                sx0 as u32,
+                sy0 as u32,
+                (sx1 - sx0) as u32,
+                (sy1 - sy0) as u32,
+            );
+            tiles.push((slot, offset, scissor));
+        }
+        tiles
     }
 
     /// Copies a layer tile into a new slot, for history. `None` when the
@@ -1941,6 +2064,34 @@ impl GpuCanvas {
             let start = draws.len() as u32;
             draws.extend(items);
             batches.push((page, start..draws.len() as u32));
+        }
+        if self.wrap {
+            // The drawing again on every side, so its edges can be checked.
+            let mut wrapped = Vec::with_capacity(draws.len() * 9);
+            let mut wrapped_batches = Vec::with_capacity(batches.len());
+            for (page, range) in &batches {
+                let start = wrapped.len() as u32;
+                for oy in [-h, 0.0, h] {
+                    for ox in [-w, 0.0, w] {
+                        for d in draws
+                            .get(range.start as usize..range.end as usize)
+                            .unwrap_or(&[])
+                        {
+                            let mut d = *d;
+                            d.rect = [
+                                d.rect[0] + ox,
+                                d.rect[1] + oy,
+                                d.rect[2] + ox,
+                                d.rect[3] + oy,
+                            ];
+                            wrapped.push(d);
+                        }
+                    }
+                }
+                wrapped_batches.push((*page, start..wrapped.len() as u32));
+            }
+            draws = wrapped;
+            batches = wrapped_batches;
         }
         self.draw_buf.write(ctx, bytemuck::cast_slice(&draws));
         let pipeline = self.pipelines.display(device, format).clone();

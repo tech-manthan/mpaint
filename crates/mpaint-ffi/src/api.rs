@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    27
+    28
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -1549,6 +1549,35 @@ pub unsafe extern "C" fn mpaint_canvas_begin_smudge(canvas: *const MpCanvas, lay
     })
 }
 
+/// Starts a clone stroke (API 28): each dab copies the layer's paint from
+/// (offset_x, offset_y) pixels away, the dab's place minus the source.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_begin_clone(
+    canvas: *const MpCanvas,
+    layer: u64,
+    offset_x: f32,
+    offset_y: f32,
+) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.begin_clone(layer, [offset_x, offset_y]);
+        }
+    })
+}
+
+/// Wrap-around for seamless tiles (API 28): strokes come back in at the
+/// far edge and the view repeats the drawing on every side.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_wrap(canvas: *const MpCanvas, on: bool) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_wrap(on);
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mpaint_canvas_undo(canvas: *const MpCanvas) {
     guard((), || {
@@ -2053,7 +2082,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 82] = [
+    let list: [*const c_void; 84] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2136,6 +2165,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_group_at as *const c_void,
         mpaint_canvas_group_name as *const c_void,
         mpaint_canvas_set_groups as *const c_void,
+        mpaint_canvas_begin_clone as *const c_void,
+        mpaint_canvas_set_wrap as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2205,7 +2236,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 82);
+        assert_eq!(mpaint_symbols(), 84);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

@@ -253,3 +253,10 @@ API; every change is listed here.
   `.zip` (numbered PNG frames) and `.pdf` (one frame per page). In
   `mpaint-format`: `encode_tiff`, `encode_pdf`, `encode_apng` and
   `encode_png_frames_zip`, with no new dependencies.
+- Clone tool: `Canvas::begin_clone(layer, offset)` copies the layer's paint
+  from a fixed whole-pixel offset, through the smudge window; undoable.
+  C API 28 adds `mpaint_canvas_begin_clone`; Dart `beginStroke(cloneFrom:)`
+  and `MPaintView(cloneFrom:)`.
+- Wrap-around for seamless tiles: `Canvas::set_wrap` copies dabs that cross
+  an edge to the far side and shows the drawing repeated on every side.
+  C API 28 adds `mpaint_canvas_set_wrap`; Dart `MPaintCanvas.wrap`.

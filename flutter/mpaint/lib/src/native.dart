@@ -369,6 +369,14 @@ class Native {
       beginSmudge = lib.lookupFunction<Void Function(Pointer<Void>, Uint64), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_begin_smudge',
       ),
+      beginClone = lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Uint64, Float, Float),
+            void Function(Pointer<Void>, int, double, double)
+          >('mpaint_canvas_begin_clone'),
+      setWrap = lib.lookupFunction<Void Function(Pointer<Void>, Bool), void Function(Pointer<Void>, bool)>(
+        'mpaint_canvas_set_wrap',
+      ),
       undo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_undo'),
       redo = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>('mpaint_canvas_redo'),
       setHistoryLimit = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
@@ -520,6 +528,8 @@ class Native {
   final void Function(Pointer<Void>, Pointer<Float>, int) pushSamples;
   final void Function(Pointer<Void>, int) beginErase;
   final void Function(Pointer<Void>, int) beginSmudge;
+  final void Function(Pointer<Void>, int, double, double) beginClone;
+  final void Function(Pointer<Void>, bool) setWrap;
   final void Function(Pointer<Void>, int, double, double, int, bool) fill;
   final void Function(Pointer<Void>, int, int, Pointer<Float>, int) applyFilter;
   final void Function(Pointer<Void>, int, int, double, double, double, double, int, int) fillGradient;

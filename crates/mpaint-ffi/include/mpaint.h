@@ -113,6 +113,10 @@ void mpaint_canvas_cancel_stroke(const MpCanvas *canvas);
 void mpaint_canvas_begin_erase(const MpCanvas *canvas, uint64_t layer);
 /* Drags the paint under the brush along the stroke; flow sets the strength. */
 void mpaint_canvas_begin_smudge(const MpCanvas *canvas, uint64_t layer);
+/* Starts a clone stroke (API 28): dabs copy paint from (offset_x, offset_y) pixels away (dab minus source). */
+void mpaint_canvas_begin_clone(const MpCanvas *canvas, uint64_t layer, float offset_x, float offset_y);
+/* Wrap-around for seamless tiles (API 28). */
+void mpaint_canvas_set_wrap(const MpCanvas *canvas, bool on);
 void mpaint_canvas_undo(const MpCanvas *canvas);
 void mpaint_canvas_redo(const MpCanvas *canvas);
 void mpaint_canvas_set_history_limit(const MpCanvas *canvas, uint32_t steps);

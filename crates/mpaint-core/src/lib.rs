@@ -54,6 +54,6 @@ pub use predict::Predictor;
 pub use shape::Shape;
 pub use smoothing::Smoother;
 pub use stroke::{StrokeBuilder, StrokeOptions};
-pub use symmetry::{Symmetry, SymmetryKind};
+pub use symmetry::{Symmetry, SymmetryKind, wrap_around};
 pub use tile::{TILE_SIZE, TileCoord};
 pub use view::ViewTransform;

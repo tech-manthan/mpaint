@@ -323,8 +323,15 @@ fn save_and_open_every_file_type() {
     // TIFF and PDF save the flattened picture for print, but don't open.
     canvas.save(dir.join("print.tif")).unwrap();
     canvas.save(dir.join("print.pdf")).unwrap();
-    assert_eq!(&std::fs::read(dir.join("print.tif")).unwrap()[..4], b"II*\0");
-    assert!(std::fs::read(dir.join("print.pdf")).unwrap().starts_with(b"%PDF"));
+    assert_eq!(
+        &std::fs::read(dir.join("print.tif")).unwrap()[..4],
+        b"II*\0"
+    );
+    assert!(
+        std::fs::read(dir.join("print.pdf"))
+            .unwrap()
+            .starts_with(b"%PDF")
+    );
     assert!(matches!(
         engine.open(dir.join("print.tif")),
         Err(mpaint::Error::UnknownFileType(_))
@@ -379,6 +386,79 @@ fn smudge_through_the_queue_moves_paint_and_undoes() {
     assert!(at(&smudged, 140, 90) < 250, "paint was dragged down");
     canvas.undo();
     assert!(canvas.snapshot().unwrap() == painted);
+}
+
+#[test]
+fn clone_copies_paint_from_the_source_and_undoes() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(300, 200)).unwrap();
+    canvas.set_brush(Brush {
+        radius: 12.0,
+        hardness: 1.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..20)
+            .map(|i| PenSample::new(40.0 + i as f32 * 2.0, 50.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let painted = canvas.snapshot().unwrap();
+    let at = |px: &[u8], x: usize, y: usize| {
+        let i = (y * 300 + x) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    assert_eq!(at(&painted, 60, 150), [255, 255, 255]);
+    canvas.set_brush(Brush {
+        radius: 20.0,
+        hardness: 1.0,
+        flow: 1.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    // Paint at y=150 copies from 100 px above.
+    canvas.begin_clone(1, [0.0, 100.0]);
+    canvas.push_samples(
+        (0..20)
+            .map(|i| PenSample::new(40.0 + i as f32 * 2.0, 150.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let cloned = canvas.snapshot().unwrap();
+    let c = at(&cloned, 60, 150);
+    assert!(c[0] > 200 && c[1] < 80, "red was copied down: {c:?}");
+    assert_eq!(
+        at(&cloned, 60, 50),
+        at(&painted, 60, 50),
+        "the source stays"
+    );
+    canvas.undo();
+    assert!(canvas.snapshot().unwrap() == painted);
+}
+
+#[test]
+fn wrap_around_brings_paint_in_at_the_far_edge() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine.new_canvas(CanvasSpec::new(200, 200)).unwrap();
+    canvas.set_wrap(true);
+    canvas.set_brush(Brush {
+        radius: 15.0,
+        hardness: 1.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..10)
+            .map(|i| PenSample::new(190.0 + i as f32, 100.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let px = canvas.snapshot().unwrap();
+    let at = |x: usize, y: usize| px[(y * 200 + x) * 4];
+    assert!(at(195, 100) < 60, "painted at the right edge");
+    assert!(at(3, 100) < 60, "and it came back in on the left");
+    canvas.set_wrap(false);
 }
 
 #[test]

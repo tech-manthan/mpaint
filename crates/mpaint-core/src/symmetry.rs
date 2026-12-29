@@ -137,6 +137,44 @@ impl Symmetry {
     }
 }
 
+/// For a drawing that wraps around (a seamless tile): each dab plus a copy
+/// on the far side of every edge it crosses, so paint that leaves one edge
+/// comes back in at the other.
+pub fn wrap_around(dabs: &[Dab], width: f32, height: f32) -> Vec<Dab> {
+    let mut out = Vec::with_capacity(dabs.len());
+    for d in dabs {
+        out.push(*d);
+        let r = d.radius + 1.0;
+        let xs: &[f32] = if d.x - r < 0.0 {
+            &[0.0, 1.0]
+        } else if d.x + r > width {
+            &[0.0, -1.0]
+        } else {
+            &[0.0]
+        };
+        let ys: &[f32] = if d.y - r < 0.0 {
+            &[0.0, 1.0]
+        } else if d.y + r > height {
+            &[0.0, -1.0]
+        } else {
+            &[0.0]
+        };
+        for &kx in xs {
+            for &ky in ys {
+                if kx == 0.0 && ky == 0.0 {
+                    continue;
+                }
+                out.push(Dab {
+                    x: d.x + kx * width,
+                    y: d.y + ky * height,
+                    ..*d
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +243,31 @@ mod tests {
             6
         );
         assert!(Symmetry::new(SymmetryKind::Vertical, Point::new(f32::NAN, 0.0)).is_off());
+    }
+
+    #[test]
+    fn wrapping_copies_dabs_across_the_edges() {
+        let d = Dab {
+            x: 98.0,
+            y: 1.0,
+            radius: 5.0,
+            hardness: 1.0,
+            color: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.0,
+            roundness: 1.0,
+            _pad: [0.0; 2],
+        };
+        let out = wrap_around(&[d], 100.0, 100.0);
+        assert_eq!(out.len(), 4, "the corner dab shows in all four corners");
+        assert!(
+            out.iter()
+                .any(|o| (o.x - -2.0).abs() < 1e-4 && (o.y - 101.0).abs() < 1e-4)
+        );
+        let middle = Dab {
+            x: 50.0,
+            y: 50.0,
+            ..d
+        };
+        assert_eq!(wrap_around(&[middle], 100.0, 100.0).len(), 1);
     }
 }

@@ -116,6 +116,16 @@ enum StrokeMode {
     Paint,
     Erase,
     Smudge,
+    /// Copies paint from this many whole pixels away (dab minus source).
+    Clone(i32, i32),
+}
+
+impl StrokeMode {
+    /// Smudge and clone dabs read the layer as they go, so they get no
+    /// mirrored or wrapped copies.
+    fn reads_layer(self) -> bool {
+        matches!(self, StrokeMode::Smudge | StrokeMode::Clone(..))
+    }
 }
 
 enum Command {
@@ -145,6 +155,7 @@ enum Command {
     SetMemoryBudget(u64),
     SnapShape(Sender<u32>),
     SetSymmetry(Symmetry),
+    SetWrap(bool),
     SetGuides(Guides),
     Timelapse(
         Option<(std::path::PathBuf, u32)>,
@@ -332,6 +343,7 @@ impl Canvas {
             stroke_samples: Vec::new(),
             shape: None,
             symmetry: Symmetry::default(),
+            wrap: false,
             timelapse: None,
             frame_due: false,
             liquify: None,
@@ -456,6 +468,30 @@ impl Canvas {
     /// strongly. Undoable.
     pub fn begin_smudge(&self, layer: LayerId) {
         self.send(Command::BeginStroke(layer, StrokeMode::Smudge));
+    }
+
+    /// Starts a clone stroke on a layer: the current brush's shape copies
+    /// the layer's paint from `offset` pixels away (dab position minus
+    /// source, rounded to whole pixels), by its flow and pressure. Undoable.
+    pub fn begin_clone(&self, layer: LayerId, offset: [f32; 2]) {
+        let fix = |v: f32| {
+            if v.is_finite() {
+                v.round().clamp(-1e6, 1e6) as i32
+            } else {
+                0
+            }
+        };
+        self.send(Command::BeginStroke(
+            layer,
+            StrokeMode::Clone(fix(offset[0]), fix(offset[1])),
+        ));
+    }
+
+    /// Wrap-around: strokes that leave one edge come back in at the other,
+    /// and the view shows the drawing repeated on every side, for seamless
+    /// patterns and textures.
+    pub fn set_wrap(&self, on: bool) {
+        self.send(Command::SetWrap(on));
     }
 
     /// Undoes the last change. A stroke in progress is cancelled.
@@ -960,6 +996,7 @@ struct Worker {
     /// The shape the stroke snapped to, and the pressure it is drawn with.
     shape: Option<(Shape, f32)>,
     symmetry: Symmetry,
+    wrap: bool,
     timelapse: Option<Recorder>,
     guides: Guides,
     /// Keeps the stroke in progress on a guide line.
@@ -1137,10 +1174,29 @@ impl Worker {
     /// The dabs with their symmetric copies. Smudge gets none: each smudge
     /// dab carries paint from the one before it.
     fn mirrored(&self, dabs: Vec<mpaint_core::Dab>) -> Vec<mpaint_core::Dab> {
-        match self.stroke_mode {
-            Some((_, StrokeMode::Smudge)) => dabs,
-            _ if self.symmetry.is_off() => dabs,
-            _ => self.symmetry.apply(&dabs),
+        self.copies(dabs, self.stroke_mode.map(|(_, m)| m))
+    }
+
+    /// The dabs with their symmetric and wrapped-around copies, unless the
+    /// stroke reads the layer as it goes.
+    fn copies(
+        &self,
+        dabs: Vec<mpaint_core::Dab>,
+        mode: Option<StrokeMode>,
+    ) -> Vec<mpaint_core::Dab> {
+        if mode.is_some_and(StrokeMode::reads_layer) {
+            return dabs;
+        }
+        let dabs = if self.symmetry.is_off() {
+            dabs
+        } else {
+            self.symmetry.apply(&dabs)
+        };
+        if self.wrap {
+            let (w, h) = self.gpu.size();
+            mpaint_core::wrap_around(&dabs, w as f32, h as f32)
+        } else {
+            dabs
         }
     }
 
@@ -1152,6 +1208,7 @@ impl Worker {
         match mode {
             StrokeMode::Erase => self.gpu.begin_erase(layer),
             StrokeMode::Smudge => self.gpu.begin_smudge(layer),
+            StrokeMode::Clone(dx, dy) => self.gpu.begin_clone(layer, [dx as f32, dy as f32]),
             StrokeMode::Paint => {
                 self.gpu.begin_stroke(layer, self.brush.opacity);
                 self.gpu
@@ -1426,11 +1483,7 @@ impl Worker {
                         None => Vec::new(),
                     };
                     dabs.extend(b.finish());
-                    let dabs = if mode == Some(StrokeMode::Smudge) {
-                        dabs
-                    } else {
-                        self.symmetry.apply(&dabs)
-                    };
+                    let dabs = self.copies(dabs, mode);
                     self.gpu.stamp(&self.ctx, &dabs);
                     self.gpu.end_stroke(&self.ctx);
                     self.dirty = true;
@@ -1503,6 +1556,11 @@ impl Worker {
             }
             Command::SetMemoryBudget(bytes) => self.gpu.set_memory_budget(bytes),
             Command::SetSymmetry(sym) => self.symmetry = sym,
+            Command::SetWrap(on) => {
+                self.wrap = on;
+                self.gpu.set_wrap(on);
+                self.dirty = true;
+            }
             Command::SetGuides(g) => self.guides = g,
             Command::Timelapse(spec, reply) => {
                 // A change queued just before this still gets its frame.

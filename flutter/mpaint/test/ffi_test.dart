@@ -479,4 +479,38 @@ void main() {
     canvas.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('clone copies paint from the source, and wrap brings strokes round', () {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 200, height: 200);
+    Float32List line(double x0, double y, int n) {
+      final v = Float32List(sampleStride * n);
+      for (var i = 0; i < n; i++) {
+        v.setAll(i * sampleStride, [x0 + i * 2.0, y, 1, 0, 0, i * 4.0, 0]);
+      }
+      return v;
+    }
+
+    c.setBrush(BrushSettings.preset(BrushPreset.ink).copyWith(radius: 12, hardness: 1));
+    c.color = const Color(0xFFFF0000);
+    c.beginStroke();
+    c.pushSamples(line(40, 40, 20));
+    c.endStroke();
+    c.beginStroke(cloneFrom: const Offset(0, 100));
+    c.pushSamples(line(40, 140, 20));
+    c.endStroke();
+    var px = c.snapshot();
+    expect(px[(140 * 200 + 60) * 4], greaterThan(200));
+    expect(px[(140 * 200 + 60) * 4 + 1], lessThan(80));
+    c.undo();
+    c.wrap = true;
+    expect(c.wrap, isTrue);
+    c.color = const Color(0xFF000000);
+    c.beginStroke();
+    c.pushSamples(line(190, 150, 6));
+    c.endStroke();
+    px = c.snapshot();
+    expect(px[(150 * 200 + 3) * 4], lessThan(60));
+    c.dispose();
+  });
 }

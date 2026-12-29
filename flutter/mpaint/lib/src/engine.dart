@@ -775,12 +775,17 @@ class MPaintCanvas {
   /// Starts a stroke on layer [layer] (an id; null means the bottom layer).
   /// With [erase], the brush's shape removes paint; with [smudge], it drags
   /// the paint under it along the stroke (its flow sets how strongly).
-  void beginStroke({int? layer, bool erase = false, bool smudge = false}) {
+  ///
+  /// With [cloneFrom], the stroke copies paint from that far away instead:
+  /// each dab takes the layer's pixels at its own place minus [cloneFrom].
+  void beginStroke({int? layer, bool erase = false, bool smudge = false, Offset? cloneFrom}) {
     _check();
     _stroking = true;
     final id = layer ?? _firstLayerId();
     if (erase) {
       _n.beginErase(handle, id);
+    } else if (cloneFrom != null) {
+      _n.beginClone(handle, id, cloneFrom.dx, cloneFrom.dy);
     } else if (smudge) {
       _n.beginSmudge(handle, id);
     } else {
@@ -1005,6 +1010,18 @@ class MPaintCanvas {
     } finally {
       calloc.free(buf);
     }
+  }
+
+  /// Wrap-around, for seamless patterns: strokes that leave one edge come
+  /// back in at the other, and the view shows the drawing repeated on
+  /// every side.
+  bool get wrap => _wrap;
+  bool _wrap = false;
+
+  set wrap(bool on) {
+    _check();
+    _wrap = on;
+    _n.setWrap(handle, on);
   }
 
   /// Repeats the following strokes mirrored or turned; painting and erasing
