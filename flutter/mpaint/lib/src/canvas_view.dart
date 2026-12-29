@@ -59,6 +59,7 @@ class MPaintCanvasView extends StatefulWidget {
     this.guidesEditing = false,
     this.onCanvasDrag,
     this.ringRadius,
+    this.viewLocked = false,
   });
 
   final MPaintCanvas canvas;
@@ -154,6 +155,11 @@ class MPaintCanvasView extends StatefulWidget {
   /// A circle of this radius, in canvas pixels, is drawn where the pen or
   /// mouse is, to show a tool's reach.
   final double? ringRadius;
+
+  /// Fingers, the mouse and the trackpad no longer move, zoom or turn the
+  /// canvas (buttons and [zoomBy], [fit] and the like still do), so a
+  /// stray pinch can't shift a drawing set up just so.
+  final bool viewLocked;
 
   @override
   State<MPaintCanvasView> createState() => MPaintCanvasViewState();
@@ -252,6 +258,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   Offset _padPan = Offset.zero;
 
   void _onSignal(PointerSignalEvent e) {
+    if (widget.viewLocked) return;
     if (e is PointerScrollEvent) {
       final keys = HardwareKeyboard.instance;
       if (keys.isControlPressed || keys.isMetaPressed) {
@@ -273,6 +280,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
   }
 
   void _onPadUpdate(PointerPanZoomUpdateEvent e) {
+    if (widget.viewLocked) return;
     panBy(e.pan - _padPan);
     _padPan = e.pan;
     if (e.scale > 0 && _padScale > 0) zoomBy(e.scale / _padScale, at: e.localPosition);
@@ -652,7 +660,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
 
   void _onMove(PointerMoveEvent e) {
     if (e.pointer == _mousePan) {
-      panBy(e.localPosition - _mousePanLast);
+      if (!widget.viewLocked) panBy(e.localPosition - _mousePanLast);
       _mousePanLast = e.localPosition;
       return;
     }
@@ -724,7 +732,7 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
       final now1 = _active[_g1!], now2 = _active[_g2!];
       if (now1 == null || now2 == null) return;
       final delta = ViewTransform.twoPoint(_gStart1, _gStart2, now1, now2);
-      if (delta != null) {
+      if (delta != null && !widget.viewLocked) {
         _userMoved = true;
         _setView(_gStartView.then(delta));
       }
