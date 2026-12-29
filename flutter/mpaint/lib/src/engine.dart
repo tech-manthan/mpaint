@@ -1327,12 +1327,35 @@ class MPaintFilter {
   /// Random grain, [amount] 0 to 1.
   factory MPaintFilter.noise(double amount, {int seed = 1}) => MPaintFilter._(10, [amount, seed.toDouble()]);
 
+  /// Squares of [size] pixels, each the average of its pixels.
+  factory MPaintFilter.pixelate(double size) => MPaintFilter._(11, [size]);
+
+  /// Round dots [size] pixels apart, the grid turned by [angle] radians.
+  factory MPaintFilter.halftone(double size, {double angle = 0.785398}) => MPaintFilter._(12, [size, angle]);
+
+  /// Red and blue pulled apart by [amount] pixels, with rows slid sideways.
+  factory MPaintFilter.glitch(double amount, {int seed = 1}) => MPaintFilter._(13, [amount, seed.toDouble()]);
+
+  /// A glow of [radius] pixels around bright parts, [strength] 0 to 2.
+  factory MPaintFilter.bloom(double radius, {double strength = 1}) => MPaintFilter._(14, [radius, strength]);
+
+  /// Each channel kept to [levels] steps.
+  factory MPaintFilter.posterize(double levels) => MPaintFilter._(15, [levels]);
+
+  /// A repeating [pattern] in [color], one repeat [size] pixels, turned by
+  /// [angle] radians, laid over the layer.
+  factory MPaintFilter.pattern(MPaintPattern pattern, double size, Color color, {double angle = 0}) =>
+      MPaintFilter._(16, [pattern.index.toDouble(), size, angle, color.r, color.g, color.b, color.a]);
+
   /// The C API's filter number.
   final int kind;
 
   /// Its values, as the C API reads them.
   final List<double> params;
 }
+
+/// Patterns for [MPaintFilter.pattern].
+enum MPaintPattern { stripes, dots, checks, grid, crosshatch }
 
 enum SelectMode {
   /// The lasso becomes the selection.

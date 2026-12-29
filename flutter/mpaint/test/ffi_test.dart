@@ -337,6 +337,34 @@ void main() {
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 
+  test('effect filters and pattern fill', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 64, height: 64);
+    final layer = canvas.addLayer();
+    canvas.applyFilter(MPaintFilter.pattern(MPaintPattern.checks, 16, const Color(0xFF0000FF)), layer: layer);
+    expect(canvas.pickColor(const Offset(4, 4))!.toARGB32(), 0xFF0000FF);
+    expect(canvas.pickColor(const Offset(20, 4))!.toARGB32(), isNot(0xFF0000FF));
+    canvas.applyFilter(MPaintFilter.pixelate(32), layer: layer);
+    final a = canvas.pickColor(const Offset(2, 2))!, b = canvas.pickColor(const Offset(30, 30))!;
+    expect(a.toARGB32(), b.toARGB32());
+    for (final f in [
+      MPaintFilter.halftone(6),
+      MPaintFilter.glitch(4),
+      MPaintFilter.bloom(4),
+      MPaintFilter.posterize(3),
+    ]) {
+      canvas.applyFilter(f, layer: layer);
+    }
+    canvas.snapshot();
+    for (var i = 0; i < 6; i++) {
+      canvas.undo();
+    }
+    canvas.snapshot();
+    expect(canvas.pickColor(const Offset(4, 4))!.toARGB32(), 0xFFFFFFFF);
+    canvas.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
   test('animation frames and export', () async {
     final engine = MPaintEngine.init();
     final canvas = engine.newCanvas(width: 64, height: 64);

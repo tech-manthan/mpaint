@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    25
+    26
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -1134,6 +1134,13 @@ pub unsafe extern "C" fn mpaint_canvas_fill(
 /// - 8 motion blur: distance, angle in radians
 /// - 9 sharpen: amount (0 to 5), radius
 /// - 10 noise: amount (0 to 1), seed
+/// - 11 pixelate: square size (API 26)
+/// - 12 halftone: dot spacing, angle in radians (API 26)
+/// - 13 glitch: amount in pixels (0 to 64), seed (API 26)
+/// - 14 bloom: radius, strength (0 to 2) (API 26)
+/// - 15 posterize: levels (2 to 32) (API 26)
+/// - 16 pattern: kind (0 stripes, 1 dots, 2 checks, 3 grid, 4 crosshatch),
+///   size, angle in radians, then colour r, g, b, a (0 to 1) (API 26)
 ///
 /// Missing values count as 0. Unknown kinds do nothing.
 #[unsafe(no_mangle)]
@@ -1196,6 +1203,26 @@ pub unsafe extern "C" fn mpaint_canvas_apply_filter(
             10 => Filter::Noise {
                 amount: v(0),
                 seed: v(1).max(0.0) as u32,
+            },
+            11 => Filter::Pixelate { size: v(0) },
+            12 => Filter::Halftone {
+                size: v(0),
+                angle: v(1),
+            },
+            13 => Filter::Glitch {
+                amount: v(0),
+                seed: v(1).max(0.0) as u32,
+            },
+            14 => Filter::Bloom {
+                radius: v(0),
+                strength: v(1),
+            },
+            15 => Filter::Posterize { levels: v(0) },
+            16 => Filter::Pattern {
+                kind: v(0).max(0.0) as u32,
+                size: v(1),
+                angle: v(2),
+                color: Color::rgba(v(3), v(4), v(5), v(6)),
             },
             _ => return,
         };

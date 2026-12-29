@@ -228,3 +228,8 @@ API; every change is listed here.
   `MpLayer`, `mpaint_canvas_set_layer_mask_group` and the group calls;
   Flutter adds `MPaintGroup`, `groups`, `setGroups` and
   `setLayerMaskAndGroup`.
+- Effect filters: `Filter::Pixelate`, `Halftone`, `Glitch`, `Bloom` and
+  `Posterize`, and `Filter::Pattern` (stripes, dots, checks, grid lines or
+  crosshatch in one colour, laid over the layer). C API version 26 adds
+  filter kinds 11 to 16; Flutter adds the matching `MPaintFilter`
+  factories and `MPaintPattern`.

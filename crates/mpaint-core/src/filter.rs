@@ -45,6 +45,28 @@ pub enum Filter {
     Sharpen { amount: f32, radius: f32 },
     /// Random light and dark grain, `amount` from 0 to 1.
     Noise { amount: f32, seed: u32 },
+    /// Squares of `size` pixels (2 to 256), each the average of its pixels.
+    Pixelate { size: f32 },
+    /// Round dots on a grid `size` pixels apart (3 to 128), turned by
+    /// `angle` radians; each dot's area follows how covered its cell is.
+    Halftone { size: f32, angle: f32 },
+    /// Red pushed one way and blue the other by `amount` pixels (0 to 64),
+    /// with some bands of rows slid sideways.
+    Glitch { amount: f32, seed: u32 },
+    /// A soft glow of `radius` pixels around the bright parts, `strength`
+    /// from 0 to 2.
+    Bloom { radius: f32, strength: f32 },
+    /// Each channel kept to `levels` steps (2 to 32).
+    Posterize { levels: f32 },
+    /// A repeating pattern in `color` laid over the layer: `kind` 0 stripes,
+    /// 1 dots, 2 checks, 3 grid lines, 4 crosshatch; one repeat is `size`
+    /// pixels (4 to 512), turned by `angle` radians.
+    Pattern {
+        kind: u32,
+        size: f32,
+        angle: f32,
+        color: Color,
+    },
 }
 
 /// The shape of a gradient fill.
@@ -298,8 +320,255 @@ fn apply_filter(filter: &Filter, width: u32, height: u32, img: &mut [u8]) -> boo
                 *p = premultiplied(c.map(|v| v + d), a);
             }
         }
+        Filter::Pixelate { size } => {
+            if !size.is_finite() {
+                return false;
+            }
+            pixelate(img, width, height, size.clamp(2.0, 256.0) as usize);
+        }
+        Filter::Halftone { size, angle } => {
+            if !finite(&[size, angle]) {
+                return false;
+            }
+            halftone(img, width, height, size.clamp(3.0, 128.0), angle);
+        }
+        Filter::Glitch { amount, seed } => {
+            if !amount.is_finite() {
+                return false;
+            }
+            glitch(img, width, height, amount.clamp(0.0, 64.0), seed);
+        }
+        Filter::Bloom { radius, strength } => {
+            if !finite(&[radius, strength]) {
+                return false;
+            }
+            bloom(
+                img,
+                width,
+                height,
+                radius.clamp(1.0, 100.0),
+                strength.clamp(0.0, 2.0),
+            );
+        }
+        Filter::Posterize { levels } => {
+            if !levels.is_finite() {
+                return false;
+            }
+            let n = levels.clamp(2.0, 32.0).round() - 1.0;
+            map_colour(img, |c| c.map(|v| (v * n).round() / n));
+        }
+        Filter::Pattern {
+            kind,
+            size,
+            angle,
+            color,
+        } => {
+            if !finite(&[size, angle]) || kind > 4 {
+                return false;
+            }
+            pattern(img, width, kind, size.clamp(4.0, 512.0), angle, color);
+        }
     }
     true
+}
+
+fn pixelate(img: &mut [u8], width: u32, height: u32, size: usize) {
+    let (w, h) = (width as usize, height as usize);
+    let (px, _) = img.as_chunks_mut::<4>();
+    for by in (0..h).step_by(size) {
+        for bx in (0..w).step_by(size) {
+            let (x1, y1) = ((bx + size).min(w), (by + size).min(h));
+            let mut sum = [0.0f32; 4];
+            for y in by..y1 {
+                for x in bx..x1 {
+                    if let Some(p) = px.get(y * w + x) {
+                        add4(&mut sum, p.map(f32::from), 1.0);
+                    }
+                }
+            }
+            let n = ((x1 - bx) * (y1 - by)).max(1) as f32;
+            let avg = sum.map(|v| (v / n).round().clamp(0.0, 255.0) as u8);
+            for y in by..y1 {
+                for x in bx..x1 {
+                    if let Some(p) = px.get_mut(y * w + x) {
+                        *p = avg;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn halftone(img: &mut [u8], width: u32, height: u32, size: f32, angle: f32) {
+    let (w, h) = (width as usize, height as usize);
+    let src: Vec<[u8; 4]> = img.as_chunks::<4>().0.to_vec();
+    let (cos, sin) = (angle.cos(), angle.sin());
+    // Grid cell (in turned space) of each pixel, and the average colour of
+    // every cell.
+    let cell_of = |x: f32, y: f32| -> (i64, i64, f32, f32) {
+        let (u, v) = (x * cos + y * sin, -x * sin + y * cos);
+        let (cu, cv) = ((u / size).floor(), (v / size).floor());
+        (
+            cu as i64,
+            cv as i64,
+            u - (cu + 0.5) * size,
+            v - (cv + 0.5) * size,
+        )
+    };
+    // Cell numbers span a box set by the turned corners of the layer.
+    let corners = [
+        (0.0, 0.0),
+        (w as f32, 0.0),
+        (0.0, h as f32),
+        (w as f32, h as f32),
+    ];
+    let (mut u0, mut v0, mut u1, mut v1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for (x, y) in corners {
+        let (cu, cv, _, _) = cell_of(x, y);
+        u0 = u0.min(cu);
+        v0 = v0.min(cv);
+        u1 = u1.max(cu);
+        v1 = v1.max(cv);
+    }
+    let cols = (u1 - u0 + 1).max(1) as usize;
+    let rows = (v1 - v0 + 1).max(1) as usize;
+    let index = |cu: i64, cv: i64| -> usize { (cv - v0) as usize * cols + (cu - u0) as usize };
+    let mut cells = vec![([0.0f32; 4], 0.0f32); cols * rows];
+    for (i, p) in src.iter().enumerate() {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        let (cu, cv, _, _) = cell_of(x, y);
+        if let Some(e) = cells.get_mut(index(cu, cv)) {
+            add4(&mut e.0, p.map(f32::from), 1.0);
+            e.1 += 1.0;
+        }
+    }
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (i, p) in px.iter_mut().enumerate().take(w * h) {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        let (cu, cv, du, dv) = cell_of(x, y);
+        let Some((sum, n)) = cells.get(index(cu, cv)) else {
+            continue;
+        };
+        let avg = sum.map(|v| v / n.max(1.0) / 255.0);
+        let cover = avg[3];
+        if cover <= 0.0 {
+            *p = [0; 4];
+            continue;
+        }
+        // A dot whose area is `cover` of the cell.
+        let r = (cover / std::f32::consts::PI).sqrt() * size;
+        let d = (du * du + dv * dv).sqrt();
+        let k = (r - d + 0.5).clamp(0.0, 1.0);
+        let c = [avg[0] / cover, avg[1] / cover, avg[2] / cover];
+        *p = premultiplied(c, k);
+    }
+}
+
+fn glitch(img: &mut [u8], width: u32, height: u32, amount: f32, seed: u32) {
+    if amount < 0.5 {
+        return;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let src: Vec<[u8; 4]> = img.as_chunks::<4>().0.to_vec();
+    let mut state = seed.max(1) ^ 0x85EB_CA6B;
+    let mut rand = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as f32 / (1u32 << 24) as f32
+    };
+    // Bands of rows slid sideways.
+    let mut slide = vec![0isize; h];
+    let mut y = 0;
+    while y < h {
+        let band = 4 + (rand() * 40.0) as usize;
+        let s = if rand() < 0.3 {
+            ((rand() - 0.5) * amount * 4.0).round() as isize
+        } else {
+            0
+        };
+        for v in slide.iter_mut().skip(y).take(band) {
+            *v = s;
+        }
+        y += band;
+    }
+    let shift = amount.round() as isize;
+    let at = |x: isize, y: usize| -> [u8; 4] {
+        let x = x.clamp(0, w as isize - 1) as usize;
+        src.get(y * w + x).copied().unwrap_or([0; 4])
+    };
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (i, p) in px.iter_mut().enumerate().take(w * h) {
+        let (x, y) = ((i % w) as isize, i / w);
+        let o = x - slide.get(y).copied().unwrap_or(0);
+        let r = at(o - shift, y);
+        let g = at(o, y);
+        let b = at(o + shift, y);
+        let a = r[3].max(g[3]).max(b[3]);
+        *p = [r[0].min(a), g[1].min(a), b[2].min(a), a];
+    }
+}
+
+fn bloom(img: &mut [u8], width: u32, height: u32, radius: f32, strength: f32) {
+    let mut glow = img.to_vec();
+    {
+        let (px, _) = glow.as_chunks_mut::<4>();
+        for p in px {
+            let (c, a) = straight(*p);
+            let k = ((luma(c) - 0.55) / 0.45).clamp(0.0, 1.0);
+            *p = premultiplied(c, a * k);
+        }
+    }
+    gaussian(&mut glow, width, height, radius);
+    let (px, _) = img.as_chunks_mut::<4>();
+    let (gl, _) = glow.as_chunks::<4>();
+    for (p, g) in px.iter_mut().zip(gl) {
+        // Screen the glow over the layer.
+        for (v, gv) in p.iter_mut().zip(g) {
+            let (a, b) = (unit(*v), unit(*gv) * strength);
+            *v = byte(a + b - a * b.min(1.0));
+        }
+        let a = p[3];
+        for c in p.iter_mut().take(3) {
+            *c = (*c).min(a);
+        }
+    }
+}
+
+fn pattern(img: &mut [u8], width: u32, kind: u32, size: f32, angle: f32, color: Color) {
+    let base = color.sanitized().premultiplied();
+    let (cos, sin) = (angle.cos(), angle.sin());
+    let w = width as usize;
+    // Distance in pixels to the nearest line through multiples of `size`.
+    let line = |t: f32| -> f32 {
+        let f = (t / size).rem_euclid(1.0);
+        f.min(1.0 - f) * size
+    };
+    let thick = (size * 0.12).max(1.0);
+    let (px, _) = img.as_chunks_mut::<4>();
+    for (i, p) in px.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        let (u, v) = (x * cos + y * sin, -x * sin + y * cos);
+        let cover = match kind {
+            0 => (size * 0.25 - line(u) + 0.5).clamp(0.0, 1.0),
+            1 => {
+                let (du, dv) = (line(u), line(v));
+                (size * 0.3 - (du * du + dv * dv).sqrt() + 0.5).clamp(0.0, 1.0)
+            }
+            2 => {
+                let a = ((u / size).floor() + (v / size).floor()).rem_euclid(2.0) < 1.0;
+                if a { 1.0 } else { 0.0 }
+            }
+            3 => (thick * 0.5 - line(u).min(line(v)) + 0.5).clamp(0.0, 1.0),
+            _ => {
+                let (d1, d2) = (line(u + v), line(u - v));
+                (thick * 0.5 - d1.min(d2) + 0.5).clamp(0.0, 1.0)
+            }
+        };
+        if cover > 0.0 {
+            over(p, base.map(|c| c * cover));
+        }
+    }
 }
 
 fn lut(f: impl Fn(f32) -> f32) -> [f32; 256] {
@@ -840,6 +1109,76 @@ mod tests {
             rgba: vec![0; 3],
         };
         assert!(!Edit::Picture(bad).apply(8, 8, &mut img));
+    }
+
+    #[test]
+    fn effect_filters_change_pixels_and_stay_premultiplied() {
+        let (w, h) = (32u32, 32u32);
+        let mut src = solid(w, h, [0, 0, 0, 0]);
+        for y in 8..24 {
+            for x in 8..24 {
+                let i = (y * w as usize + x) * 4;
+                src[i..i + 4].copy_from_slice(&[230, 200, 40, 255]);
+            }
+        }
+        let filters = [
+            Filter::Pixelate { size: 6.0 },
+            Filter::Halftone {
+                size: 6.0,
+                angle: 0.4,
+            },
+            Filter::Glitch {
+                amount: 3.0,
+                seed: 7,
+            },
+            Filter::Bloom {
+                radius: 3.0,
+                strength: 1.0,
+            },
+            Filter::Posterize { levels: 3.0 },
+            Filter::Pattern {
+                kind: 1,
+                size: 8.0,
+                angle: 0.0,
+                color: Color::rgba(0.0, 0.0, 1.0, 1.0),
+            },
+        ];
+        for f in filters {
+            let mut img = src.clone();
+            assert!(Edit::Filter(f.clone()).apply(w, h, &mut img), "{f:?}");
+            assert_ne!(img, src, "{f:?} changed nothing");
+            for p in img.chunks(4) {
+                assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3], "{f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pixelate_makes_flat_squares_and_patterns_cover_empty_layers() {
+        let (w, h) = (8u32, 8u32);
+        let mut img: Vec<u8> = (0..w * h)
+            .flat_map(|i| [0, 0, (i * 3) as u8, 255])
+            .collect();
+        assert!(Edit::Filter(Filter::Pixelate { size: 4.0 }).apply(w, h, &mut img));
+        assert_eq!(img[0..4], img[3 * 4..3 * 4 + 4]);
+        assert_eq!(img[0..4], img[(3 * 8 + 3) * 4..(3 * 8 + 3) * 4 + 4]);
+        let mut empty = solid(16, 16, [0, 0, 0, 0]);
+        let stripes = Filter::Pattern {
+            kind: 0,
+            size: 8.0,
+            angle: 0.0,
+            color: Color::rgba(1.0, 0.0, 0.0, 1.0),
+        };
+        assert!(Edit::Filter(stripes).apply(16, 16, &mut empty));
+        let covered = empty.chunks(4).filter(|p| p[3] > 128).count();
+        assert!(covered > 40 && covered < 200, "{covered}");
+        let bad = Filter::Pattern {
+            kind: 9,
+            size: 8.0,
+            angle: 0.0,
+            color: Color::rgba(1.0, 0.0, 0.0, 1.0),
+        };
+        assert!(!Edit::Filter(bad).apply(16, 16, &mut empty));
     }
 
     #[test]
