@@ -339,3 +339,17 @@ API; every change is listed here.
   `adjustment`; C API `mpaint_canvas_set_adjustment`, `_adjustment`,
   `_is_adjustment_layer`; Dart `MPaintAdjustment`, `MPaintLayer.adjust`.
   PSD and OpenRaster files leave adjustment layers out.
+- Print colour (API 32): `mpaint_format::icc` reads CMYK printer profiles
+  (ICC version 2 and 4 tables: lut8, lut16, lutAtoB, lutBtoA), works out the
+  separation when a profile only describes its inks, and ships a small CC0
+  coated-paper press profile as the default. `PrintProof` previews a picture
+  as it may print, marks colours print can't show, gives the inks for one
+  colour and writes a CMYK TIFF with the profile inside. C API
+  `mpaint_print_proof_*`; Dart `MPaintPrinter`.
+- SVG and PDF with sharp lines (API 32): `mpaint_format::encode_svg` and
+  `encode_vector_pdf` turn stroke layers into filled outlines that follow
+  pen pressure and symmetry; other layers go in as pictures, with opacity
+  and blend modes. `Canvas::export_vector`, C API
+  `mpaint_canvas_export_vector`, Dart `MPaintCanvas.exportVector`.
+- The GPU is opened with Vulkan, Metal or DirectX 12 first, and OpenGL ES
+  only when none of them works.

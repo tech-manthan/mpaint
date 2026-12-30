@@ -242,6 +242,28 @@ and back; `flipped` says which. Only the screen changes, so strokes still
 land where the pen is, and fitting the view keeps the mirror. Artists use
 it to see mistakes the eye has got used to.
 
+## Print colour
+
+```rust
+use mpaint::format::icc::{PrintProof, PrinterProfile};
+let proof = PrintProof::new(PrinterProfile::built_in()); // or PrinterProfile::parse(&icc_bytes)?
+let look = proof.proof(&rgba);              // printed look, colours outside print, share
+let inks = proof.cmyk_of([200, 40, 40]);    // C, M, Y, K in 0..1
+let tiff = proof.cmyk_tiff(&rgba, w, h, 300)?; // CMYK TIFF with the profile inside
+```
+
+The built-in profile is a small coated-paper press profile released as CC0.
+Conversions use the relative colorimetric intent with black point
+compensation.
+
+## SVG and PDF with sharp lines
+
+`canvas.export_vector("drawing.svg", false)` (or `.pdf`) writes stroke layers
+as filled outlines that follow the pen's pressure and symmetry, so they stay
+sharp at any size. Painted layers, stroke layers with eraser or tile-mode
+strokes, clipped layers and layers under a mask go in as pictures; adjustment
+layers are left out; brush texture becomes solid.
+
 ## Platforms
 
 | Platform | How the canvas reaches the screen |
