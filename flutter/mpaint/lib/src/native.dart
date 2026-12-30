@@ -523,6 +523,19 @@ class Native {
           .lookupFunction<Bool Function(Pointer<Void>, Uint64, Bool), bool Function(Pointer<Void>, int, bool)>(
             'mpaint_canvas_set_stroke_layer',
           ),
+      isAdjustmentLayer = lib.lookupFunction<Bool Function(Pointer<Void>, Uint64), bool Function(Pointer<Void>, int)>(
+        'mpaint_canvas_is_adjustment_layer',
+      ),
+      setAdjustment = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Uint64, Uint32, Pointer<Float>, Size, Bool),
+            bool Function(Pointer<Void>, int, int, Pointer<Float>, int, bool)
+          >('mpaint_canvas_set_adjustment'),
+      adjustment = lib
+          .lookupFunction<
+            Uint32 Function(Pointer<Void>, Uint64, Pointer<Float>, Size, Pointer<Size>),
+            int Function(Pointer<Void>, int, Pointer<Float>, int, Pointer<Size>)
+          >('mpaint_canvas_adjustment'),
       isStrokeLayer = lib.lookupFunction<Bool Function(Pointer<Void>, Uint64), bool Function(Pointer<Void>, int)>(
         'mpaint_canvas_is_stroke_layer',
       ),
@@ -598,6 +611,9 @@ class Native {
   final void Function(Pointer<Void>, int) setFillGap;
   final bool Function(Pointer<Void>, int, int, Pointer<Uint8>, int) setBrushTip;
   final int Function(Pointer<Uint8>, int, Pointer<Uint8>, int) importBrushes;
+  final bool Function(Pointer<Void>, int) isAdjustmentLayer;
+  final bool Function(Pointer<Void>, int, int, Pointer<Float>, int, bool) setAdjustment;
+  final int Function(Pointer<Void>, int, Pointer<Float>, int, Pointer<Size>) adjustment;
   final bool Function(Pointer<Void>, Pointer<Utf8>, int) exportLayers;
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;

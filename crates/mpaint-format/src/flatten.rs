@@ -29,6 +29,17 @@ pub fn flatten(doc: &Document, transparent: bool) -> Vec<u8> {
     let (gw, gh) = doc.grid();
     let ts = TILE_SIZE as usize;
     let mut acc = vec![[0f32; 4]; ts * ts];
+    // Adjustment layers' look-up tables.
+    let tables: Vec<Option<Vec<u8>>> = doc
+        .layers
+        .iter()
+        .map(|l| {
+            l.strokes
+                .as_deref()
+                .and_then(mpaint_core::adjust::decode)
+                .and_then(|f| mpaint_core::adjust::lut(&f))
+        })
+        .collect();
     for ty in 0..gh {
         for tx in 0..gw {
             let tc = TileCoord::new(tx as i32, ty as i32);
@@ -57,6 +68,16 @@ pub fn flatten(doc: &Document, transparent: bool) -> Vec<u8> {
                     .get(li + 1)
                     .filter(|m| m.mask && m.visible)
                     .and_then(|m| m.tiles.get(&tc));
+                // An adjustment layer changes everything below it.
+                if let Some(Some(table)) = tables.get(li) {
+                    for (i, a) in acc.iter_mut().enumerate() {
+                        let k = hide.map_or(1.0, |m| {
+                            1.0 - f32::from(m.get(i * 4 + 3).copied().unwrap_or(0)) / 255.0
+                        });
+                        *a = mpaint_core::adjust::adjust_premultiplied(table, *a, opacity * k);
+                    }
+                    continue;
+                }
                 // A layer with no tile here changes nothing.
                 let Some(tile) = layer.tiles.get(&tc) else {
                     continue;

@@ -21,6 +21,7 @@
     )
 )]
 
+pub mod adjust;
 pub mod blend;
 pub mod brush;
 pub mod color;

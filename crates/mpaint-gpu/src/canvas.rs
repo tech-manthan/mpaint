@@ -133,9 +133,12 @@ pub struct LayerInfo {
     pub id: LayerId,
     pub props: LayerProps,
     pub tiles: u32,
-    /// The layer keeps data of its own beside its pixels (a stroke layer's
-    /// strokes); see [`GpuCanvas::set_layer_data`].
+    /// The layer keeps strokes of its own beside its pixels (a stroke
+    /// layer); see [`GpuCanvas::set_layer_data`].
     pub has_data: bool,
+    /// An adjustment layer: its data is a colour change to everything
+    /// below it (see `mpaint_core::adjust`).
+    pub adjust: bool,
 }
 
 /// Data an app keeps with a layer beside its pixels, moved, copied and
@@ -424,6 +427,9 @@ pub struct GpuCanvas {
     tip_view: wgpu::TextureView,
     tip: Option<Arc<mpaint_core::Tip>>,
     tip_generation: u64,
+    /// Adjustment layers as last put together, and each one's table row.
+    adjust_key: Vec<(LayerId, usize, u32, bool)>,
+    adjust_index: HashMap<LayerId, u32>,
     /// The selection that limits painting, on the CPU and as an R8 texture
     /// the size of the canvas; `sel_view` is a 1 x 1 stand-in without one.
     selection: Option<Arc<Selection>>,
@@ -539,6 +545,8 @@ impl GpuCanvas {
             tip_view: mask_texture(ctx, 1, 1, &[255]).1,
             tip: None,
             tip_generation: 0,
+            adjust_key: Vec::new(),
+            adjust_index: HashMap::new(),
             selection: None,
             sel_texture: None,
             sel_view,
@@ -590,7 +598,14 @@ impl GpuCanvas {
                 id: l.id,
                 props: l.props,
                 tiles: l.tiles.len() as u32,
-                has_data: l.data.is_some(),
+                has_data: l
+                    .data
+                    .as_ref()
+                    .is_some_and(|d| mpaint_core::adjust::decode(d).is_none()),
+                adjust: l
+                    .data
+                    .as_ref()
+                    .is_some_and(|d| mpaint_core::adjust::decode(d).is_some()),
             })
             .collect()
     }
@@ -2082,8 +2097,61 @@ impl GpuCanvas {
         }
     }
 
+    /// The adjustment layers that show, in order, as (layer, data, opacity
+    /// and order) keys; when these change, every tile is put together
+    /// again with fresh look-up tables.
+    fn refresh_adjustments(&mut self, ctx: &GpuContext) {
+        let key: Vec<(LayerId, usize, u32, bool)> = self
+            .layers
+            .iter()
+            .filter_map(|l| {
+                let d = l.data.as_ref()?;
+                d.starts_with(b"MPA1").then(|| {
+                    let (shown, op) = self.shown_with_group(&l.props);
+                    (l.id, Arc::as_ptr(d) as usize, op.to_bits(), shown)
+                })
+            })
+            .collect();
+        if key == self.adjust_key {
+            return;
+        }
+        let had = !self.adjust_key.is_empty();
+        self.adjust_key = key;
+        self.adjust_index.clear();
+        let mut atlas: Vec<u8> = Vec::new();
+        for l in &self.layers {
+            let Some(table) = l
+                .data
+                .as_ref()
+                .and_then(|d| mpaint_core::adjust::decode(d))
+                .and_then(|f| mpaint_core::adjust::lut(&f))
+            else {
+                continue;
+            };
+            self.adjust_index
+                .insert(l.id, self.adjust_index.len() as u32);
+            atlas.extend_from_slice(&table);
+        }
+        let n = mpaint_core::adjust::LUT_SIZE;
+        let rows = (self.adjust_index.len() as u32).max(1) * n;
+        if atlas.is_empty() {
+            atlas = vec![0; (n * n * rows * 4) as usize];
+        }
+        let max = ctx.device.limits().max_texture_dimension_2d;
+        if rows <= max {
+            let view = rgba_texture(ctx, n * n, rows, &atlas);
+            self.compositor.set_luts(&ctx.device, view);
+        } else {
+            self.adjust_index.clear();
+        }
+        if had || !self.adjust_index.is_empty() {
+            self.invalidate();
+        }
+    }
+
     /// Rebuilds the composite of every dirty tile.
     fn update_composite(&mut self, ctx: &GpuContext, enc: &mut wgpu::CommandEncoder) {
+        self.refresh_adjustments(ctx);
         if self.dirty.is_empty() {
             self.stats.composited_tiles = 0;
             self.stats.composite_passes = 0;
@@ -2174,6 +2242,21 @@ impl GpuCanvas {
                     } else {
                         layer
                     };
+                    // An adjustment layer changes what is below it, everywhere.
+                    if let Some(&i) = self.adjust_index.get(&l.id) {
+                        return Some(LayerPass {
+                            layer: None,
+                            stroke: None,
+                            mode: ADJUST_MODE + i,
+                            opacity,
+                            transformed: None,
+                            lifted: false,
+                            clip: None,
+                            mask,
+                            alpha_locked: false,
+                            tint,
+                        });
+                    }
                     (layer.is_some() || stroke.is_some() || transformed.is_some()).then_some(
                         LayerPass {
                             layer,
@@ -3945,6 +4028,45 @@ fn mask_texture(
     );
     let view = texture.create_view(&Default::default());
     (texture, view)
+}
+
+/// The compositor's blend mode number for an adjustment layer; its table's
+/// row follows.
+const ADJUST_MODE: u32 = 1000;
+
+fn rgba_texture(ctx: &GpuContext, width: u32, height: u32, data: &[u8]) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mpaint adjustment tables"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    ctx.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
 }
 
 fn grain_texture(ctx: &GpuContext) -> wgpu::TextureView {

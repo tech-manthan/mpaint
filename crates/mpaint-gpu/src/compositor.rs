@@ -72,6 +72,9 @@ pub(crate) struct Compositor {
     below_groups: [wgpu::BindGroup; 2],
     below_bgl: wgpu::BindGroupLayout,
     grain: wgpu::TextureView,
+    /// The layer being transformed, and the adjustment tables.
+    source: Option<wgpu::TextureView>,
+    luts: wgpu::TextureView,
     dummy_source: wgpu::TextureView,
     scratch_views: [wgpu::TextureView; 2],
     array_bgl: wgpu::BindGroupLayout,
@@ -111,6 +114,7 @@ impl Compositor {
                 texture_entry(0, wgpu::TextureViewDimension::D2),
                 texture_entry(1, wgpu::TextureViewDimension::D2),
                 texture_entry(2, wgpu::TextureViewDimension::D2),
+                texture_entry(3, wgpu::TextureViewDimension::D2),
             ],
         });
         let array_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -212,7 +216,12 @@ impl Compositor {
                 texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
-        let below_groups = Self::below_groups(device, &below_bgl, [&s0, &s1], grain, &dummy_source);
+        let below_groups = Self::below_groups(
+            device,
+            &below_bgl,
+            [&s0, &s1],
+            [grain, &dummy_source, &dummy_source],
+        );
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mpaint composite uniforms"),
             size: align * 64,
@@ -253,6 +262,8 @@ impl Compositor {
             below_groups,
             below_bgl,
             grain: grain.clone(),
+            source: None,
+            luts: dummy_source.clone(),
             dummy_source,
             scratch_views: [s0, s1],
             array_bgl,
@@ -271,8 +282,7 @@ impl Compositor {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         scratch: [&wgpu::TextureView; 2],
-        grain: &wgpu::TextureView,
-        source: &wgpu::TextureView,
+        [grain, source, luts]: [&wgpu::TextureView; 3],
     ) -> [wgpu::BindGroup; 2] {
         scratch.map(|v| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -291,6 +301,10 @@ impl Compositor {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(source),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(luts),
+                    },
                 ],
             })
         })
@@ -303,13 +317,27 @@ impl Compositor {
         device: &wgpu::Device,
         source: Option<&wgpu::TextureView>,
     ) {
+        self.source = source.cloned();
+        self.rebuild_below(device);
+    }
+
+    /// Sets the adjustment layers' look-up tables, one below the other.
+    pub fn set_luts(&mut self, device: &wgpu::Device, luts: wgpu::TextureView) {
+        self.luts = luts;
+        self.rebuild_below(device);
+    }
+
+    fn rebuild_below(&mut self, device: &wgpu::Device) {
         let [s0, s1] = &self.scratch_views;
         self.below_groups = Self::below_groups(
             device,
             &self.below_bgl,
             [s0, s1],
-            &self.grain,
-            source.unwrap_or(&self.dummy_source),
+            [
+                &self.grain,
+                self.source.as_ref().unwrap_or(&self.dummy_source),
+                &self.luts,
+            ],
         );
     }
 

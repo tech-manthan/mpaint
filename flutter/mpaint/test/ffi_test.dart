@@ -703,6 +703,29 @@ void main() {
     c.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('an adjustment layer turns red green, can change and goes away', () {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 100, height: 60, background: const Color(0xFFFFFFFF));
+    c.setBrushPreset(BrushPreset.ink);
+    c.setBrush(BrushSettings.preset(BrushPreset.ink).copyWith(radius: 20));
+    c.color = const Color(0xFFFF0000);
+    c.beginStroke(layer: 1);
+    c.pushSamples(Float32List.fromList([50, 30, 1, 0, 0, 0, 0]));
+    c.endStroke();
+    final adj = c.addAdjustmentLayer(MPaintAdjustment.hueSaturation(hue: 120));
+    int g() => c.snapshot()[(30 * 100 + 50) * 4 + 1];
+    expect(g(), greaterThan(200));
+    expect(c.layers.firstWhere((l) => l.id == adj).adjust, isTrue);
+    expect(c.adjustment(adj), MPaintAdjustment.hueSaturation(hue: 120));
+    expect(c.adjustment(1), isNull);
+    c.setAdjustment(adj, MPaintAdjustment.curves(const [Offset(0, 0), Offset(1, 0.5)]));
+    expect(c.adjustment(adj)!.points.last, const Offset(1, 0.5));
+    c.setAdjustment(adj, null);
+    expect(g(), lessThan(60));
+    c.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }
 
 Future<Uint8List> _pngOf(int w, int h) async {

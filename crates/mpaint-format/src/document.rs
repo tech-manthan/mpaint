@@ -77,8 +77,10 @@ pub struct LayerData {
     /// The group it is in; 0 is none.
     pub group: u32,
     pub tiles: BTreeMap<TileCoord, Vec<u8>>,
-    /// A stroke layer's strokes, as `mpaint_core::vector::encode` writes
-    /// them; `None` for a plain layer. The tiles still hold the pixels.
+    /// The layer's own data: a stroke layer's strokes, as
+    /// `mpaint_core::vector::encode` writes them (the tiles still hold the
+    /// pixels), or an adjustment layer's colour change, as
+    /// `mpaint_core::adjust::encode` writes it; `None` for a plain layer.
     pub strokes: Option<Vec<u8>>,
 }
 

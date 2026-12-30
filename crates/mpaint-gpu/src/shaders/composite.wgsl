@@ -27,6 +27,37 @@ struct CompositeUniform {
 @group(0) @binding(1) var grain_tex: texture_2d<f32>;
 // Full-canvas copy of a layer being transformed.
 @group(0) @binding(2) var source_tex: texture_2d<f32>;
+// Adjustment layers' look-up tables, LUT_N x LUT_N wide and LUT_N tall each,
+// one below the other (mpaint_core::adjust).
+@group(0) @binding(3) var lut_tex: texture_2d<f32>;
+
+const LUT_N: i32 = 17;
+const ADJUST_MODE: i32 = 1000;
+
+fn lut_at(row: i32, r: i32, g: i32, b: i32) -> vec3<f32> {
+    return textureLoad(lut_tex, vec2<i32>(r + g * LUT_N, b + row * LUT_N), 0).rgb;
+}
+
+// Same as mpaint_core::adjust::apply_lut.
+fn lut_sample(row: i32, c: vec3<f32>) -> vec3<f32> {
+    let pos = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(LUT_N - 1);
+    let i0 = min(vec3<i32>(floor(pos)), vec3<i32>(LUT_N - 2));
+    let f = pos - vec3<f32>(i0);
+    let c00 = mix(lut_at(row, i0.x, i0.y, i0.z), lut_at(row, i0.x + 1, i0.y, i0.z), f.x);
+    let c10 = mix(lut_at(row, i0.x, i0.y + 1, i0.z), lut_at(row, i0.x + 1, i0.y + 1, i0.z), f.x);
+    let c01 = mix(lut_at(row, i0.x, i0.y, i0.z + 1), lut_at(row, i0.x + 1, i0.y, i0.z + 1), f.x);
+    let c11 = mix(lut_at(row, i0.x, i0.y + 1, i0.z + 1), lut_at(row, i0.x + 1, i0.y + 1, i0.z + 1), f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
+// Same as mpaint_core::adjust::adjust_premultiplied.
+fn adjusted(row: i32, below: vec4<f32>, amount: f32) -> vec4<f32> {
+    let a = below.a;
+    let m = lut_sample(row, below.rgb / max(a, 1e-6));
+    let k = clamp(amount, 0.0, 1.0);
+    let out = vec4<f32>(below.rgb + (m * a - below.rgb) * k, a);
+    return select(below, out, a > 0.0 && k > 0.0);
+}
 
 // Same as mpaint_cpu's transform: bilinear between texel centres,
 // transparent outside the source.
@@ -203,5 +234,9 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     src = select(src, src * (1.0 - hidden), u.clip.w >= 0);
     // Onion skin: neighbouring animation frames show tinted.
     src = vec4<f32>(mix(src.rgb, u.tint.rgb * src.a, u.tint.a), src.a);
-    return composite(u.idx.z, below, src, u.f.x);
+    // An adjustment layer: its colour change on what is below, less where
+    // its layer mask has paint.
+    let keep = select(1.0, 1.0 - hidden, u.clip.w >= 0);
+    let adjust = adjusted(max(u.idx.z - ADJUST_MODE, 0), below, u.f.x * keep);
+    return select(composite(u.idx.z, below, src, u.f.x), adjust, u.idx.z >= ADJUST_MODE);
 }

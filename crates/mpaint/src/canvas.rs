@@ -188,6 +188,7 @@ enum Command {
     ClearSelected(LayerId),
     StrokeLayer(LayerId, bool, Sender<bool>),
     SetFillGap(u32),
+    Adjust(LayerId, Option<Box<Filter>>, bool),
     EditStrokes(LayerId, Box<VectorEdit>),
     Shutdown,
 }
@@ -975,6 +976,35 @@ impl Canvas {
         rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
     }
 
+    /// Makes an empty `layer` an adjustment layer that changes the colours
+    /// of everything below it with `filter` (a colour filter: hue, curves,
+    /// levels, a gradient map and the like), or changes its adjustment.
+    /// `None` makes it a plain layer again. Shown at once and changeable
+    /// later without touching any paint. With `record` it is an undo step;
+    /// send the steps of a slider without it, then the last one with it.
+    pub fn set_adjustment(&self, layer: LayerId, filter: Option<Filter>, record: bool) {
+        self.send(Command::Adjust(layer, filter.map(Box::new), record));
+    }
+
+    /// Adds an adjustment layer at `index` and returns its id.
+    pub fn add_adjustment_layer(&self, index: usize, filter: Filter) -> LayerId {
+        let id = self.add_layer(index);
+        self.set_adjustment(id, Some(filter), false);
+        id
+    }
+
+    /// An adjustment layer's colour change, once the commands sent so far
+    /// are done; `None` for any other layer.
+    pub fn adjustment(&self, layer: LayerId) -> Option<Filter> {
+        self.sync();
+        self.shared
+            .strokes
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&layer).cloned())
+            .and_then(|d| mpaint_core::adjust::decode(&d))
+    }
+
     /// Whether `layer` is a stroke layer.
     pub fn is_stroke_layer(&self, layer: LayerId) -> bool {
         self.layers().iter().any(|l| l.id == layer && l.has_data)
@@ -1569,6 +1599,12 @@ impl Worker {
         self.gpu.stamp_preview(&self.ctx, &dabs);
     }
 
+    fn is_adjust(&self, layer: LayerId) -> bool {
+        self.gpu
+            .layer_data(layer)
+            .is_some_and(|d| mpaint_core::adjust::decode(&d).is_some())
+    }
+
     /// A stroke layer's strokes; `None` for a plain layer.
     fn strokes_of(&self, layer: LayerId) -> Option<Vec<VectorStroke>> {
         self.gpu.layer_data(layer).and_then(|d| vector::decode(&d))
@@ -1675,6 +1711,10 @@ impl Worker {
     /// keeping strokes (they could no longer draw what is there), in the
     /// same undo step; a cleared one keeps an empty list.
     fn pixel_edit(&mut self, layer: LayerId, cleared: bool, f: impl FnOnce(&mut Self)) {
+        // An adjustment layer has no paint to change.
+        if self.is_adjust(layer) {
+            return;
+        }
         if self.gpu.layer_data(layer).is_none() {
             f(self);
             return;
@@ -1734,7 +1774,7 @@ impl Worker {
         }
         if let Ok(mut m) = self.shared.strokes.lock() {
             m.clear();
-            for l in self.gpu.layers().iter().filter(|l| l.has_data) {
+            for l in self.gpu.layers().iter().filter(|l| l.has_data || l.adjust) {
                 if let Some(d) = self.gpu.layer_data(l.id) {
                     m.insert(l.id, d);
                 }
@@ -1819,6 +1859,7 @@ impl Worker {
                 | Command::SetMemoryBudget(_)
                 | Command::SetHistoryLimit(_)
                 | Command::SetFillGap(_)
+                | Command::Adjust(..)
                 | Command::Timelapse(..) => true,
                 _ => false,
             };
@@ -1911,8 +1952,11 @@ impl Worker {
             Command::SetColor(c) => self.color = c,
             Command::BeginStroke(layer, mode) => {
                 self.stroke_fed.clear();
-                // A stroke layer keeps only strokes it can draw again.
-                if mode.reads_layer() && self.gpu.layer_data(layer).is_some() {
+                // A stroke layer keeps only strokes it can draw again, and
+                // an adjustment layer takes no paint.
+                if (mode.reads_layer() && self.gpu.layer_data(layer).is_some())
+                    || self.is_adjust(layer)
+                {
                     self.stroke = None;
                     self.stroke_mode = None;
                     return true;
@@ -2049,6 +2093,24 @@ impl Worker {
                 self.dirty = true;
             }
             Command::SetFillGap(g) => self.fill_gap = g,
+            Command::Adjust(layer, filter, record) => {
+                if self.gpu.layer_data(layer).is_none() || self.is_adjust(layer) {
+                    let empty = self
+                        .gpu
+                        .layers()
+                        .iter()
+                        .any(|l| l.id == layer && l.tiles == 0);
+                    let data = match (&filter, empty || self.is_adjust(layer)) {
+                        (Some(f), true) => mpaint_core::adjust::encode(f).map(Arc::new),
+                        _ => None,
+                    };
+                    if filter.is_none() || data.is_some() {
+                        self.gpu.set_layer_data(layer, data, record);
+                        self.dirty = true;
+                    }
+                }
+                self.publish_counters();
+            }
             Command::StrokeLayer(layer, on, reply) => {
                 self.stroke = None;
                 let info = self.gpu.layers().into_iter().find(|l| l.id == layer);
@@ -2178,7 +2240,9 @@ impl Worker {
             }
             Command::BeginTransform(layer) => {
                 self.stroke = None;
-                self.dirty |= self.gpu.begin_transform(&self.ctx, layer);
+                if !self.is_adjust(layer) {
+                    self.dirty |= self.gpu.begin_transform(&self.ctx, layer);
+                }
             }
             Command::SetTransform(m) => {
                 self.gpu.set_transform(m);

@@ -50,7 +50,12 @@ class MPaintLayer {
     this.mask = false,
     this.group = 0,
     this.strokes = false,
+    this.adjust = false,
   });
+
+  /// An adjustment layer: it holds no paint, and changes the colours of
+  /// everything below it ([MPaintCanvas.adjustment]).
+  final bool adjust;
 
   /// A stroke layer: its strokes are kept and can be edited after they are
   /// drawn ([MPaintCanvas.editStrokes]).
@@ -95,10 +100,12 @@ class MPaintLayer {
       other.alphaLocked == alphaLocked &&
       other.mask == mask &&
       other.group == group &&
-      other.strokes == strokes;
+      other.strokes == strokes &&
+      other.adjust == adjust;
 
   @override
-  int get hashCode => Object.hash(id, opacity, visible, blend, tiles, name, clipped, alphaLocked, mask, group, strokes);
+  int get hashCode =>
+      Object.hash(id, opacity, visible, blend, tiles, name, clipped, alphaLocked, mask, group, strokes, adjust);
 }
 
 /// A layer group: a named folder of layers. Its visibility and opacity
@@ -216,4 +223,75 @@ class MPaintStrokeEdit {
   final int kind;
   final List<int> ids;
   final List<double> p;
+}
+
+/// The kinds of adjustment layer. Numbers match the C API.
+enum MPaintAdjustKind {
+  hueSaturation(1, 'Hue and saturation'),
+  brightnessContrast(2, 'Brightness and contrast'),
+  levels(3, 'Levels'),
+  curves(4, 'Curves'),
+  colorBalance(5, 'Colour balance'),
+  gradientMap(6, 'Gradient map'),
+  invert(7, 'Invert'),
+  posterize(8, 'Posterize');
+
+  const MPaintAdjustKind(this.id, this.label);
+  final int id;
+  final String label;
+}
+
+/// An adjustment layer's colour change: its kind and values, in the order
+/// the factories take them.
+class MPaintAdjustment {
+  const MPaintAdjustment(this.kind, this.values);
+
+  final MPaintAdjustKind kind;
+  final List<double> values;
+
+  /// [hue] in degrees (-180 to 180), [saturation] and [lightness] -1 to 1.
+  factory MPaintAdjustment.hueSaturation({double hue = 0, double saturation = 0, double lightness = 0}) =>
+      MPaintAdjustment(MPaintAdjustKind.hueSaturation, [hue, saturation, lightness]);
+
+  /// Both -1 to 1.
+  factory MPaintAdjustment.brightnessContrast({double brightness = 0, double contrast = 0}) =>
+      MPaintAdjustment(MPaintAdjustKind.brightnessContrast, [brightness, contrast]);
+
+  /// Input black and white points 0 to 1, middle gamma 0.1 to 10.
+  factory MPaintAdjustment.levels({double black = 0, double white = 1, double gamma = 1}) =>
+      MPaintAdjustment(MPaintAdjustKind.levels, [black, white, gamma]);
+
+  /// A tone curve through (input, output) points, each 0 to 1.
+  factory MPaintAdjustment.curves(List<Offset> points) => MPaintAdjustment(MPaintAdjustKind.curves, [
+    for (final p in points.take(64)) ...[p.dx, p.dy],
+  ]);
+
+  /// Red, green and blue pushes (-1 to 1) for shadows, midtones, highlights.
+  factory MPaintAdjustment.colorBalance({
+    List<double> shadows = const [0, 0, 0],
+    List<double> midtones = const [0, 0, 0],
+    List<double> highlights = const [0, 0, 0],
+  }) => MPaintAdjustment(MPaintAdjustKind.colorBalance, [...shadows, ...midtones, ...highlights]);
+
+  /// Dark parts take [from], light parts [to].
+  factory MPaintAdjustment.gradientMap(Color from, Color to) =>
+      MPaintAdjustment(MPaintAdjustKind.gradientMap, [from.r, from.g, from.b, from.a, to.r, to.g, to.b, to.a]);
+
+  factory MPaintAdjustment.invert() => const MPaintAdjustment(MPaintAdjustKind.invert, []);
+
+  /// Each channel kept to [levels] steps (2 to 32).
+  factory MPaintAdjustment.posterize(double levels) => MPaintAdjustment(MPaintAdjustKind.posterize, [levels]);
+
+  /// The curve's points, for [MPaintAdjustKind.curves].
+  List<Offset> get points => [for (var i = 0; i + 1 < values.length; i += 2) Offset(values[i], values[i + 1])];
+
+  @override
+  bool operator ==(Object other) =>
+      other is MPaintAdjustment &&
+      other.kind == kind &&
+      other.values.length == values.length &&
+      [for (var i = 0; i < values.length; i++) (other.values[i] - values[i]).abs() < 1e-5].every((v) => v);
+
+  @override
+  int get hashCode => Object.hash(kind, values.length);
 }

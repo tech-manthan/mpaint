@@ -132,6 +132,12 @@ void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size
 /* Colour range (API 30): every pixel of the tapped colour anywhere, soft-edged; arguments as select_wand. */
 void mpaint_canvas_select_color_range(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance,
                                       bool all_layers, uint32_t mode);
+/* Adjustment layers (API 31). Kinds: 1 hue/sat/light, 2 brightness/contrast, 3 levels black/white/gamma,
+   4 curve x,y pairs, 5 colour balance (9), 6 gradient map from/to rgba, 7 invert, 8 posterize; 0 plain layer. */
+bool mpaint_canvas_is_adjustment_layer(const MpCanvas *canvas, uint64_t layer);
+bool mpaint_canvas_set_adjustment(const MpCanvas *canvas, uint64_t layer, uint32_t kind, const float *values, size_t n,
+                                  bool record);
+uint32_t mpaint_canvas_adjustment(const MpCanvas *canvas, uint64_t layer, float *out, size_t cap, size_t *n);
 /* A picture tip for this and later brushes (API 31): width x height bytes, null alpha for round. */
 bool mpaint_canvas_set_brush_tip(const MpCanvas *canvas, uint32_t width, uint32_t height, const uint8_t *alpha,
                                  size_t len);

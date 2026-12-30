@@ -663,6 +663,99 @@ pub unsafe extern "C" fn mpaint_canvas_is_stroke_layer(
     })
 }
 
+/// Whether `layer` is an adjustment layer (API 31).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_is_adjustment_layer(
+    canvas: *const MpCanvas,
+    layer: u64,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        unsafe { canvas_ref(canvas) }
+            .is_some_and(|c| c.canvas.layers().iter().any(|l| l.id == layer && l.adjust))
+    })
+}
+
+/// Makes an empty layer an adjustment layer, or changes its adjustment
+/// (API 31): `kind` and `n` values as `mpaint_core::adjust::to_parts`
+/// gives them (1 hue/saturation/lightness, 2 brightness/contrast, 3 levels,
+/// 4 curve x,y pairs, 5 colour balance, 6 gradient map, 7 invert, 8
+/// posterize); `kind` 0 makes it a plain layer. With `record`, an undo step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_adjustment(
+    canvas: *const MpCanvas,
+    layer: u64,
+    kind: u32,
+    values: *const f32,
+    n: usize,
+    record: bool,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        if kind == 0 {
+            c.canvas.set_adjustment(layer, None, record);
+            return true;
+        }
+        let vals: &[f32] = if values.is_null() || n == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller gives `n` readable floats.
+            unsafe { std::slice::from_raw_parts(values, n.min(255)) }
+        };
+        match u8::try_from(kind)
+            .ok()
+            .and_then(|k| mpaint::adjust::from_parts(k, vals))
+        {
+            Some(f) => {
+                c.canvas.set_adjustment(layer, Some(f), record);
+                true
+            }
+            None => {
+                set_error("not an adjustment");
+                false
+            }
+        }
+    })
+}
+
+/// An adjustment layer's kind (0 for any other layer), after queued work
+/// is done (API 31); its values go into `out` (up to `cap`), and how many
+/// there are into `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_adjustment(
+    canvas: *const MpCanvas,
+    layer: u64,
+    out: *mut f32,
+    cap: usize,
+    n: *mut usize,
+) -> u32 {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return 0;
+        };
+        let Some((kind, vals)) = c
+            .canvas
+            .adjustment(layer)
+            .and_then(|f| mpaint::adjust::to_parts(&f))
+        else {
+            return 0;
+        };
+        if !n.is_null() {
+            // SAFETY: the caller gives a writable size.
+            unsafe { *n = vals.len() };
+        }
+        if !out.is_null() && cap >= vals.len() {
+            // SAFETY: the caller gives `cap` writable floats.
+            unsafe { std::slice::from_raw_parts_mut(out, vals.len()) }.copy_from_slice(&vals);
+        }
+        u32::from(kind)
+    })
+}
+
 /// Changes strokes of a stroke layer and draws it again, as one undo step
 /// (API 30). `ids` are stroke numbers from the bottom, 0 first. `p` holds 8
 /// numbers whose meaning depends on `kind`:
@@ -2515,7 +2608,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 98] = [
+    let list: [*const c_void; 101] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2614,6 +2707,9 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_export_layers as *const c_void,
         mpaint_canvas_set_brush_tip as *const c_void,
         mpaint_import_brushes as *const c_void,
+        mpaint_canvas_is_adjustment_layer as *const c_void,
+        mpaint_canvas_set_adjustment as *const c_void,
+        mpaint_canvas_adjustment as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2683,7 +2779,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 98);
+        assert_eq!(mpaint_symbols(), 101);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

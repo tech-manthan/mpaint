@@ -28,6 +28,7 @@ pub use canvas::{
     Canvas, CanvasSpec, CanvasStats, DEFAULT_PREDICTION_MS, FrameCallback, LiquifyMove, SelectMode,
     Target,
 };
+pub use mpaint_core::adjust;
 pub use mpaint_core::selection::{CombineMode, Selection, SelectionBounds};
 pub use mpaint_core::{
     BlendMode, Brush, BrushPreset, Color, Dab, Edit, Filter, Gradient, GradientKind, GuideKind,

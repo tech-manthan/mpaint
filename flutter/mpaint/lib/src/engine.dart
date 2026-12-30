@@ -1,5 +1,6 @@
 import 'dart:convert' show utf8;
 import 'dart:ffi' hide Size;
+import 'dart:ffi' as ffi show Size;
 import 'dart:io' show Directory, File;
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -544,6 +545,7 @@ class MPaintCanvas {
               mask: out.ref.mask,
               group: out.ref.group,
               strokes: _n.isStrokeLayer(handle, out.ref.id),
+              adjust: _n.isAdjustmentLayer(handle, out.ref.id),
             ),
       ];
     } finally {
@@ -842,6 +844,55 @@ class MPaintCanvas {
   int addLayer({int index = 1 << 30}) {
     _check();
     return _n.addLayer(handle, index.clamp(0, 1 << 30));
+  }
+
+  /// Adds an adjustment layer at [index] (top by default) that changes the
+  /// colours of everything below it, and returns its id. Undoable.
+  int addAdjustmentLayer(MPaintAdjustment adjustment, {int index = 1 << 30}) {
+    final id = addLayer(index: index);
+    setAdjustment(id, adjustment, record: false);
+    return id;
+  }
+
+  /// Changes an adjustment layer's colour change (an empty layer becomes
+  /// one), or with null makes it a plain layer. Shown at once; with
+  /// [record] it is an undo step, so send a slider's steps without it and
+  /// the last one with it.
+  void setAdjustment(int layer, MPaintAdjustment? adjustment, {bool record = true}) {
+    _check();
+    if (adjustment == null) {
+      _n.setAdjustment(handle, layer, 0, nullptr, 0, record);
+      return;
+    }
+    final v = adjustment.values;
+    final p = calloc<Float>(v.isEmpty ? 1 : v.length);
+    try {
+      for (var i = 0; i < v.length; i++) {
+        p[i] = v[i];
+      }
+      if (!_n.setAdjustment(handle, layer, adjustment.kind.id, p, v.length, record)) {
+        throw MPaintException(_n.error);
+      }
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  /// An adjustment layer's colour change, or null for any other layer.
+  MPaintAdjustment? adjustment(int layer) {
+    _check();
+    final out = calloc<Float>(256);
+    final n = calloc<ffi.Size>();
+    try {
+      final kind = _n.adjustment(handle, layer, out, 256, n);
+      final k = MPaintAdjustKind.values.where((e) => e.id == kind).firstOrNull;
+      if (k == null) return null;
+      return MPaintAdjustment(k, [for (var i = 0; i < n.value; i++) out[i]]);
+    } finally {
+      calloc
+        ..free(out)
+        ..free(n);
+    }
   }
 
   /// Removes a layer. Undoable. The last layer stays.

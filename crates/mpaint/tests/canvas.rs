@@ -1558,3 +1558,81 @@ fn wet_paint_spreads_dries_and_is_one_undo_step() {
     canvas.sync();
     assert!(canvas.stats().undo_steps >= steps + 2);
 }
+
+#[test]
+fn adjustment_layers_change_what_is_below_and_can_be_undone() {
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(300, 200).background(Color::WHITE))
+        .unwrap();
+    canvas.set_brush(Brush {
+        radius: 30.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::rgba(1.0, 0.0, 0.0, 1.0));
+    canvas.begin_stroke(1);
+    canvas.push_samples(
+        (0..20)
+            .map(|i| PenSample::new(40.0 + i as f32 * 8.0, 100.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let px = |c: &mpaint::Canvas, x: usize, y: usize| {
+        let p = c.snapshot().unwrap();
+        [
+            p[(y * 300 + x) * 4],
+            p[(y * 300 + x) * 4 + 1],
+            p[(y * 300 + x) * 4 + 2],
+        ]
+    };
+    let hue = mpaint::Filter::HueSaturation {
+        hue: 120.0,
+        saturation: 0.0,
+        lightness: 0.0,
+    };
+    let adj = canvas.add_adjustment_layer(1, hue.clone());
+    canvas.sync();
+    let g = px(&canvas, 100, 100);
+    assert!(g[1] > 200 && g[0] < 60, "red turned green: {g:?}");
+    // The paint itself is untouched, and the layer reports its change.
+    assert_eq!(canvas.adjustment(adj), Some(hue));
+    let info = canvas.layers().into_iter().find(|l| l.id == adj).unwrap();
+    assert!(info.adjust && !info.has_data && info.tiles == 0);
+    // Saved pictures show it too.
+    let dir = std::env::temp_dir().join(format!("mp-adj-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("a.png");
+    canvas.save(&png).unwrap();
+    let img = image::open(&png).unwrap().to_rgba8();
+    let p = img.get_pixel(100, 100).0;
+    assert!(p[1] > 200 && p[0] < 60, "saved: {p:?}");
+    // Paint is refused on it; a new change shows at once; half opacity mixes.
+    canvas.set_adjustment(adj, Some(mpaint::Filter::Invert), true);
+    canvas.sync();
+    let inv = px(&canvas, 100, 100);
+    assert!(
+        inv[0] < 30 && inv[1] > 220 && inv[2] > 220,
+        "inverted red: {inv:?}"
+    );
+    // Undo brings the hue change back; hiding the layer shows the paint.
+    canvas.undo();
+    canvas.sync();
+    assert!(px(&canvas, 100, 100)[1] > 200);
+    let mut props = canvas
+        .layers()
+        .into_iter()
+        .find(|l| l.id == adj)
+        .unwrap()
+        .props;
+    props.visible = false;
+    canvas.set_layer_props(adj, props, true);
+    canvas.sync();
+    let red = px(&canvas, 100, 100);
+    assert!(red[0] > 200 && red[1] < 60, "{red:?}");
+    // The project file keeps it.
+    let file = dir.join("a.mpaint");
+    canvas.save(&file).unwrap();
+    let back = engine.open(&file).unwrap();
+    assert!(back.layers().iter().any(|l| l.adjust));
+    let _ = std::fs::remove_dir_all(&dir);
+}

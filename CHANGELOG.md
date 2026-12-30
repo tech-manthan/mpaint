@@ -329,3 +329,13 @@ API; every change is listed here.
   `.brushset` (shape, name and spacing) and PNG or JPEG pictures. C API
   `mpaint_canvas_set_brush_tip`, `mpaint_import_brushes`; Dart
   `MPaintBrushTip`, `MPaintCanvas.setBrushTip`, `MPaintBrushImport.read`.
+- Adjustment layers (API 31): a layer whose data is a colour change
+  (`mpaint_core::adjust`: hue and saturation, brightness and contrast,
+  levels, curves, colour balance, gradient map, invert, posterize) applied
+  to everything below it as the picture is put together, through a 17³
+  look-up table on the GPU and the same table when flattening on the CPU.
+  Changeable and undoable without touching paint, masked by a layer mask,
+  kept in `.mpaint` files. `Canvas::set_adjustment`, `add_adjustment_layer`,
+  `adjustment`; C API `mpaint_canvas_set_adjustment`, `_adjustment`,
+  `_is_adjustment_layer`; Dart `MPaintAdjustment`, `MPaintLayer.adjust`.
+  PSD and OpenRaster files leave adjustment layers out.
