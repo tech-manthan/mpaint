@@ -36,16 +36,25 @@ pub struct GpuContext {
 impl GpuContext {
     /// Picks an adapter and opens a device. Blocks until the device is ready.
     ///
-    /// When the first choice can't open a device (an old or broken Vulkan
-    /// driver, for example) and OpenGL ES is allowed, it tries OpenGL ES
-    /// alone before giving up.
+    /// OpenGL ES is only a fallback: the other APIs are tried first, on
+    /// their own, and OpenGL ES alone only when none of them can open a
+    /// device (an old or broken Vulkan driver, for example). Setting up
+    /// OpenGL ES next to an app that draws with it too (Flutter on Linux)
+    /// can fail, so it isn't touched when it isn't needed.
     pub fn new(options: &GpuOptions) -> Result<Self, GpuError> {
         let open = |backends: wgpu::Backends| {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = backends;
             Self::with_instance(wgpu::Instance::new(desc), options, None)
         };
-        match open(options.backends) {
+        let first = if options.backends.contains(wgpu::Backends::GL)
+            && options.backends != wgpu::Backends::GL
+        {
+            options.backends - wgpu::Backends::GL
+        } else {
+            options.backends
+        };
+        match open(first) {
             Ok(ctx) => Ok(ctx),
             Err(first)
                 if options.backends.contains(wgpu::Backends::GL)
