@@ -163,6 +163,9 @@ int32_t mpaint_print_proof_cmyk(const MpPrintProof *proof, uint32_t rgb, float *
  * writes it when cap is big enough. */
 size_t mpaint_print_proof_tiff(const MpPrintProof *proof, const uint8_t *rgba, uint32_t width, uint32_t height,
                                uint32_t dpi, uint8_t *out, size_t cap);
+/* An .svg or .pdf with sharp lines: stroke layers as outlines, other layers
+ * as pictures (API 32); false on failure. */
+bool mpaint_canvas_export_vector(const MpCanvas *canvas, const char *path, size_t len, bool transparent);
 /* Every layer as its own see-through PNG in a zip (API 30); false on failure. */
 bool mpaint_canvas_export_layers(const MpCanvas *canvas, const char *path, size_t len);
 /* Fills close gaps in lines up to `pixels` wide (API 30); 0 is an ordinary fill. */

@@ -352,6 +352,11 @@ class Native {
             Bool Function(Pointer<Void>, Pointer<Utf8>, Size),
             bool Function(Pointer<Void>, Pointer<Utf8>, int)
           >('mpaint_canvas_export_layers'),
+      exportVector = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Pointer<Utf8>, Size, Bool),
+            bool Function(Pointer<Void>, Pointer<Utf8>, int, bool)
+          >('mpaint_canvas_export_vector'),
       setBrushTip = lib
           .lookupFunction<
             Bool Function(Pointer<Void>, Uint32, Uint32, Pointer<Uint8>, Size),
@@ -648,6 +653,7 @@ class Native {
   final bool Function(Pointer<Void>, int, int, Pointer<Float>, int, bool) setAdjustment;
   final int Function(Pointer<Void>, int, Pointer<Float>, int, Pointer<Size>) adjustment;
   final bool Function(Pointer<Void>, Pointer<Utf8>, int) exportLayers;
+  final bool Function(Pointer<Void>, Pointer<Utf8>, int, bool) exportVector;
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;
   final void Function(Pointer<Void>, Pointer<Utf8>, int) setAppNotes;

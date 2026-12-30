@@ -1636,3 +1636,85 @@ fn adjustment_layers_change_what_is_below_and_can_be_undone() {
     assert!(back.layers().iter().any(|l| l.adjust));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stroke_layers_export_as_sharp_svg_and_pdf() {
+    use mpaint::{Point, Symmetry, SymmetryKind};
+    let Some(engine) = engine() else { return };
+    let canvas = engine
+        .new_canvas(CanvasSpec::new(300, 200).background(Color::WHITE))
+        .unwrap();
+    // A painted layer below and a stroke layer on top.
+    let paint = canvas.layers()[0].id;
+    canvas.set_brush(Brush {
+        radius: 30.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::rgba(0.2, 0.5, 0.9, 1.0));
+    canvas.begin_stroke(paint);
+    canvas.push_samples(
+        (0..30)
+            .map(|i| PenSample::new(40.0 + i as f32 * 4.0, 140.0, 1.0))
+            .collect(),
+    );
+    canvas.end_stroke();
+    let lines = canvas.add_layer(1);
+    assert!(canvas.set_stroke_layer(lines, true));
+    canvas.set_brush(Brush {
+        radius: 5.0,
+        ..Brush::preset(BrushPreset::Ink)
+    });
+    canvas.set_color(Color::rgba(0.1, 0.1, 0.1, 1.0));
+    canvas.set_symmetry(Symmetry::new(
+        SymmetryKind::Vertical,
+        Point::new(150.0, 100.0),
+    ));
+    canvas.begin_stroke(lines);
+    canvas.push_samples(
+        (0..60)
+            .map(|i| {
+                let t = i as f32 / 59.0;
+                PenSample::new(
+                    30.0 + t * 100.0,
+                    40.0 + (t * 6.0).sin() * 25.0,
+                    0.2 + 0.8 * t,
+                )
+            })
+            .collect(),
+    );
+    canvas.end_stroke();
+    canvas.sync();
+    let dir = std::env::temp_dir().join(format!("mpaint-vector-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let svg = dir.join("drawing.svg");
+    let pdf = dir.join("drawing.pdf");
+    canvas.export_vector(&svg, false).unwrap();
+    canvas.export_vector(&pdf, false).unwrap();
+    let text = std::fs::read_to_string(&svg).unwrap();
+    // Two outlines for the line and its mirror, and the paint as a picture.
+    assert_eq!(text.matches("<path ").count(), 1);
+    let d = text
+        .split(" d=\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .unwrap();
+    assert_eq!(d.matches('Z').count(), 2, "line and mirrored copy");
+    assert!(text.contains("data:image/png;base64,"));
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+    assert!(canvas.export_vector(dir.join("x.png"), false).is_err());
+    if let Ok(keep) = std::env::var("MPAINT_KEEP_VECTOR") {
+        std::fs::copy(&svg, format!("{keep}/drawing.svg")).unwrap();
+        std::fs::copy(&pdf, format!("{keep}/drawing.pdf")).unwrap();
+        let px = canvas.snapshot().unwrap();
+        image::save_buffer(
+            format!("{keep}/drawing.png"),
+            &px,
+            300,
+            200,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

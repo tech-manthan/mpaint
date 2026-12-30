@@ -414,6 +414,30 @@ void main() {
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 
+  test('exports SVG and PDF with sharp lines', () async {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 200, height: 120, background: const Color(0xFFFFFFFF));
+    final layer = canvas.layers.first.id;
+    expect(canvas.setStrokeLayer(layer, true), isTrue);
+    canvas.setBrush(BrushSettings.preset(BrushPreset.ink).copyWith(radius: 4));
+    canvas.beginStroke(layer: layer);
+    canvas.pushSamples(
+      Float32List.fromList([
+        for (var i = 0; i < 20; i++) ...[20.0 + i * 8, 60, 1, 0, 0, i * 8.0, 0],
+      ]),
+    );
+    canvas.endStroke();
+    final dir = Directory.systemTemp.createTempSync('vec');
+    await canvas.exportVector('${dir.path}/a.svg');
+    await canvas.exportVector('${dir.path}/a.pdf', transparent: true);
+    expect(File('${dir.path}/a.svg').readAsStringSync(), contains('<path fill='));
+    expect(File('${dir.path}/a.pdf').readAsBytesSync().sublist(0, 4), [0x25, 0x50, 0x44, 0x46]);
+    await expectLater(canvas.exportVector('${dir.path}/a.png'), throwsA(isA<MPaintException>()));
+    dir.deleteSync(recursive: true);
+    canvas.dispose();
+    engine.dispose();
+  });
+
   test('print colour: built-in press profile, ink amounts and CMYK TIFFs', () async {
     final printer = await MPaintPrinter.load();
     expect(printer.builtIn, isTrue);

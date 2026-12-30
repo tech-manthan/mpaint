@@ -704,6 +704,28 @@ class MPaintCanvas {
     }
   }
 
+  /// Writes an `.svg` or `.pdf` with sharp lines: stroke layers become
+  /// outlines that stay crisp at any size, other layers go in as pictures.
+  /// With [transparent], the background colour is left out.
+  Future<void> exportVector(String path, {bool transparent = false}) async {
+    _check();
+    final address = handle.address;
+    _saving++;
+    try {
+      await Isolate.run(() {
+        final n = Native.instance;
+        final ok = n.withUtf8(
+          path,
+          (s, len) => n.exportVector(Pointer<Void>.fromAddress(address), s, len, transparent),
+        );
+        if (!ok) throw MPaintException(n.error);
+      });
+    } finally {
+      _saving--;
+      if (_saving == 0 && _disposeWhenSaved) _free();
+    }
+  }
+
   /// Shows only [frames] (an animation's frames), each with its opacity
   /// and onion-skin tint, instead of the visible layers. The layers don't
   /// change; null shows them as they are again.

@@ -835,6 +835,32 @@ impl Canvas {
         Ok(())
     }
 
+    /// Writes an `.svg` or a `.pdf` with sharp lines: stroke layers become
+    /// outlines that stay crisp at any size, other layers go in as
+    /// pictures. With `transparent`, the background colour is left out.
+    pub fn export_vector(&self, path: impl AsRef<Path>, transparent: bool) -> Result<(), Error> {
+        let path = path.as_ref();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if ext != "svg" && ext != "pdf" {
+            return Err(Error::UnknownFileType(path.display().to_string()));
+        }
+        let doc = self.document()?;
+        let bytes = if ext == "svg" {
+            mpaint_format::encode_svg(&doc, transparent)?
+        } else {
+            mpaint_format::encode_vector_pdf(&doc, transparent, 300)?
+        };
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        std::fs::write(&part, bytes)?;
+        std::fs::rename(&part, path)?;
+        Ok(())
+    }
+
     /// Saves the drawing by the path's extension: `.mpaint`, `.ora`, `.psd`,
     /// `.png`, `.jpg`, `.tif` or `.pdf` (the last two at 300 dots per inch). The render thread is busy only while tiles are read back;
     /// compressing and writing happen on the calling thread, so call this

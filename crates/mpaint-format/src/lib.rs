@@ -35,6 +35,7 @@ mod ora;
 mod project;
 mod psd;
 mod psd_read;
+mod vector_export;
 
 pub use animation::{AnimationFrame, animation_frames, encode_gif, write_jpeg_frames};
 pub use brushes::{
@@ -50,6 +51,7 @@ pub use ora::{load_openraster, save_openraster};
 pub use project::{PROJECT_VERSION, load_project, save_project};
 pub use psd::save_psd;
 pub use psd_read::load_psd;
+pub use vector_export::{encode_svg, encode_vector_pdf};
 
 /// Why a file could not be read or written.
 #[derive(Debug, thiserror::Error)]
