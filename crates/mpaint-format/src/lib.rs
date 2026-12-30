@@ -30,6 +30,7 @@ mod brushes;
 mod document;
 mod export;
 mod flatten;
+pub mod icc;
 mod ora;
 mod project;
 mod psd;

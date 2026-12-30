@@ -357,6 +357,33 @@ class Native {
             Bool Function(Pointer<Void>, Uint32, Uint32, Pointer<Uint8>, Size),
             bool Function(Pointer<Void>, int, int, Pointer<Uint8>, int)
           >('mpaint_canvas_set_brush_tip'),
+      printProofNew = lib
+          .lookupFunction<Pointer<Void> Function(Pointer<Uint8>, Size), Pointer<Void> Function(Pointer<Uint8>, int)>(
+            'mpaint_print_proof_new',
+          ),
+      printProofFree = lib.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+        'mpaint_print_proof_free',
+      ),
+      printProofName = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Pointer<Utf8>, Size),
+            int Function(Pointer<Void>, Pointer<Utf8>, int)
+          >('mpaint_print_proof_name'),
+      printProofApply = lib
+          .lookupFunction<
+            Float Function(Pointer<Void>, Pointer<Uint8>, Size, Pointer<Uint8>, Pointer<Uint8>),
+            double Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>)
+          >('mpaint_print_proof_apply'),
+      printProofCmyk = lib
+          .lookupFunction<
+            Int32 Function(Pointer<Void>, Uint32, Pointer<Float>),
+            int Function(Pointer<Void>, int, Pointer<Float>)
+          >('mpaint_print_proof_cmyk'),
+      printProofTiff = lib
+          .lookupFunction<
+            Size Function(Pointer<Void>, Pointer<Uint8>, Uint32, Uint32, Uint32, Pointer<Uint8>, Size),
+            int Function(Pointer<Void>, Pointer<Uint8>, int, int, int, Pointer<Uint8>, int)
+          >('mpaint_print_proof_tiff'),
       importBrushes = lib
           .lookupFunction<
             Size Function(Pointer<Uint8>, Size, Pointer<Uint8>, Size),
@@ -611,6 +638,12 @@ class Native {
   final void Function(Pointer<Void>, int) setFillGap;
   final bool Function(Pointer<Void>, int, int, Pointer<Uint8>, int) setBrushTip;
   final int Function(Pointer<Uint8>, int, Pointer<Uint8>, int) importBrushes;
+  final Pointer<Void> Function(Pointer<Uint8>, int) printProofNew;
+  final void Function(Pointer<Void>) printProofFree;
+  final int Function(Pointer<Void>, Pointer<Utf8>, int) printProofName;
+  final double Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>) printProofApply;
+  final int Function(Pointer<Void>, int, Pointer<Float>) printProofCmyk;
+  final int Function(Pointer<Void>, Pointer<Uint8>, int, int, int, Pointer<Uint8>, int) printProofTiff;
   final bool Function(Pointer<Void>, int) isAdjustmentLayer;
   final bool Function(Pointer<Void>, int, int, Pointer<Float>, int, bool) setAdjustment;
   final int Function(Pointer<Void>, int, Pointer<Float>, int, Pointer<Size>) adjustment;

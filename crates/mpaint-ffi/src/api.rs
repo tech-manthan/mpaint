@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    31
+    32
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -2605,10 +2605,179 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
     })
 }
 
+/// The last TIFF made and the picture it was made from.
+type LastTiff = ((usize, u32, u32, u32), Vec<u8>);
+
+/// A printer profile ready to preview and separate pictures (API 32).
+pub struct MpPrintProof {
+    proof: mpaint::format::icc::PrintProof,
+    last_tiff: Mutex<Option<LastTiff>>,
+}
+
+/// Reads a CMYK printer profile (`.icc`/`.icm`); null and 0 give the
+/// built-in coated-paper profile. Null on failure (see `mpaint_last_error`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_print_proof_new(icc: *const u8, len: usize) -> *mut MpPrintProof {
+    guard(std::ptr::null_mut(), || {
+        use mpaint::format::icc::{PrintProof, PrinterProfile};
+        let profile = if icc.is_null() || len == 0 {
+            PrinterProfile::built_in()
+        } else {
+            // SAFETY: the caller gives `len` readable bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(icc, len) };
+            match PrinterProfile::parse(bytes) {
+                Ok(p) => p,
+                Err(e) => {
+                    set_error(e.to_string());
+                    return std::ptr::null_mut();
+                }
+            }
+        };
+        Box::into_raw(Box::new(MpPrintProof {
+            proof: PrintProof::new(profile),
+            last_tiff: Mutex::new(None),
+        }))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_print_proof_free(p: *mut MpPrintProof) {
+    guard((), || {
+        if !p.is_null() {
+            // SAFETY: from mpaint_print_proof_new, freed once.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    })
+}
+
+/// The profile's name, UTF-8 with a closing NUL; returns its length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_print_proof_name(
+    p: *const MpPrintProof,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_print_proof_new or null.
+        let Some(p) = (unsafe { p.as_ref() }) else {
+            return 0;
+        };
+        copy_str(&p.proof.profile().name, buf, len)
+    })
+}
+
+/// How straight RGBA pixels may print: writes the printed look to
+/// `out_rgba` (same size) and 255 per pixel to `out_outside` (`len / 4`
+/// bytes, may be null) where the colour is outside what the press prints.
+/// Returns the share of visible pixels outside, or -1 on failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_print_proof_apply(
+    p: *const MpPrintProof,
+    rgba: *const u8,
+    len: usize,
+    out_rgba: *mut u8,
+    out_outside: *mut u8,
+) -> f32 {
+    guard(-1.0, || {
+        // SAFETY: pointer from mpaint_print_proof_new or null.
+        let Some(p) = (unsafe { p.as_ref() }) else {
+            return -1.0;
+        };
+        if rgba.is_null() || out_rgba.is_null() || !len.is_multiple_of(4) {
+            return -1.0;
+        }
+        // SAFETY: the caller gives `len` readable bytes.
+        let px = unsafe { std::slice::from_raw_parts(rgba, len) };
+        let r = p.proof.proof(px);
+        // SAFETY: the caller gives `len` writable bytes.
+        unsafe { std::slice::from_raw_parts_mut(out_rgba, len) }.copy_from_slice(&r.rgba);
+        if !out_outside.is_null() {
+            // SAFETY: the caller gives `len / 4` writable bytes.
+            unsafe { std::slice::from_raw_parts_mut(out_outside, len / 4) }
+                .copy_from_slice(&r.outside);
+        }
+        r.outside_share
+    })
+}
+
+/// Ink amounts (0..1, cyan magenta yellow black) for one sRGB colour into
+/// `out` (4 floats). Returns 1 when the colour is outside what the press
+/// prints, 0 when inside, -1 on failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_print_proof_cmyk(
+    p: *const MpPrintProof,
+    rgb: u32,
+    out: *mut f32,
+) -> i32 {
+    guard(-1, || {
+        // SAFETY: pointer from mpaint_print_proof_new or null.
+        let Some(p) = (unsafe { p.as_ref() }) else {
+            return -1;
+        };
+        let c = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+        if !out.is_null() {
+            // SAFETY: the caller gives 4 writable floats.
+            unsafe { std::slice::from_raw_parts_mut(out, 4) }.copy_from_slice(&p.proof.cmyk_of(c));
+        }
+        i32::from(p.proof.look_of(c).1)
+    })
+}
+
+/// A CMYK TIFF of straight RGBA pixels on white paper with the profile
+/// inside. Returns the file's size; it is written only when `cap` is big
+/// enough (call again with the same picture to get it without redoing it).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_print_proof_tiff(
+    p: *const MpPrintProof,
+    rgba: *const u8,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: pointer from mpaint_print_proof_new or null.
+        let Some(p) = (unsafe { p.as_ref() }) else {
+            return 0;
+        };
+        let len = width as usize * height as usize * 4;
+        if rgba.is_null() || len == 0 {
+            return 0;
+        }
+        let key = (rgba as usize, width, height, dpi);
+        let Ok(mut last) = p.last_tiff.lock() else {
+            return 0;
+        };
+        let file = match last.take() {
+            Some((k, f)) if k == key => f,
+            _ => {
+                // SAFETY: the caller gives width * height * 4 readable bytes.
+                let px = unsafe { std::slice::from_raw_parts(rgba, len) };
+                match p.proof.cmyk_tiff(px, width, height, dpi) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        set_error(e.to_string());
+                        return 0;
+                    }
+                }
+            }
+        };
+        let n = file.len();
+        if !out.is_null() && cap >= n {
+            // SAFETY: the caller gives `cap` writable bytes.
+            unsafe { std::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&file);
+        } else {
+            *last = Some((key, file));
+        }
+        n
+    })
+}
+
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 101] = [
+    let list: [*const c_void; 107] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2710,6 +2879,12 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_is_adjustment_layer as *const c_void,
         mpaint_canvas_set_adjustment as *const c_void,
         mpaint_canvas_adjustment as *const c_void,
+        mpaint_print_proof_new as *const c_void,
+        mpaint_print_proof_free as *const c_void,
+        mpaint_print_proof_name as *const c_void,
+        mpaint_print_proof_apply as *const c_void,
+        mpaint_print_proof_cmyk as *const c_void,
+        mpaint_print_proof_tiff as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2779,7 +2954,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 101);
+        assert_eq!(mpaint_symbols(), 107);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {
@@ -2814,5 +2989,35 @@ mod tests {
             },
             0
         );
+    }
+
+    #[test]
+    fn print_proofs_cross_the_c_api() {
+        unsafe {
+            let p = mpaint_print_proof_new(std::ptr::null(), 0);
+            assert!(!p.is_null());
+            let mut name = [0 as c_char; 64];
+            assert!(mpaint_print_proof_name(p, name.as_mut_ptr(), name.len()) > 5);
+            let px = [0u8, 255, 0, 255, 120, 110, 100, 255];
+            let mut out = [0u8; 8];
+            let mut off = [0u8; 2];
+            let share =
+                mpaint_print_proof_apply(p, px.as_ptr(), 8, out.as_mut_ptr(), off.as_mut_ptr());
+            assert!((share - 0.5).abs() < 1e-6);
+            assert_eq!(off, [255, 0]);
+            let mut ink = [0f32; 4];
+            assert_eq!(mpaint_print_proof_cmyk(p, 0x00FF_FFFF, ink.as_mut_ptr()), 0);
+            assert!(ink.iter().all(|v| *v < 0.03));
+            let n = mpaint_print_proof_tiff(p, px.as_ptr(), 2, 1, 300, std::ptr::null_mut(), 0);
+            assert!(n > 100);
+            let mut file = vec![0u8; n];
+            assert_eq!(
+                mpaint_print_proof_tiff(p, px.as_ptr(), 2, 1, 300, file.as_mut_ptr(), n),
+                n
+            );
+            assert_eq!(&file[..4], b"II*\0");
+            mpaint_print_proof_free(p);
+            assert!(mpaint_print_proof_new(b"nope".as_ptr(), 4).is_null());
+        }
     }
 }

@@ -414,6 +414,24 @@ void main() {
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 
+  test('print colour: built-in press profile, ink amounts and CMYK TIFFs', () async {
+    final printer = await MPaintPrinter.load();
+    expect(printer.builtIn, isTrue);
+    expect(printer.name, isNotEmpty);
+    final green = printer.inkOf(0x00FF00), dull = printer.inkOf(0x786E64);
+    expect(green.outside, isTrue);
+    expect(dull.outside, isFalse);
+    expect(printer.inkOf(0xFFFFFF).toString(), 'C 0 M 0 Y 0 K 0');
+    final px = Uint8List.fromList([0, 255, 0, 255, 120, 110, 100, 255]);
+    final look = await printer.proof(px);
+    expect(look.outside, [255, 0]);
+    expect(look.outsideShare, closeTo(0.5, 1e-6));
+    final tiff = await printer.cmykTiff(px, 2, 1);
+    expect(tiff.sublist(0, 4), [0x49, 0x49, 0x2A, 0]);
+    printer.dispose();
+    await expectLater(MPaintPrinter.load(Uint8List.fromList([1, 2, 3])), throwsA(isA<MPaintException>()));
+  });
+
   test('liquify and ruler guides', () {
     final engine = MPaintEngine.init();
     final canvas = engine.newCanvas(width: 120, height: 120);

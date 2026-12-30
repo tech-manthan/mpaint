@@ -144,6 +144,25 @@ bool mpaint_canvas_set_brush_tip(const MpCanvas *canvas, uint32_t width, uint32_
 /* Brush tips in an .abr, .brush, .brushset, PNG or JPEG (API 31): count, then per brush name length, name,
    spacing (f32, -1 none), width, height, tip bytes; little-endian. Returns the size; cap 0 asks for it. */
 size_t mpaint_import_brushes(const uint8_t *data, size_t len, uint8_t *out, size_t cap);
+
+/* Print colour (API 32). A CMYK printer profile ready to preview and
+ * separate pictures. mpaint_print_proof_new(NULL, 0) gives the built-in
+ * coated-paper profile; NULL on failure (see mpaint_last_error). */
+typedef struct MpPrintProof MpPrintProof;
+MpPrintProof *mpaint_print_proof_new(const uint8_t *icc, size_t len);
+void mpaint_print_proof_free(MpPrintProof *proof);
+size_t mpaint_print_proof_name(const MpPrintProof *proof, char *buf, size_t len);
+/* Printed look of straight RGBA into out_rgba; 255 per pixel in
+ * out_outside (may be NULL) where print can't show the colour. Returns the
+ * share of visible pixels outside, or -1. */
+float mpaint_print_proof_apply(const MpPrintProof *proof, const uint8_t *rgba, size_t len, uint8_t *out_rgba,
+                               uint8_t *out_outside);
+/* Inks (C, M, Y, K in 0..1) for 0x00RRGGBB into out[4]; 1 when outside print, 0 inside, -1 on failure. */
+int32_t mpaint_print_proof_cmyk(const MpPrintProof *proof, uint32_t rgb, float *out);
+/* CMYK TIFF on white paper with the profile inside; returns its size and
+ * writes it when cap is big enough. */
+size_t mpaint_print_proof_tiff(const MpPrintProof *proof, const uint8_t *rgba, uint32_t width, uint32_t height,
+                               uint32_t dpi, uint8_t *out, size_t cap);
 /* Every layer as its own see-through PNG in a zip (API 30); false on failure. */
 bool mpaint_canvas_export_layers(const MpCanvas *canvas, const char *path, size_t len);
 /* Fills close gaps in lines up to `pixels` wide (API 30); 0 is an ordinary fill. */

@@ -9,6 +9,7 @@ export 'src/brush_tip.dart';
 export 'src/canvas_view.dart';
 export 'src/engine.dart';
 export 'src/layers.dart';
+export 'src/print_color.dart';
 export 'src/samples.dart';
 export 'src/sound.dart';
 export 'src/timelapse.dart';
