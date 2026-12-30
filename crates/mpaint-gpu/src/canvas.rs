@@ -418,7 +418,12 @@ pub struct GpuCanvas {
     draw_buf: GrowBuffer,
     view_uniform: wgpu::Buffer,
     view_bind_group: wgpu::BindGroup,
-    stamp_bind_group: Option<((u64, u64), wgpu::BindGroup)>,
+    stamp_bind_group: Option<((u64, u64, u64), wgpu::BindGroup)>,
+    /// The picture tip of the stroke in progress as an R8 texture, or a
+    /// 1 x 1 stand-in, and which tip it is.
+    tip_view: wgpu::TextureView,
+    tip: Option<Arc<mpaint_core::Tip>>,
+    tip_generation: u64,
     /// The selection that limits painting, on the CPU and as an R8 texture
     /// the size of the canvas; `sel_view` is a 1 x 1 stand-in without one.
     selection: Option<Arc<Selection>>,
@@ -531,6 +536,9 @@ impl GpuCanvas {
             view_uniform,
             view_bind_group,
             stamp_bind_group: None,
+            tip_view: mask_texture(ctx, 1, 1, &[255]).1,
+            tip: None,
+            tip_generation: 0,
             selection: None,
             sel_texture: None,
             sel_view,
@@ -871,6 +879,7 @@ impl GpuCanvas {
                 1.0
             };
             self.stroke_grain = (0.0, 1.0);
+            self.tip = None;
         }
     }
 
@@ -884,6 +893,27 @@ impl GpuCanvas {
         self.dirty.extend(self.stroke.keys().copied());
     }
 
+    /// Sets a picture tip for the stroke in progress, or `None` for round.
+    /// Strokes start round; set it after `begin_stroke` or `begin_erase`.
+    pub fn set_stroke_tip(&mut self, ctx: &GpuContext, tip: Option<Arc<mpaint_core::Tip>>) {
+        let same = match (&self.tip, &tip) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let max = ctx.device.limits().max_texture_dimension_2d;
+        let tip = tip.filter(|t| t.width <= max && t.height <= max);
+        self.tip_view = match &tip {
+            Some(t) => mask_texture(ctx, t.width, t.height, &t.alpha).1,
+            None => mask_texture(ctx, 1, 1, &[255]).1,
+        };
+        self.tip = tip;
+        self.tip_generation += 1;
+    }
+
     /// Starts an eraser stroke on `layer`: dabs remove paint straight from
     /// the layer as they land.
     pub fn begin_erase(&mut self, layer: LayerId) {
@@ -893,6 +923,7 @@ impl GpuCanvas {
             self.erasing = true;
             self.stroke_opacity = 1.0;
             self.stroke_grain = (0.0, 1.0);
+            self.tip = None;
         }
     }
 
@@ -908,6 +939,7 @@ impl GpuCanvas {
             self.smudge_prev = None;
             self.stroke_opacity = 1.0;
             self.stroke_grain = (0.0, 1.0);
+            self.tip = None;
         }
     }
 
@@ -1143,7 +1175,7 @@ impl GpuCanvas {
             let (ox, oy) = tc.origin();
             let u = TileUniform {
                 origin: [ox as f32, oy as f32],
-                mask: [self.mask_on(), 0.0],
+                mask: [self.mask_on(), if self.tip.is_some() { 1.0 } else { 0.0 }],
             };
             uniforms.extend_from_slice(bytemuck::bytes_of(&u));
             uniforms.resize(uniforms.len().next_multiple_of(self.align as usize), 0);
@@ -1151,7 +1183,11 @@ impl GpuCanvas {
         }
         self.dab_buf.write(ctx, &dab_bytes);
         self.tile_uniforms.write(ctx, &uniforms);
-        let generation = (self.tile_uniforms.generation, self.sel_generation);
+        let generation = (
+            self.tile_uniforms.generation,
+            self.sel_generation,
+            self.tip_generation,
+        );
         if self
             .stamp_bind_group
             .as_ref()
@@ -1172,6 +1208,10 @@ impl GpuCanvas {
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&self.sel_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.tip_view),
                     },
                 ],
             });

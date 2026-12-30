@@ -50,7 +50,91 @@ pub fn tip_distance(dx: f32, dy: f32, angle: f32, roundness: f32) -> f32 {
     u.hypot(v / roundness.clamp(0.05, 1.0))
 }
 
+/// A brush tip picture: how much paint each texel lays down, 0 to 255, row
+/// by row. The tip is centred on the dab and sized so its square fits just
+/// inside the dab's circle (the longer side is the diameter over the square
+/// root of two), so it never reaches past the dab whichever way it turns.
+/// It is turned with the dab's angle and squashed by its roundness like a
+/// round tip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tip {
+    pub width: u32,
+    pub height: u32,
+    pub alpha: Vec<u8>,
+}
+
+impl Tip {
+    /// The largest tip side, in texels.
+    pub const MAX_SIDE: u32 = 512;
+
+    /// A tip, or `None` when the size is 0, over [`Tip::MAX_SIDE`] or doesn't
+    /// match the bytes.
+    pub fn new(width: u32, height: u32, alpha: Vec<u8>) -> Option<Tip> {
+        let ok = width > 0
+            && height > 0
+            && width <= Self::MAX_SIDE
+            && height <= Self::MAX_SIDE
+            && alpha.len() == (width * height) as usize;
+        ok.then_some(Tip {
+            width,
+            height,
+            alpha,
+        })
+    }
+
+    fn texel(&self, x: i64, y: i64) -> f32 {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return 0.0;
+        }
+        self.alpha
+            .get((y as usize) * self.width as usize + x as usize)
+            .map_or(0.0, |&a| f32::from(a) / 255.0)
+    }
+
+    /// The tip at (`u`, `v`), each -1 to 1 across the longer side, bilinear
+    /// between texel centres, 0 outside.
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        let side = self.width.max(self.height) as f32;
+        let px = (u * 0.5 + 0.5) * side - (side - self.width as f32) * 0.5 - 0.5;
+        let py = (v * 0.5 + 0.5) * side - (side - self.height as f32) * 0.5 - 0.5;
+        if !px.is_finite() || !py.is_finite() {
+            return 0.0;
+        }
+        let (x0, y0) = (px.floor(), py.floor());
+        let (fx, fy) = (px - x0, py - y0);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let a = self.texel(x0, y0) * (1.0 - fx) + self.texel(x0 + 1, y0) * fx;
+        let b = self.texel(x0, y0 + 1) * (1.0 - fx) + self.texel(x0 + 1, y0 + 1) * fx;
+        a * (1.0 - fy) + b * fy
+    }
+}
+
+/// Coverage of a pixel centre at offset (`dx`, `dy`) from a dab centre for
+/// a picture tip. The WGSL `tip_coverage` matches it.
+pub fn tip_coverage(tip: &Tip, dx: f32, dy: f32, radius: f32, angle: f32, roundness: f32) -> f32 {
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    let (s, c) = angle.sin_cos();
+    let u = dx * c + dy * s;
+    let v = (-dx * s + dy * c) / roundness.clamp(0.05, 1.0);
+    let k = std::f32::consts::SQRT_2 / radius;
+    tip.sample(u * k, v * k)
+}
+
 impl Dab {
+    /// Coverage of the pixel centre at (`px`, `py`) with a picture tip.
+    pub fn tip_coverage_at(&self, tip: &Tip, px: f32, py: f32) -> f32 {
+        tip_coverage(
+            tip,
+            px - self.x,
+            py - self.y,
+            self.radius,
+            self.angle,
+            self.roundness,
+        )
+    }
+
     /// Coverage of the pixel centre at canvas position (`px`, `py`).
     pub fn coverage_at(&self, px: f32, py: f32) -> f32 {
         coverage(
@@ -483,6 +567,7 @@ mod tests {
             spacing: 0.1,
             speed_size: 1.0,
             speed_flow: 1.0,
+            tip: None,
             size_pressure: crate::brush::PressureCurve::NONE,
             flow_pressure: crate::brush::PressureCurve::NONE,
             ..Brush::default()

@@ -5,6 +5,7 @@
 library;
 
 export 'src/brush.dart';
+export 'src/brush_tip.dart';
 export 'src/canvas_view.dart';
 export 'src/engine.dart';
 export 'src/layers.dart';

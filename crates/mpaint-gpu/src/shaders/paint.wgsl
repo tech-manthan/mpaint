@@ -11,13 +11,39 @@ const TILE: f32 = 256.0;
 
 struct TileUniform {
     origin: vec2<f32>,
-    // x: 1 when the selection below limits the dabs
+    // x: 1 when the selection below limits the dabs; y: 1 with a picture tip
     mask: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> tile: TileUniform;
 // The selection, one value per canvas pixel (1 x 1 when there is none).
 @group(0) @binding(1) var stamp_sel: texture_2d<f32>;
+// The picture tip (1 x 1 when the tip is round).
+@group(0) @binding(2) var stamp_tip: texture_2d<f32>;
+
+fn tip_texel(i: vec2<i32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(stamp_tip));
+    let inside = all(i >= vec2<i32>(0, 0)) && all(i < size);
+    let v = textureLoad(stamp_tip, clamp(i, vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0).r;
+    return select(0.0, v, inside);
+}
+
+// Same as mpaint_core::dab::tip_coverage.
+fn tip_coverage(d: vec2<f32>, radius: f32, angle: f32, roundness: f32) -> f32 {
+    let s = sin(angle);
+    let c = cos(angle);
+    let k = 1.41421356 / max(radius, 1e-6);
+    let u = (d.x * c + d.y * s) * k;
+    let v = ((-d.x * s + d.y * c) / clamp(roundness, 0.05, 1.0)) * k;
+    let dims = vec2<f32>(textureDimensions(stamp_tip));
+    let side = max(dims.x, dims.y);
+    let p = (vec2<f32>(u, v) * 0.5 + 0.5) * side - (side - dims) * 0.5 - 0.5;
+    let i0 = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let a = mix(tip_texel(i0), tip_texel(i0 + vec2<i32>(1, 0)), f.x);
+    let b = mix(tip_texel(i0 + vec2<i32>(0, 1)), tip_texel(i0 + vec2<i32>(1, 1)), f.x);
+    return select(0.0, mix(a, b, f.y), radius > 0.0);
+}
 
 // Same as mpaint_core::selection::Selection::amount: the pixel holding the
 // point, 0 outside the canvas, 1 everywhere when `on` is 0.
@@ -84,7 +110,9 @@ fn coverage(dist: f32, radius: f32, hardness: f32) -> f32 {
 fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
     let canvas = tile.origin + in.pos.xy;
     let d = tip_distance(canvas - in.center, in.shape.x, in.shape.y);
-    let c = coverage(d, in.radius_hardness.x, in.radius_hardness.y)
+    let round = coverage(d, in.radius_hardness.x, in.radius_hardness.y);
+    let picture = tip_coverage(canvas - in.center, in.radius_hardness.x, in.shape.x, in.shape.y);
+    let c = select(round, picture, tile.mask.y > 0.5)
         * sel_amount(stamp_sel, canvas, tile.mask.x);
     return in.color * c;
 }

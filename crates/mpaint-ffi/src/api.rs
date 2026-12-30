@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use mpaint::{
     BlendMode, Brush, BrushPreset, Canvas, CanvasSpec, Color, Edit, Engine, EngineConfig, Filter,
     FrameShow, Gradient, GradientKind, GuideKind, Guides, LayerProps, PenSample, Picture, Point,
-    PressureCurve, SelectMode, VectorEdit, ViewTransform, vector,
+    PressureCurve, SelectMode, Tip, VectorEdit, ViewTransform, vector,
 };
 
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    30
+    31
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -933,6 +933,7 @@ pub unsafe extern "C" fn mpaint_canvas_set_brush(
             saturation_jitter: 0.0,
             speed_size: 0.0,
             speed_flow: 0.0,
+            tip: None,
         });
     })
 }
@@ -1031,6 +1032,7 @@ impl From<&MpBrush> for Brush {
             saturation_jitter: b.saturation_jitter,
             speed_size: b.speed_size,
             speed_flow: b.speed_flow,
+            tip: None,
         }
     }
 }
@@ -1800,6 +1802,89 @@ pub unsafe extern "C" fn mpaint_canvas_liquify_end(canvas: *const MpCanvas, keep
     })
 }
 
+/// Gives this and later brushes a picture tip (API 31): `width` by
+/// `height` bytes of how much paint each texel lays down, row by row, each
+/// side at most 512. Null `alpha` goes back to the round tip.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_brush_tip(
+    canvas: *const MpCanvas,
+    width: u32,
+    height: u32,
+    alpha: *const u8,
+    len: usize,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        if alpha.is_null() {
+            c.canvas.set_brush_tip(None);
+            return true;
+        }
+        if len != (width as usize).saturating_mul(height as usize) {
+            set_error("tip size and bytes differ");
+            return false;
+        }
+        // SAFETY: the caller gives `len` readable bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(alpha, len) }.to_vec();
+        match Tip::new(width, height, bytes) {
+            Some(t) => {
+                c.canvas.set_brush_tip(Some(t));
+                true
+            }
+            None => {
+                set_error("bad tip size");
+                false
+            }
+        }
+    })
+}
+
+/// Reads the brush tips in a Photoshop `.abr`, a Procreate `.brush` or
+/// `.brushset`, or a PNG or JPEG (API 31). Writes into `out` (up to `cap`
+/// bytes) a list, little-endian: brush count (u32), then for each its name
+/// length (u32), name (UTF-8), spacing (f32, -1 when the file gives none),
+/// width and height (u32) and its tip bytes. Returns the whole answer's
+/// size, so `cap` 0 asks for the size, or 0 when the file holds no tips.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_import_brushes(
+    data: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    guard(0, || {
+        if data.is_null() {
+            return 0;
+        }
+        // SAFETY: the caller gives `len` readable bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        let brushes = match mpaint::format::import_brushes(bytes) {
+            Ok(b) => b,
+            Err(e) => {
+                set_error(e.to_string());
+                return 0;
+            }
+        };
+        let mut v: Vec<u8> = Vec::new();
+        v.extend_from_slice(&(brushes.len() as u32).to_le_bytes());
+        for b in &brushes {
+            v.extend_from_slice(&(b.name.len() as u32).to_le_bytes());
+            v.extend_from_slice(b.name.as_bytes());
+            v.extend_from_slice(&b.spacing.unwrap_or(-1.0).to_le_bytes());
+            v.extend_from_slice(&b.tip.width.to_le_bytes());
+            v.extend_from_slice(&b.tip.height.to_le_bytes());
+            v.extend_from_slice(&b.tip.alpha);
+        }
+        if !out.is_null() && cap >= v.len() {
+            // SAFETY: the caller gives `cap` writable bytes.
+            unsafe { std::slice::from_raw_parts_mut(out, v.len()) }.copy_from_slice(&v);
+        }
+        v.len()
+    })
+}
+
 /// The selection's edges as closed outlines (API 23), after queued work is
 /// done. Writes `[loops, n0, x, y, ..., n1, x, y, ...]` into `out` (up to
 /// `cap` floats) and returns how many floats the whole answer takes, so a
@@ -2430,7 +2515,7 @@ pub unsafe extern "C" fn mpaint_canvas_detach(canvas: *const MpCanvas) {
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 96] = [
+    let list: [*const c_void; 98] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2527,6 +2612,8 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_canvas_select_color_range as *const c_void,
         mpaint_canvas_set_fill_gap as *const c_void,
         mpaint_canvas_export_layers as *const c_void,
+        mpaint_canvas_set_brush_tip as *const c_void,
+        mpaint_import_brushes as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2596,7 +2683,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 96);
+        assert_eq!(mpaint_symbols(), 98);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

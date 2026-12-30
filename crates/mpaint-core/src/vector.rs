@@ -502,6 +502,37 @@ pub fn encode(strokes: &[VectorStroke]) -> Vec<u8> {
             out.push(p.kind as u8);
         }
     }
+    // Picture tips, after the strokes so older readers skip them: "TIPS",
+    // the distinct tips, then each stroke's tip number (u16::MAX for round).
+    if strokes.iter().any(|s| s.brush.tip.is_some()) {
+        let mut tips: Vec<&std::sync::Arc<crate::Tip>> = Vec::new();
+        let mut which = Vec::with_capacity(strokes.len());
+        for s in strokes {
+            which.push(match &s.brush.tip {
+                Some(t) => match tips
+                    .iter()
+                    .position(|o| std::sync::Arc::ptr_eq(o, t) || **o == *t)
+                {
+                    Some(i) => i as u16,
+                    None => {
+                        tips.push(t);
+                        (tips.len() - 1) as u16
+                    }
+                },
+                None => u16::MAX,
+            });
+        }
+        out.extend_from_slice(b"TIPS");
+        out.extend_from_slice(&(tips.len() as u32).to_le_bytes());
+        for t in &tips {
+            out.extend_from_slice(&t.width.to_le_bytes());
+            out.extend_from_slice(&t.height.to_le_bytes());
+            out.extend_from_slice(&t.alpha);
+        }
+        for w in which {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+    }
     out
 }
 
@@ -603,6 +634,22 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<VectorStroke>> {
             samples,
         });
     }
+    if r.take(4) == Some(b"TIPS".as_slice()) {
+        let n = r.u32()? as usize;
+        let mut tips = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let (w, h) = (r.u32()?, r.u32()?);
+            if w > crate::Tip::MAX_SIDE || h > crate::Tip::MAX_SIDE {
+                return None;
+            }
+            let alpha = r.take((w * h) as usize)?.to_vec();
+            tips.push(std::sync::Arc::new(crate::Tip::new(w, h, alpha)?));
+        }
+        for s in &mut strokes {
+            let i = u16::from_le_bytes(r.take(2)?.try_into().ok()?);
+            s.brush.tip = tips.get(usize::from(i)).cloned();
+        }
+    }
     Some(strokes)
 }
 
@@ -659,6 +706,21 @@ mod tests {
         assert_eq!(decode(&bytes[..bytes.len() - 3]), None);
         assert_eq!(decode(b"nope"), None);
         assert_eq!(decode(&encode(&[])).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn picture_tips_round_trip() {
+        let tip =
+            std::sync::Arc::new(crate::Tip::new(3, 2, vec![0, 128, 255, 10, 20, 30]).unwrap());
+        let mut a = line(0.0, 0.0, 100.0, 50.0);
+        a.brush.tip = Some(tip.clone());
+        let b = line(10.0, 10.0, 20.0, 90.0);
+        let mut c = line(5.0, 5.0, 6.0, 6.0);
+        c.brush.tip = Some(tip);
+        let back = decode(&encode(&[a.clone(), b, c])).unwrap();
+        assert_eq!(back[0].brush.tip, a.brush.tip);
+        assert_eq!(back[1].brush.tip, None);
+        assert!(back[2].brush.tip.is_some());
     }
 
     #[test]

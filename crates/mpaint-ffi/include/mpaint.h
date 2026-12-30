@@ -132,6 +132,12 @@ void mpaint_canvas_set_app_notes(const MpCanvas *canvas, const char *notes, size
 /* Colour range (API 30): every pixel of the tapped colour anywhere, soft-edged; arguments as select_wand. */
 void mpaint_canvas_select_color_range(const MpCanvas *canvas, uint64_t layer, float x, float y, uint32_t tolerance,
                                       bool all_layers, uint32_t mode);
+/* A picture tip for this and later brushes (API 31): width x height bytes, null alpha for round. */
+bool mpaint_canvas_set_brush_tip(const MpCanvas *canvas, uint32_t width, uint32_t height, const uint8_t *alpha,
+                                 size_t len);
+/* Brush tips in an .abr, .brush, .brushset, PNG or JPEG (API 31): count, then per brush name length, name,
+   spacing (f32, -1 none), width, height, tip bytes; little-endian. Returns the size; cap 0 asks for it. */
+size_t mpaint_import_brushes(const uint8_t *data, size_t len, uint8_t *out, size_t cap);
 /* Every layer as its own see-through PNG in a zip (API 30); false on failure. */
 bool mpaint_canvas_export_layers(const MpCanvas *canvas, const char *path, size_t len);
 /* Fills close gaps in lines up to `pixels` wide (API 30); 0 is an ordinary fill. */

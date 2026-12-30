@@ -137,6 +137,7 @@ impl StrokeMode {
 
 enum Command {
     SetBrush(Box<Brush>),
+    SetTip(Option<Arc<mpaint_core::Tip>>),
     SetColor(Color),
     BeginStroke(LayerId, StrokeMode),
     AddLayer(LayerId, usize),
@@ -372,6 +373,7 @@ impl Canvas {
             liquify: None,
             wet: None,
             fill_gap: 0,
+            tip: None,
             guides: Guides::default(),
             assist: None,
             pixels: None,
@@ -403,6 +405,12 @@ impl Canvas {
 
     pub fn set_brush(&self, brush: Brush) {
         self.send(Command::SetBrush(Box::new(brush.sanitized())));
+    }
+
+    /// Gives this and every later brush a picture tip, until set back to
+    /// `None` for round. A brush given with its own tip keeps that one.
+    pub fn set_brush_tip(&self, tip: Option<mpaint_core::Tip>) {
+        self.send(Command::SetTip(tip.map(Arc::new)));
     }
 
     pub fn set_color(&self, color: Color) {
@@ -1163,6 +1171,8 @@ struct Worker {
     wet: Option<(LayerId, WetPaint, Instant)>,
     /// Gaps in lines a fill closes, in pixels.
     fill_gap: u32,
+    /// The picture tip every brush gets, from `set_brush_tip`.
+    tip: Option<Arc<mpaint_core::Tip>>,
 }
 
 impl Worker {
@@ -1477,7 +1487,10 @@ impl Worker {
             return;
         }
         match mode {
-            StrokeMode::Erase => self.gpu.begin_erase(layer),
+            StrokeMode::Erase => {
+                self.gpu.begin_erase(layer);
+                self.gpu.set_stroke_tip(&self.ctx, self.brush.tip.clone());
+            }
             StrokeMode::Smudge => self.gpu.begin_smudge(layer),
             StrokeMode::Clone(dx, dy) => self.gpu.begin_clone(layer, [dx as f32, dy as f32]),
             StrokeMode::Wet(_) => {}
@@ -1485,6 +1498,7 @@ impl Worker {
                 self.gpu.begin_stroke(layer, self.brush.opacity);
                 self.gpu
                     .set_stroke_grain(self.brush.grain, self.brush.grain_scale);
+                self.gpu.set_stroke_tip(&self.ctx, self.brush.tip.clone());
             }
         }
         self.stroke = self.gpu.is_stroking().then(|| {
@@ -1610,6 +1624,7 @@ impl Worker {
             self.gpu
                 .set_stroke_grain(s.brush.grain, s.brush.grain_scale);
         }
+        self.gpu.set_stroke_tip(&self.ctx, s.brush.tip.clone());
         if !self.gpu.is_stroking() {
             return;
         }
@@ -1784,6 +1799,7 @@ impl Worker {
                 Command::Samples(..)
                 | Command::EndStroke
                 | Command::SetBrush(_)
+                | Command::SetTip(_)
                 | Command::SetColor(_)
                 | Command::SetView(_)
                 | Command::ResizeTarget(..)
@@ -1882,7 +1898,16 @@ impl Worker {
             self.flush_dabs();
         }
         match c {
-            Command::SetBrush(b) => self.brush = *b,
+            Command::SetBrush(b) => {
+                self.brush = *b;
+                if self.brush.tip.is_none() {
+                    self.brush.tip = self.tip.clone();
+                }
+            }
+            Command::SetTip(t) => {
+                self.brush.tip = t.clone();
+                self.tip = t;
+            }
             Command::SetColor(c) => self.color = c,
             Command::BeginStroke(layer, mode) => {
                 self.stroke_fed.clear();

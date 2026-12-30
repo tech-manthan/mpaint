@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'dart:convert';
 // Runs the real engine through the Dart bindings on a desktop host.
 // Build first: cargo build -p mpaint-ffi, then
@@ -662,4 +663,54 @@ void main() {
     c.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('a picture tip paints its own shape, and brush files import', () async {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 200, height: 120, background: const Color(0xFFFFFFFF));
+    // A hollow square tip: paint at the edges only.
+    const n = 32;
+    final a = Uint8List(n * n);
+    for (var y = 0; y < n; y++) {
+      for (var x = 0; x < n; x++) {
+        a[y * n + x] = (x < 4 || y < 4 || x >= n - 4 || y >= n - 4) ? 255 : 0;
+      }
+    }
+    final tip = MPaintBrushTip(n, n, a);
+    c.setBrushPreset(BrushPreset.ink);
+    c.setBrush(BrushSettings.preset(BrushPreset.ink).copyWith(radius: 40, smoothing: 0));
+    c.setBrushTip(tip);
+    expect(c.brushTip, tip);
+    c.color = const Color(0xFF000000);
+    c.beginStroke(layer: 1);
+    c.pushSamples(Float32List.fromList([100, 60, 1, 0, 0, 0, 0]));
+    c.endStroke();
+    final px = c.snapshot();
+    int r(int x, int y) => px[(y * 200 + x) * 4];
+    expect(r(100, 60), greaterThan(200), reason: 'the middle of a hollow tip stays empty');
+    expect(r(100 - 26, 60), lessThan(120), reason: 'its edge paints');
+    expect(MPaintBrushTip.fromJson(tip.toJson()), tip);
+    // Back to round: the middle paints.
+    c.setBrushTip(null);
+    c.beginStroke(layer: 1);
+    c.pushSamples(Float32List.fromList([40, 60, 1, 0, 0, 0, 0]));
+    c.endStroke();
+    expect(c.snapshot()[(60 * 200 + 40) * 4], lessThan(60));
+    // A black dot on white, as a PNG, becomes a tip.
+    final png = await _pngOf(20, 20);
+    final brushes = await MPaintBrushImport.read(png);
+    expect(brushes.single.tip.width, inInclusiveRange(1, 20));
+    await expectLater(MPaintBrushImport.read(Uint8List.fromList([1, 2, 3])), throwsA(isA<MPaintException>()));
+    c.dispose();
+    engine.dispose();
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+}
+
+Future<Uint8List> _pngOf(int w, int h) async {
+  final rec = ui.PictureRecorder();
+  final canvas = ui.Canvas(rec);
+  canvas.drawRect(ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), ui.Paint()..color = const Color(0xFFFFFFFF));
+  canvas.drawCircle(ui.Offset(w / 2, h / 2), w / 4, ui.Paint()..color = const Color(0xFF000000));
+  final img = await rec.endRecording().toImage(w, h);
+  final data = await img.toByteData(format: ui.ImageByteFormat.png);
+  return data!.buffer.asUint8List();
 }

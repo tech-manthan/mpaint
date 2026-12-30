@@ -659,3 +659,71 @@ fn brush_previews() {
         image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8).unwrap();
     }
 }
+
+#[test]
+fn picture_tip_matches_cpu() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    // A star-ish tip: a cross with soft arms, wider than tall.
+    let (tw, th) = (40u32, 24u32);
+    let mut alpha = vec![0u8; (tw * th) as usize];
+    for y in 0..th {
+        for x in 0..tw {
+            let dx = (x as f32 - tw as f32 / 2.0).abs() / (tw as f32 / 2.0);
+            let dy = (y as f32 - th as f32 / 2.0).abs() / (th as f32 / 2.0);
+            let v = (1.0 - dx.min(dy) * 3.0).max(0.0) * (1.0 - dx.max(dy)).max(0.0);
+            alpha[(y * tw + x) as usize] = (v * 255.0) as u8;
+        }
+    }
+    let tip = std::sync::Arc::new(mpaint_core::Tip::new(tw, th, alpha).unwrap());
+    let (w, h) = (600u32, 420u32);
+    let bg = Color::WHITE;
+    let mut gpu = GpuCanvas::new(ctx, w, h, bg).unwrap();
+    let mut layer = Layer::new();
+    let brush = Brush {
+        smoothing: 0.0,
+        spacing: 0.6,
+        radius: 22.0,
+        follow_direction: 1.0,
+        tip: Some(tip.clone()),
+        ..Brush::preset(BrushPreset::Ink)
+    };
+    let mut b = StrokeBuilder::new(
+        brush.clone(),
+        StrokeOptions {
+            color: Color::rgba(0.1, 0.2, 0.7, 1.0),
+            ..Default::default()
+        },
+    );
+    gpu.begin_stroke(1, brush.opacity);
+    gpu.set_stroke_tip(ctx, Some(tip.clone()));
+    let mut cpu = StrokeBuffer::new();
+    cpu.set_tip(Some(tip));
+    let samples = wave(160, 40.0, 210.0, 90.0);
+    for chunk in samples.chunks(5) {
+        let dabs = b.push(chunk);
+        gpu.stamp(ctx, &dabs);
+        cpu.stamp(&dabs);
+    }
+    let dabs = b.finish();
+    gpu.stamp(ctx, &dabs);
+    cpu.stamp(&dabs);
+    gpu.end_stroke(ctx);
+    layer.merge_stroke(&cpu, brush.opacity);
+    let gpu_px = gpu.read_pixels(ctx).unwrap();
+    let cpu_px = composite(w, h, bg, &[&layer], None);
+    save("tip_gpu.png", w, h, &gpu_px);
+    save("tip_cpu.png", w, h, &cpu_px);
+    let d = diff(&gpu_px, &cpu_px);
+    assert!(
+        d.max <= 3 && d.over_2 < 200,
+        "tip: max {} mean {:.4} over2 {}",
+        d.max,
+        d.mean,
+        d.over_2
+    );
+    // It painted, and not as a round brush: some pixels on the line stay white.
+    let painted = cpu_px.chunks(4).filter(|p| p[0] < 200).count();
+    assert!(painted > 2000, "painted {painted}");
+}

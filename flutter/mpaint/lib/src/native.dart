@@ -352,6 +352,16 @@ class Native {
             Bool Function(Pointer<Void>, Pointer<Utf8>, Size),
             bool Function(Pointer<Void>, Pointer<Utf8>, int)
           >('mpaint_canvas_export_layers'),
+      setBrushTip = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Uint32, Uint32, Pointer<Uint8>, Size),
+            bool Function(Pointer<Void>, int, int, Pointer<Uint8>, int)
+          >('mpaint_canvas_set_brush_tip'),
+      importBrushes = lib
+          .lookupFunction<
+            Size Function(Pointer<Uint8>, Size, Pointer<Uint8>, Size),
+            int Function(Pointer<Uint8>, int, Pointer<Uint8>, int)
+          >('mpaint_import_brushes'),
       setFillGap = lib.lookupFunction<Void Function(Pointer<Void>, Uint32), void Function(Pointer<Void>, int)>(
         'mpaint_canvas_set_fill_gap',
       ),
@@ -586,6 +596,8 @@ class Native {
   final void Function(Pointer<Void>, int, double) beginWet;
   final void Function(Pointer<Void>, int, double, double, int, bool, int) selectColorRange;
   final void Function(Pointer<Void>, int) setFillGap;
+  final bool Function(Pointer<Void>, int, int, Pointer<Uint8>, int) setBrushTip;
+  final int Function(Pointer<Uint8>, int, Pointer<Uint8>, int) importBrushes;
   final bool Function(Pointer<Void>, Pointer<Utf8>, int) exportLayers;
   final void Function(Pointer<Void>, bool) setWrap;
   final int Function(Pointer<Void>, Pointer<Utf8>, int) appNotes;

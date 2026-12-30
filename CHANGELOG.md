@@ -321,3 +321,11 @@ API; every change is listed here.
   `mpaint_canvas_export_layers`, Dart `MPaintCanvas.exportLayers`).
 - `MPaintCanvasView` can mirror the view left to right (`flipView`,
   `flipped`); only the screen changes, and a fit keeps the mirror.
+- Picture brush tips (API 31): `mpaint_core::Tip`, `Brush::tip`,
+  `Canvas::set_brush_tip`; the GPU and CPU renderers paint the same pixels.
+  Stroke layers keep each stroke's tip, also in saved files.
+- Brush import: `mpaint_format::import_brushes` reads Photoshop `.abr`
+  sampled brushes (versions 1, 2, 6 and 10), Procreate `.brush` and
+  `.brushset` (shape, name and spacing) and PNG or JPEG pictures. C API
+  `mpaint_canvas_set_brush_tip`, `mpaint_import_brushes`; Dart
+  `MPaintBrushTip`, `MPaintCanvas.setBrushTip`, `MPaintBrushImport.read`.

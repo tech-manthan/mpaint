@@ -51,7 +51,7 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct TileUniform {
     pub origin: [f32; 2],
-    /// 1 when a selection limits the dabs, then unused.
+    /// 1 when a selection limits the dabs, then 1 when the picture tip is on.
     pub mask: [f32; 2],
 }
 
@@ -174,6 +174,7 @@ impl Pipelines {
             entries: &[
                 uniform_entry(0, true, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture_2d_entry(1),
+                texture_2d_entry(2),
             ],
         });
         let stamp_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

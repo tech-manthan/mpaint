@@ -9,6 +9,7 @@ import 'dart:ui' show Color, Offset, Rect, Size;
 import 'package:ffi/ffi.dart';
 
 import 'brush.dart';
+import 'brush_tip.dart';
 import 'layers.dart';
 import 'native.dart';
 import 'samples.dart';
@@ -455,6 +456,29 @@ class MPaintCanvas {
   void setBrushPreset(BrushPreset preset) {
     _check();
     _n.setBrushPreset(handle, preset.id);
+  }
+
+  MPaintBrushTip? _tip;
+
+  /// The picture tip every brush uses, or null for round.
+  MPaintBrushTip? get brushTip => _tip;
+
+  /// Gives this and later brushes a picture tip, or null for round.
+  void setBrushTip(MPaintBrushTip? tip) {
+    _check();
+    if (tip == _tip) return;
+    _tip = tip;
+    if (tip == null) {
+      _n.setBrushTip(handle, 0, 0, nullptr, 0);
+      return;
+    }
+    final p = calloc<Uint8>(tip.alpha.length);
+    try {
+      p.asTypedList(tip.alpha.length).setAll(0, tip.alpha);
+      if (!_n.setBrushTip(handle, tip.width, tip.height, p, tip.alpha.length)) throw MPaintException(_n.error);
+    } finally {
+      calloc.free(p);
+    }
   }
 
   void setBrush(BrushSettings b) {

@@ -32,7 +32,7 @@ pub use mpaint_core::selection::{CombineMode, Selection, SelectionBounds};
 pub use mpaint_core::{
     BlendMode, Brush, BrushPreset, Color, Dab, Edit, Filter, Gradient, GradientKind, GuideKind,
     Guides, LiquifyMode, PenSample, Picture, Point, PointerKind, PressureCurve, Rect, Shape,
-    Symmetry, SymmetryKind, VectorEdit, VectorStroke, ViewTransform, vector,
+    Symmetry, SymmetryKind, Tip, VectorEdit, VectorStroke, ViewTransform, vector,
 };
 pub use mpaint_format::{self as format, Document, FileKind, FormatError, GroupData, LayerData};
 pub use mpaint_gpu::{FrameShow, GpuOptions, LayerId, LayerInfo, LayerProps, wgpu};

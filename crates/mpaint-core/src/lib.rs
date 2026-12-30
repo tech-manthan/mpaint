@@ -46,7 +46,7 @@ pub mod wet;
 pub use blend::BlendMode;
 pub use brush::{Brush, BrushCategory, BrushPreset, PressureCurve};
 pub use color::Color;
-pub use dab::{Dab, DabGenerator};
+pub use dab::{Dab, DabGenerator, Tip};
 pub use filter::{Edit, Filter, Gradient, GradientKind, Picture};
 pub use geom::{Point, Rect};
 pub use guide::{Assist, GuideKind, Guides};

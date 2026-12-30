@@ -26,6 +26,7 @@
 )]
 
 mod animation;
+mod brushes;
 mod document;
 mod export;
 mod flatten;
@@ -35,6 +36,9 @@ mod psd;
 mod psd_read;
 
 pub use animation::{AnimationFrame, animation_frames, encode_gif, write_jpeg_frames};
+pub use brushes::{
+    IMPORT_TIP_SIDE, ImportedBrush, import_brushes, read_abr, read_procreate, tip_from_picture,
+};
 pub use document::{
     Document, GroupData, LayerData, MAX_APP_NOTES, MAX_LAYERS, MAX_SIDE, MAX_STROKE_BYTES,
     TILE_BYTES,

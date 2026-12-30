@@ -36,6 +36,8 @@ pub struct StrokeBuffer {
     grain: (f32, f32),
     /// Painting happens only inside this, when set.
     selection: Option<std::sync::Arc<Selection>>,
+    /// A picture tip in place of the round one.
+    tip: Option<std::sync::Arc<mpaint_core::Tip>>,
 }
 
 impl StrokeBuffer {
@@ -76,6 +78,11 @@ impl StrokeBuffer {
         self.tiles.iter()
     }
 
+    /// Sets a picture tip for the dabs that follow, or `None` for round.
+    pub fn set_tip(&mut self, tip: Option<std::sync::Arc<mpaint_core::Tip>>) {
+        self.tip = tip;
+    }
+
     /// Stamps dabs in order with premultiplied "over".
     pub fn stamp(&mut self, dabs: &[Dab]) {
         for dab in dabs {
@@ -85,7 +92,13 @@ impl StrokeBuffer {
                     .tiles
                     .entry(tc)
                     .or_insert_with(|| vec![[0.0; 4]; TILE_PIXELS]);
-                stamp_into(tile, tc, dab, self.selection.as_deref());
+                stamp_into(
+                    tile,
+                    tc,
+                    dab,
+                    self.selection.as_deref(),
+                    self.tip.as_deref(),
+                );
             }
         }
     }
@@ -103,7 +116,13 @@ impl StrokeBuffer {
     }
 }
 
-fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab, sel: Option<&Selection>) {
+fn stamp_into(
+    tile: &mut [[f32; 4]],
+    tc: TileCoord,
+    dab: &Dab,
+    sel: Option<&Selection>,
+    tip: Option<&mpaint_core::Tip>,
+) {
     let (ox, oy) = tc.origin();
     let r = dab.bounds().intersect(&tc.rect());
     if r.is_empty() {
@@ -118,7 +137,11 @@ fn stamp_into(tile: &mut [[f32; 4]], tc: TileCoord, dab: &Dab, sel: Option<&Sele
         let cy = (oy + ly) as f32 + 0.5;
         for lx in x0..x1 {
             let cx = (ox + lx) as f32 + 0.5;
-            let c = dab.coverage_at(cx, cy) * sel.map_or(1.0, |m| m.amount(cx, cy));
+            let shape = match tip {
+                Some(t) => dab.tip_coverage_at(t, cx, cy),
+                None => dab.coverage_at(cx, cy),
+            };
+            let c = shape * sel.map_or(1.0, |m| m.amount(cx, cy));
             if c <= 0.0 {
                 continue;
             }
