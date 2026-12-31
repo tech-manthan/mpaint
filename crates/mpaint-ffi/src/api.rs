@@ -1926,6 +1926,18 @@ pub unsafe extern "C" fn mpaint_canvas_liquify_end(canvas: *const MpCanvas, keep
     })
 }
 
+/// Shows drawing pixels as sharp squares when zoomed in (API 33), for
+/// pixel art.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_set_pixel_view(canvas: *const MpCanvas, on: bool) {
+    guard((), || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        if let Some(c) = unsafe { canvas_ref(canvas) } {
+            c.canvas.set_pixel_view(on);
+        }
+    })
+}
+
 /// Replaces a liquify in progress with a whole-layer warp (API 33).
 /// `kind` 0 is a mesh of `cols` by `rows` points: `values` holds the box
 /// `x0, y0, x1, y1`, then each point's `x, y`, row by row. `kind` 1 is
@@ -2875,7 +2887,7 @@ pub unsafe extern "C" fn mpaint_print_proof_tiff(
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 109] = [
+    let list: [*const c_void; 110] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2985,6 +2997,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_print_proof_tiff as *const c_void,
         mpaint_canvas_export_vector as *const c_void,
         mpaint_canvas_liquify_warp as *const c_void,
+        mpaint_canvas_set_pixel_view as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -3054,7 +3067,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 109);
+        assert_eq!(mpaint_symbols(), 110);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

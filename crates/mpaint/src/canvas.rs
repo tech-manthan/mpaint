@@ -159,6 +159,7 @@ enum Command {
     SetView(ViewTransform),
     ResizeTarget(u32, u32),
     SetDesk(Color),
+    SetPixelView(bool),
     SetPrediction(f32),
     SetMemoryBudget(u64),
     SnapShape(Sender<u32>),
@@ -678,6 +679,12 @@ impl Canvas {
 
     pub fn redraw(&self) {
         self.send(Command::Redraw);
+    }
+
+    /// Shows every drawing pixel as a sharp square when zoomed in, for pixel
+    /// art. Only the screen changes.
+    pub fn set_pixel_view(&self, on: bool) {
+        self.send(Command::SetPixelView(on));
     }
 
     /// Copies the latest frame of a [`Target::Pixels`] target into `dst`
@@ -2263,6 +2270,10 @@ impl Worker {
             }
             Command::SetDesk(c) => {
                 self.gpu.set_desk_color(c);
+                self.dirty = true;
+            }
+            Command::SetPixelView(on) => {
+                self.gpu.set_pixel_view(on);
                 self.dirty = true;
             }
             Command::Redraw => self.dirty = true,

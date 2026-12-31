@@ -1493,6 +1493,17 @@ class MPaintCanvas {
     _n.liquify(handle, at.dx, at.dy, delta.dx, delta.dy, radius, strength, mode.index);
   }
 
+  bool _pixelView = false;
+
+  /// Shows every drawing pixel as a sharp square when zoomed in, for pixel
+  /// art. Only the screen changes.
+  bool get pixelView => _pixelView;
+  set pixelView(bool on) {
+    _check();
+    _pixelView = on;
+    _n.setPixelView(handle, on);
+  }
+
   bool _warp(int kind, int cols, int rows, List<double> values) {
     _check();
     final p = calloc<Float>(values.isEmpty ? 1 : values.length);

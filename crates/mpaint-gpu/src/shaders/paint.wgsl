@@ -269,7 +269,7 @@ struct ViewUniform {
 struct TileDrawIn {
     // canvas rect x0, y0, x1, y1
     @location(0) rect: vec4<f32>,
-    // array layer, opacity, solid (1) or texture (0), unused
+    // array layer, opacity, solid (1) or texture (0), sharp pixels (1)
     @location(1) params: vec4<f32>,
     // UV extent of the tile part drawn (less than 1 on the canvas edge)
     @location(2) uv: vec4<f32>,
@@ -303,6 +303,11 @@ fn vs_display(@builtin(vertex_index) vi: u32, t: TileDrawIn) -> DisplayOut {
 
 @fragment
 fn fs_display(in: DisplayOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(page, page_sampler, in.uv, i32(in.params.x));
+    // Pixel view: every screen pixel takes its drawing pixel whole, so
+    // pixel art stays sharp when zoomed in.
+    let dims = vec2<f32>(textureDimensions(page));
+    let snapped = (floor(in.uv * dims) + 0.5) / dims;
+    let uv = select(in.uv, snapped, vec2<bool>(in.params.w > 0.5));
+    let texel = textureSample(page, page_sampler, uv, i32(in.params.x));
     return select(texel * in.params.y, in.color, in.params.z > 0.5);
 }

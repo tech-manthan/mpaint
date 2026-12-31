@@ -147,6 +147,8 @@ bool mpaint_canvas_set_brush_tip(const MpCanvas *canvas, uint32_t width, uint32_
    spacing (f32, -1 none), width, height, tip bytes; little-endian. Returns the size; cap 0 asks for it. */
 size_t mpaint_import_brushes(const uint8_t *data, size_t len, uint8_t *out, size_t cap);
 
+/* Sharp pixel squares when zoomed in, for pixel art (API 33). */
+void mpaint_canvas_set_pixel_view(const MpCanvas *canvas, bool on);
 /* Whole-layer warp during a liquify (API 33). kind 0: mesh of cols x rows
  * points, values = x0, y0, x1, y1, then x, y per point row by row.
  * kind 1: cols pins, values = start x, y per pin, then end x, y per pin. */

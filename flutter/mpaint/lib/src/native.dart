@@ -415,6 +415,9 @@ class Native {
             Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float, Uint32),
             void Function(Pointer<Void>, double, double, double, double, double, double, int)
           >('mpaint_canvas_liquify'),
+      setPixelView = lib.lookupFunction<Void Function(Pointer<Void>, Bool), void Function(Pointer<Void>, bool)>(
+        'mpaint_canvas_set_pixel_view',
+      ),
       liquifyWarp = lib
           .lookupFunction<
             Bool Function(Pointer<Void>, Uint32, Uint32, Uint32, Pointer<Float>, Size),
@@ -681,6 +684,7 @@ class Native {
   final void Function(Pointer<Void>, double, double, double, double, double, double, int) liquify;
   final void Function(Pointer<Void>, bool) liquifyEnd;
   final bool Function(Pointer<Void>, int, int, int, Pointer<Float>, int) liquifyWarp;
+  final void Function(Pointer<Void>, bool) setPixelView;
   final int Function(Pointer<Void>, Pointer<Float>, int) selectionOutline;
   final void Function(Pointer<Void>, int) beginTransform;
   final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;

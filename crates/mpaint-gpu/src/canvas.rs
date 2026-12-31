@@ -369,6 +369,7 @@ pub struct GpuCanvas {
     height: u32,
     background: Color,
     desk: Color,
+    pixel_view: bool,
     pipelines: Pipelines,
     layer_pool: TilePool,
     stroke_pool: TilePool,
@@ -484,6 +485,7 @@ impl GpuCanvas {
             height,
             background: background.sanitized(),
             desk: Color::rgba(0.16, 0.16, 0.17, 1.0),
+            pixel_view: false,
             layer_pool: TilePool::new("mpaint layer tiles", LAYER_FORMAT, grid * 64),
             stroke_pool: TilePool::new("mpaint stroke tiles", STROKE_FORMAT, grid),
             pipelines,
@@ -584,6 +586,12 @@ impl GpuCanvas {
 
     pub fn set_desk_color(&mut self, c: Color) {
         self.desk = c.sanitized();
+    }
+
+    /// Shows every drawing pixel as a sharp square when zoomed in, for
+    /// pixel art, rather than smoothing between them.
+    pub fn set_pixel_view(&mut self, on: bool) {
+        self.pixel_view = on;
     }
 
     pub fn layer_count(&self) -> usize {
@@ -2355,7 +2363,12 @@ impl GpuCanvas {
             by_page.entry(slot.page).or_default().push(
                 TileDraw {
                     rect: [r.min.x, r.min.y, r.max.x, r.max.y],
-                    params: [slot.layer as f32, 1.0, 0.0, 0.0],
+                    params: [
+                        slot.layer as f32,
+                        1.0,
+                        0.0,
+                        f32::from(u8::from(self.pixel_view)),
+                    ],
                     uv: [1.0, 1.0, 0.0, 0.0],
                     color: [0.0; 4],
                 }
