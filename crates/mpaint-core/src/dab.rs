@@ -135,8 +135,17 @@ impl Dab {
         )
     }
 
+    /// Whether this is a pixel-art dab (see [`crate::Brush::pixel`]).
+    pub fn is_pixel(&self) -> bool {
+        self._pad[0] > 0.5
+    }
+
     /// Coverage of the pixel centre at canvas position (`px`, `py`).
     pub fn coverage_at(&self, px: f32, py: f32) -> f32 {
+        if self.is_pixel() {
+            let inside = (px - self.x).abs() < self.radius && (py - self.y).abs() < self.radius;
+            return if inside { 1.0 } else { 0.0 };
+        }
         coverage(
             tip_distance(px - self.x, py - self.y, self.angle, self.roundness),
             self.radius,
@@ -239,7 +248,7 @@ impl DabGenerator {
                 b.angle_jitter,
                 b.lightness_jitter,
             );
-            let (hue_j, sat_j) = (b.hue_jitter, b.saturation_jitter);
+            let (hue_j, sat_j, pixel) = (b.hue_jitter, b.saturation_jitter, b.pixel);
             let mut d = Dab {
                 x: p.x,
                 y: p.y,
@@ -248,7 +257,7 @@ impl DabGenerator {
                 color: [0.0; 4],
                 angle,
                 roundness,
-                _pad: [0.0; 2],
+                _pad: [if pixel { 1.0 } else { 0.0 }, 0.0],
             };
             let mut color = Color {
                 a: alpha,
@@ -283,6 +292,21 @@ impl DabGenerator {
                 color.r = r;
                 color.g = g;
                 color.b = bl;
+            }
+            if pixel {
+                // On whole pixels: an odd width centres on a pixel, an even
+                // one on a corner.
+                let side = (2.0 * d.radius).round().max(1.0);
+                d.radius = side / 2.0;
+                let snap = |v: f32| {
+                    if side % 2.0 == 1.0 {
+                        v.floor() + 0.5
+                    } else {
+                        v.round()
+                    }
+                };
+                d.x = snap(d.x);
+                d.y = snap(d.y);
             }
             d.color = color.premultiplied();
             out.push(d);
@@ -568,6 +592,7 @@ mod tests {
             speed_size: 1.0,
             speed_flow: 1.0,
             tip: None,
+            pixel: false,
             size_pressure: crate::brush::PressureCurve::NONE,
             flow_pressure: crate::brush::PressureCurve::NONE,
             ..Brush::default()

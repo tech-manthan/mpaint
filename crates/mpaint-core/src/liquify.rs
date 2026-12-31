@@ -325,6 +325,181 @@ impl Liquify {
     }
 }
 
+/// A whole-layer warp: a mesh of points pulled into a new shape, or pins
+/// that move part of the picture while the rest bends to follow.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Warp {
+    /// A `cols` by `rows` grid of points over the box `x0, y0` to `x1, y1`,
+    /// row by row, each where it has been dragged to. The picture between
+    /// them follows smoothly; outside the box it fades back to unmoved.
+    Mesh {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        cols: u32,
+        rows: u32,
+        points: Vec<[f32; 2]>,
+    },
+    /// Pins put on the picture at `from` and dragged to `to`. Pins that
+    /// stay put hold their part of the picture still.
+    Pins {
+        from: Vec<[f32; 2]>,
+        to: Vec<[f32; 2]>,
+    },
+}
+
+fn catmull(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    0.5 * (2.0 * p1
+        + (p2 - p0) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t2 * t)
+}
+
+impl Warp {
+    /// Where the point `s` of the picture goes.
+    pub fn map(&self, s: [f32; 2]) -> [f32; 2] {
+        match self {
+            Warp::Mesh {
+                x0,
+                y0,
+                x1,
+                y1,
+                cols,
+                rows,
+                points,
+            } => {
+                let (cols, rows) = (*cols as usize, *rows as usize);
+                if cols < 2 || rows < 2 || points.len() != cols * rows || x1 <= x0 || y1 <= y0 {
+                    return s;
+                }
+                let home = |c: usize, r: usize| {
+                    [
+                        x0 + (x1 - x0) * c as f32 / (cols - 1) as f32,
+                        y0 + (y1 - y0) * r as f32 / (rows - 1) as f32,
+                    ]
+                };
+                let disp = |c: isize, r: isize| -> [f32; 2] {
+                    let c = c.clamp(0, cols as isize - 1) as usize;
+                    let r = r.clamp(0, rows as isize - 1) as usize;
+                    let h = home(c, r);
+                    let p = points.get(r * cols + c).copied().unwrap_or(h);
+                    [p[0] - h[0], p[1] - h[1]]
+                };
+                let u = ((s[0] - x0) / (x1 - x0)).clamp(0.0, 1.0) * (cols - 1) as f32;
+                let v = ((s[1] - y0) / (y1 - y0)).clamp(0.0, 1.0) * (rows - 1) as f32;
+                let (ci, ri) = (
+                    (u.floor() as isize).min(cols as isize - 2),
+                    (v.floor() as isize).min(rows as isize - 2),
+                );
+                let (tu, tv) = (u - ci as f32, v - ri as f32);
+                let mut d = [0f32; 2];
+                for (k, dk) in d.iter_mut().enumerate() {
+                    let row = |r: isize| {
+                        let g = |c: isize| disp(c, r).get(k).copied().unwrap_or(0.0);
+                        catmull(g(ci - 1), g(ci), g(ci + 1), g(ci + 2), tu)
+                    };
+                    *dk = catmull(row(ri - 1), row(ri), row(ri + 1), row(ri + 2), tv);
+                }
+                // Past the box, fade out over a quarter of its size.
+                let fade = (x1 - x0).max(y1 - y0) * 0.25;
+                let out = (x0 - s[0])
+                    .max(s[0] - x1)
+                    .max(y0 - s[1])
+                    .max(s[1] - y1)
+                    .max(0.0);
+                let k = if fade > 0.0 {
+                    (1.0 - out / fade).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let k = k * k * (3.0 - 2.0 * k);
+                [s[0] + d[0] * k, s[1] + d[1] * k]
+            }
+            Warp::Pins { from, to } => pins_map(from, to, s),
+        }
+    }
+}
+
+/// Moving-least-squares similarity warp (Schaefer, McPhail and Warren,
+/// 2006): each point follows the pins near it most, turning and scaling as
+/// they do.
+fn pins_map(from: &[[f32; 2]], to: &[[f32; 2]], v: [f32; 2]) -> [f32; 2] {
+    let n = from.len().min(to.len());
+    if n == 0 {
+        return v;
+    }
+    if let ([p], [q]) = (from, to) {
+        return [v[0] + q[0] - p[0], v[1] + q[1] - p[1]];
+    }
+    let mut w = Vec::with_capacity(n);
+    for (p, q) in from.iter().zip(to).take(n) {
+        let d2 = (p[0] - v[0]).powi(2) + (p[1] - v[1]).powi(2);
+        if d2 < 1e-6 {
+            return *q;
+        }
+        w.push(1.0 / d2);
+    }
+    let sw: f32 = w.iter().sum();
+    let mut ps = [0f32; 2];
+    let mut qs = [0f32; 2];
+    for ((p, q), wi) in from.iter().zip(to).zip(&w) {
+        ps = [ps[0] + p[0] * wi, ps[1] + p[1] * wi];
+        qs = [qs[0] + q[0] * wi, qs[1] + q[1] * wi];
+    }
+    ps = [ps[0] / sw, ps[1] / sw];
+    qs = [qs[0] / sw, qs[1] / sw];
+    let (mut a, mut b, mut mu) = (0f32, 0f32, 0f32);
+    for ((p, q), wi) in from.iter().zip(to).zip(&w) {
+        let ph = [p[0] - ps[0], p[1] - ps[1]];
+        let qh = [q[0] - qs[0], q[1] - qs[1]];
+        a += wi * (ph[0] * qh[0] + ph[1] * qh[1]);
+        b += wi * (ph[0] * qh[1] - ph[1] * qh[0]);
+        mu += wi * (ph[0] * ph[0] + ph[1] * ph[1]);
+    }
+    if mu < 1e-9 {
+        return [v[0] + qs[0] - ps[0], v[1] + qs[1] - ps[1]];
+    }
+    // Rigid: keep the turn, drop the scaling, so the paint doesn't swell.
+    let len = a.hypot(b).max(1e-9);
+    let (c, sn) = (a / len, b / len);
+    let d = [v[0] - ps[0], v[1] - ps[1]];
+    [qs[0] + c * d[0] - sn * d[1], qs[1] + sn * d[0] + c * d[1]]
+}
+
+impl Liquify {
+    /// Replaces the whole warp with `warp`, measured from the picture as it
+    /// was when the liquify started, and redraws everything.
+    pub fn set_warp(&mut self, warp: &Warp) -> PixelRect {
+        let s = STEP as f32;
+        let gw = self.gw;
+        for gy in 0..self.gh {
+            for gx in 0..gw {
+                let p = [gx as f32 * s, gy as f32 * s];
+                // The point that lands here: solve map(q) = p a few times.
+                let mut q = p;
+                for _ in 0..4 {
+                    let m = warp.map(q);
+                    q = [q[0] + (p[0] - m[0]), q[1] + (p[1] - m[1])];
+                }
+                if let Some(f) = self.field.get_mut((gy * gw + gx) as usize) {
+                    *f = [p[0] - q[0], p[1] - q[1]];
+                }
+            }
+        }
+        let all = PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: self.width,
+            y1: self.height,
+        };
+        self.render(all);
+        self.changed = true;
+        all
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +582,53 @@ mod tests {
         assert!(Liquify::new(4, 4, vec![0; 3]).is_none());
         assert_eq!(LiquifyMode::from_number(4), LiquifyMode::Expand);
         assert_eq!(LiquifyMode::from_number(99), LiquifyMode::Push);
+    }
+
+    #[test]
+    fn pins_and_meshes_move_the_paint_where_they_are_dragged() {
+        // A 64x64 picture with a dot at (16, 32).
+        let mut img = vec![0u8; 64 * 64 * 4];
+        for y in 30..34 {
+            for x in 14..18 {
+                img[(y * 64 + x) * 4 + 3] = 255;
+            }
+        }
+        let alpha = |l: &Liquify, x: usize, y: usize| l.image()[(y * 64 + x) * 4 + 3];
+        let mut l = Liquify::new(64, 64, img.clone()).unwrap();
+        // One pin dragged 20 to the right moves everything.
+        l.set_warp(&Warp::Pins {
+            from: vec![[16.0, 32.0]],
+            to: vec![[36.0, 32.0]],
+        });
+        assert!(alpha(&l, 36, 32) > 200);
+        assert_eq!(alpha(&l, 16, 32), 0);
+        // A pin held still on the right keeps the right side while the
+        // dragged pin moves the left.
+        l.set_warp(&Warp::Pins {
+            from: vec![[16.0, 32.0], [56.0, 32.0]],
+            to: vec![[16.0, 20.0], [56.0, 32.0]],
+        });
+        assert!(alpha(&l, 16, 20) > 200, "dot followed its pin");
+        assert_eq!(
+            l.set_warp(&Warp::Pins {
+                from: vec![],
+                to: vec![]
+            })
+            .x1,
+            64
+        );
+        assert!(alpha(&l, 16, 32) > 200, "no pins: back as it was");
+        // A 2x2 mesh over the picture with every point moved down 8.
+        let pts = vec![[0.0, 8.0], [64.0, 8.0], [0.0, 72.0], [64.0, 72.0]];
+        l.set_warp(&Warp::Mesh {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 64.0,
+            y1: 64.0,
+            cols: 2,
+            rows: 2,
+            points: pts,
+        });
+        assert!(alpha(&l, 16, 40) > 200);
     }
 }

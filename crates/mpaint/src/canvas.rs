@@ -180,6 +180,7 @@ enum Command {
     SetGroups(HashMap<u32, GroupShow>),
     LiquifyBegin(LayerId, Sender<bool>),
     Liquify(LiquifyMove),
+    LiquifyWarp(Box<mpaint_core::Warp>),
     LiquifyEnd(bool),
     BeginTransform(LayerId),
     SetTransform(ViewTransform),
@@ -982,6 +983,13 @@ impl Canvas {
     /// One liquify brush move.
     pub fn liquify(&self, m: LiquifyMove) {
         self.send(Command::Liquify(m));
+    }
+
+    /// Replaces the liquify so far with a whole-layer warp: a mesh or pins
+    /// (see [`mpaint_core::Warp`]), measured from the layer as it was when
+    /// the liquify started. Send it again as the points move.
+    pub fn liquify_warp(&self, warp: mpaint_core::Warp) {
+        self.send(Command::LiquifyWarp(Box::new(warp)));
     }
 
     /// Ends the liquify: `keep` makes it one undo step, otherwise the layer
@@ -2414,6 +2422,11 @@ impl Worker {
                             y1: p.y1.max(r.y1),
                         },
                     });
+                }
+            }
+            Command::LiquifyWarp(warp) => {
+                if let Some((_, l, pending)) = &mut self.liquify {
+                    *pending = Some(l.set_warp(&warp));
                 }
             }
             Command::LiquifyEnd(keep) => self.end_liquify(keep),

@@ -52,7 +52,7 @@ pub use filter::{Edit, Filter, Gradient, GradientKind, Picture};
 pub use geom::{Point, Rect};
 pub use guide::{Assist, GuideKind, Guides};
 pub use input::{PenSample, PointerKind};
-pub use liquify::{Liquify, LiquifyMode, PixelRect};
+pub use liquify::{Liquify, LiquifyMode, PixelRect, Warp};
 pub use predict::Predictor;
 pub use shape::Shape;
 pub use smoothing::Smoother;

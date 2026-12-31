@@ -88,6 +88,8 @@ final class MpBrush extends Struct {
   external double speedSize;
   @Float()
   external double speedFlow;
+  @Uint32()
+  external int pixel;
 }
 
 final class MpLayer extends Struct {
@@ -413,6 +415,11 @@ class Native {
             Void Function(Pointer<Void>, Float, Float, Float, Float, Float, Float, Uint32),
             void Function(Pointer<Void>, double, double, double, double, double, double, int)
           >('mpaint_canvas_liquify'),
+      liquifyWarp = lib
+          .lookupFunction<
+            Bool Function(Pointer<Void>, Uint32, Uint32, Uint32, Pointer<Float>, Size),
+            bool Function(Pointer<Void>, int, int, int, Pointer<Float>, int)
+          >('mpaint_canvas_liquify_warp'),
       liquifyEnd = lib.lookupFunction<Void Function(Pointer<Void>, Bool), void Function(Pointer<Void>, bool)>(
         'mpaint_canvas_liquify_end',
       ),
@@ -673,6 +680,7 @@ class Native {
   final bool Function(Pointer<Void>, int) liquifyBegin;
   final void Function(Pointer<Void>, double, double, double, double, double, double, int) liquify;
   final void Function(Pointer<Void>, bool) liquifyEnd;
+  final bool Function(Pointer<Void>, int, int, int, Pointer<Float>, int) liquifyWarp;
   final int Function(Pointer<Void>, Pointer<Float>, int) selectionOutline;
   final void Function(Pointer<Void>, int) beginTransform;
   final void Function(Pointer<Void>, double, double, double, double, double, double) setTransform;

@@ -727,3 +727,54 @@ fn picture_tip_matches_cpu() {
     let painted = cpu_px.chunks(4).filter(|p| p[0] < 200).count();
     assert!(painted > 2000, "painted {painted}");
 }
+
+#[test]
+fn pixel_brush_matches_cpu_with_hard_whole_pixels() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let (w, h) = (200u32, 120u32);
+    let bg = Color::WHITE;
+    let mut gpu = GpuCanvas::new(ctx, w, h, bg).unwrap();
+    let mut layer = Layer::new();
+    let brush = Brush {
+        smoothing: 0.0,
+        radius: 0.5,
+        spacing: 0.1,
+        size_pressure: mpaint_core::PressureCurve::new(1.0, 1.0),
+        flow_pressure: mpaint_core::PressureCurve::new(1.0, 1.0),
+        pixel: true,
+        ..Brush::preset(BrushPreset::Ink)
+    };
+    let mut b = StrokeBuilder::new(
+        brush.clone(),
+        StrokeOptions {
+            color: Color::rgba(0.0, 0.0, 0.0, 1.0),
+            ..Default::default()
+        },
+    );
+    gpu.begin_stroke(1, brush.opacity);
+    let mut cpu = StrokeBuffer::new();
+    let samples = wave(120, 30.0, 60.0, 30.0);
+    for chunk in samples.chunks(5) {
+        let dabs = b.push(chunk);
+        gpu.stamp(ctx, &dabs);
+        cpu.stamp(&dabs);
+    }
+    let dabs = b.finish();
+    gpu.stamp(ctx, &dabs);
+    cpu.stamp(&dabs);
+    gpu.end_stroke(ctx);
+    layer.merge_stroke(&cpu, brush.opacity);
+    let gpu_px = gpu.read_pixels(ctx).unwrap();
+    let cpu_px = composite(w, h, bg, &[&layer], None);
+    save("pixel_gpu.png", w, h, &gpu_px);
+    let d = diff(&gpu_px, &cpu_px);
+    assert!(d.max <= 2, "pixel: max {} mean {:.4}", d.max, d.mean);
+    // Every pixel is fully painted or not at all: no soft edges.
+    let (px, _) = gpu_px.as_chunks::<4>();
+    let grey = px.iter().filter(|p| p[0] > 10 && p[0] < 245).count();
+    let ink = px.iter().filter(|p| p[0] <= 10).count();
+    assert_eq!(grey, 0, "no in-between greys");
+    assert!(ink > 100, "the line is there: {ink}");
+}

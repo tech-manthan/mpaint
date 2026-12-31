@@ -126,7 +126,7 @@ pub unsafe extern "C" fn mpaint_last_error(buf: *mut c_char, len: usize) -> usiz
 /// Version of the C API. Bumped when a function changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_api_version() -> u32 {
-    32
+    33
 }
 
 /// Opens the GPU. Returns null on failure (see `mpaint_last_error`).
@@ -1053,6 +1053,7 @@ pub unsafe extern "C" fn mpaint_canvas_set_brush(
             speed_size: 0.0,
             speed_flow: 0.0,
             tip: None,
+            pixel: false,
         });
     })
 }
@@ -1088,6 +1089,8 @@ pub struct MpBrush {
     pub saturation_jitter: f32,
     pub speed_size: f32,
     pub speed_flow: f32,
+    /// API 33: 1 for a pixel-art brush (whole pixels, no soft edge).
+    pub pixel: u32,
 }
 
 impl From<&Brush> for MpBrush {
@@ -1119,6 +1122,7 @@ impl From<&Brush> for MpBrush {
             saturation_jitter: b.saturation_jitter,
             speed_size: b.speed_size,
             speed_flow: b.speed_flow,
+            pixel: u32::from(b.pixel),
         }
     }
 }
@@ -1152,6 +1156,7 @@ impl From<&MpBrush> for Brush {
             speed_size: b.speed_size,
             speed_flow: b.speed_flow,
             tip: None,
+            pixel: b.pixel != 0,
         }
     }
 }
@@ -1918,6 +1923,73 @@ pub unsafe extern "C" fn mpaint_canvas_liquify_end(canvas: *const MpCanvas, keep
         if let Some(c) = unsafe { canvas_ref(canvas) } {
             c.canvas.liquify_end(keep);
         }
+    })
+}
+
+/// Replaces a liquify in progress with a whole-layer warp (API 33).
+/// `kind` 0 is a mesh of `cols` by `rows` points: `values` holds the box
+/// `x0, y0, x1, y1`, then each point's `x, y`, row by row. `kind` 1 is
+/// `cols` pins: `values` holds each pin's start `x, y`, then each pin's
+/// end `x, y`. False when the values don't add up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpaint_canvas_liquify_warp(
+    canvas: *const MpCanvas,
+    kind: u32,
+    cols: u32,
+    rows: u32,
+    values: *const f32,
+    len: usize,
+) -> bool {
+    guard(false, || {
+        // SAFETY: pointer from mpaint_canvas_new or null.
+        let Some(c) = (unsafe { canvas_ref(canvas) }) else {
+            return false;
+        };
+        let v: &[f32] = if values.is_null() || len == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller gives `len` readable floats.
+            unsafe { std::slice::from_raw_parts(values, len) }
+        };
+        if v.iter().any(|x| !x.is_finite()) || cols > 64 || rows > 64 {
+            return false;
+        }
+        let pairs = |s: &[f32]| s.as_chunks::<2>().0.to_vec();
+        let warp = match kind {
+            0 => {
+                let n = cols as usize * rows as usize;
+                let ([x0, y0, x1, y1], rest) = match v.split_first_chunk::<4>() {
+                    Some((h, r)) => (*h, r),
+                    None => return false,
+                };
+                if rest.len() != n * 2 {
+                    return false;
+                }
+                mpaint::Warp::Mesh {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    cols,
+                    rows,
+                    points: pairs(rest),
+                }
+            }
+            1 => {
+                let n = cols as usize;
+                if v.len() != n * 4 {
+                    return false;
+                }
+                let (a, b) = v.split_at(n * 2);
+                mpaint::Warp::Pins {
+                    from: pairs(a),
+                    to: pairs(b),
+                }
+            }
+            _ => return false,
+        };
+        c.canvas.liquify_warp(warp);
+        true
     })
 }
 
@@ -2803,7 +2875,7 @@ pub unsafe extern "C" fn mpaint_print_proof_tiff(
 /// Keeps every exported function in a static link (iOS). Returns a count.
 #[unsafe(no_mangle)]
 pub extern "C" fn mpaint_symbols() -> usize {
-    let list: [*const c_void; 108] = [
+    let list: [*const c_void; 109] = [
         mpaint_last_error as *const c_void,
         mpaint_api_version as *const c_void,
         mpaint_engine_new as *const c_void,
@@ -2912,6 +2984,7 @@ pub extern "C" fn mpaint_symbols() -> usize {
         mpaint_print_proof_cmyk as *const c_void,
         mpaint_print_proof_tiff as *const c_void,
         mpaint_canvas_export_vector as *const c_void,
+        mpaint_canvas_liquify_warp as *const c_void,
     ];
     list.iter().filter(|p| !p.is_null()).count()
 }
@@ -2981,7 +3054,7 @@ mod tests {
             mpaint_canvas_free(canvas);
             mpaint_engine_free(engine);
         }
-        assert_eq!(mpaint_symbols(), 108);
+        assert_eq!(mpaint_symbols(), 109);
     }
     #[test]
     fn presets_cross_the_c_api_unchanged() {

@@ -93,6 +93,7 @@ class BrushSettings {
     this.saturationJitter = 0,
     this.speedSize = 0,
     this.speedFlow = 0,
+    this.pixel = false,
   });
 
   /// Dab radius in canvas pixels at full pressure.
@@ -164,6 +165,10 @@ class BrushSettings {
 
   /// How much a fast stroke lightens the line, 0 to 1.
   final double speedFlow;
+
+  /// Pixel art: dabs sit on whole pixels with no soft edge, a square
+  /// `2 * radius` pixels across (at least one).
+  final bool pixel;
 
   /// The same values as the engine's presets, as a starting point to edit.
   factory BrushSettings.preset(BrushPreset preset) => switch (preset) {
@@ -1317,6 +1322,7 @@ class BrushSettings {
     'saturationJitter': saturationJitter,
     'speedSize': speedSize,
     'speedFlow': speedFlow,
+    if (pixel) 'pixel': true,
   };
 
   /// Reads [toJson]'s output; missing or wrong values keep their defaults,
@@ -1354,6 +1360,7 @@ class BrushSettings {
       saturationJitter: n('saturationJitter', d.saturationJitter),
       speedSize: n('speedSize', d.speedSize),
       speedFlow: n('speedFlow', d.speedFlow),
+      pixel: j['pixel'] == true,
     );
   }
 
@@ -1382,6 +1389,7 @@ class BrushSettings {
     double? saturationJitter,
     double? speedSize,
     double? speedFlow,
+    bool? pixel,
   }) => BrushSettings(
     radius: radius ?? this.radius,
     hardness: hardness ?? this.hardness,
@@ -1409,5 +1417,6 @@ class BrushSettings {
     saturationJitter: saturationJitter ?? this.saturationJitter,
     speedSize: speedSize ?? this.speedSize,
     speedFlow: speedFlow ?? this.speedFlow,
+    pixel: pixel ?? this.pixel,
   );
 }

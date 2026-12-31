@@ -97,6 +97,8 @@ typedef struct MpBrush {
   /* API 27: */
   float hue_jitter, saturation_jitter; /* 0 to 1 */
   float speed_size, speed_flow;        /* fast strokes thinner, lighter: 0 to 1 */
+  /* API 33: */
+  uint32_t pixel;                      /* 1: pixel art, whole pixels, no soft edge */
 } MpBrush;
 void mpaint_canvas_set_brush_values(const MpCanvas *canvas, const MpBrush *brush);
 uint32_t mpaint_brush_preset_count(void);
@@ -144,6 +146,12 @@ bool mpaint_canvas_set_brush_tip(const MpCanvas *canvas, uint32_t width, uint32_
 /* Brush tips in an .abr, .brush, .brushset, PNG or JPEG (API 31): count, then per brush name length, name,
    spacing (f32, -1 none), width, height, tip bytes; little-endian. Returns the size; cap 0 asks for it. */
 size_t mpaint_import_brushes(const uint8_t *data, size_t len, uint8_t *out, size_t cap);
+
+/* Whole-layer warp during a liquify (API 33). kind 0: mesh of cols x rows
+ * points, values = x0, y0, x1, y1, then x, y per point row by row.
+ * kind 1: cols pins, values = start x, y per pin, then end x, y per pin. */
+bool mpaint_canvas_liquify_warp(const MpCanvas *canvas, uint32_t kind, uint32_t cols, uint32_t rows,
+                                const float *values, size_t len);
 
 /* Print colour (API 32). A CMYK printer profile ready to preview and
  * separate pictures. mpaint_print_proof_new(NULL, 0) gives the built-in

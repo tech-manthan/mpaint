@@ -82,6 +82,7 @@ class MPaintEngine {
           saturationJitter: r.saturationJitter,
           speedSize: r.speedSize,
           speedFlow: r.speedFlow,
+          pixel: r.pixel != 0,
         ),
         name: name,
         category: BrushCategory.values[cat.value.clamp(0, BrushCategory.values.length - 1)],
@@ -512,7 +513,8 @@ class MPaintCanvas {
         ..hueJitter = b.hueJitter
         ..saturationJitter = b.saturationJitter
         ..speedSize = b.speedSize
-        ..speedFlow = b.speedFlow;
+        ..speedFlow = b.speedFlow
+        ..pixel = b.pixel ? 1 : 0;
       _n.setBrushValues(handle, p);
     } finally {
       calloc.free(p);
@@ -1490,6 +1492,35 @@ class MPaintCanvas {
     _check();
     _n.liquify(handle, at.dx, at.dy, delta.dx, delta.dy, radius, strength, mode.index);
   }
+
+  bool _warp(int kind, int cols, int rows, List<double> values) {
+    _check();
+    final p = calloc<Float>(values.isEmpty ? 1 : values.length);
+    try {
+      p.asTypedList(values.length).setAll(0, values);
+      return _n.liquifyWarp(handle, kind, cols, rows, p, values.length);
+    } finally {
+      calloc.free(p);
+    }
+  }
+
+  /// During a liquify, bends the whole layer with a mesh: [cols] by [rows]
+  /// points spread over [box], row by row, each where it has been dragged
+  /// to. Send it again as the points move.
+  bool liquifyMesh(Rect box, int cols, int rows, List<Offset> points) => _warp(0, cols, rows, [
+    box.left,
+    box.top,
+    box.right,
+    box.bottom,
+    for (final p in points) ...[p.dx, p.dy],
+  ]);
+
+  /// During a liquify, bends the whole layer with pins put on it at [from]
+  /// and dragged to [to]; pins left where they are hold their part still.
+  bool liquifyPins(List<Offset> from, List<Offset> to) => _warp(1, from.length, 0, [
+    for (final p in from) ...[p.dx, p.dy],
+    for (final p in to) ...[p.dx, p.dy],
+  ]);
 
   /// Ends a liquify: [keep] makes it one undo step, otherwise the layer goes
   /// back to how it was.

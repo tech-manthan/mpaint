@@ -112,7 +112,11 @@ fn fs_stamp(in: StampOut) -> @location(0) vec4<f32> {
     let d = tip_distance(canvas - in.center, in.shape.x, in.shape.y);
     let round = coverage(d, in.radius_hardness.x, in.radius_hardness.y);
     let picture = tip_coverage(canvas - in.center, in.radius_hardness.x, in.shape.x, in.shape.y);
-    let c = select(round, picture, tile.mask.y > 0.5)
+    // Pixel art: whole pixels inside the square, nothing outside.
+    let off = abs(canvas - in.center);
+    let pixel = select(0.0, 1.0, max(off.x, off.y) < in.radius_hardness.x);
+    let shaped = select(round, picture, tile.mask.y > 0.5);
+    let c = select(shaped, pixel, in.shape.z > 0.5)
         * sel_amount(stamp_sel, canvas, tile.mask.x);
     return in.color * c;
 }

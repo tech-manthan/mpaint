@@ -97,6 +97,10 @@ pub struct Brush {
     pub speed_flow: f32,
     /// A picture tip in place of the round one; `None` for round.
     pub tip: Option<std::sync::Arc<crate::dab::Tip>>,
+    /// Pixel art: each dab sits on whole pixels and covers them fully or
+    /// not at all, a square `2 * radius` pixels across (at least one), with
+    /// no soft edge.
+    pub pixel: bool,
 }
 
 /// Groups for showing the presets. Numbers never change.
@@ -282,6 +286,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Ink => Brush {
                 name: "Ink pen".into(),
@@ -310,6 +315,7 @@ impl Brush {
                 speed_size: 0.25,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Airbrush => Brush {
                 name: "Airbrush".into(),
@@ -338,6 +344,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Charcoal => Brush {
                 name: "Charcoal".into(),
@@ -366,6 +373,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::HardPencil => Brush {
                 name: "Hard pencil".into(),
@@ -394,6 +402,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::SoftPencil => Brush {
                 name: "Soft pencil".into(),
@@ -422,6 +431,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::TechnicalPen => Brush {
                 name: "Technical pen".into(),
@@ -450,6 +460,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::BrushPen => Brush {
                 name: "Brush pen".into(),
@@ -478,6 +489,7 @@ impl Brush {
                 speed_size: 0.4,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Marker => Brush {
                 name: "Marker".into(),
@@ -506,6 +518,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Fineliner => Brush {
                 name: "Fineliner".into(),
@@ -534,6 +547,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Calligraphy => Brush {
                 name: "Calligraphy nib".into(),
@@ -562,6 +576,7 @@ impl Brush {
                 speed_size: 0.15,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::RoundBrush => Brush {
                 name: "Round brush".into(),
@@ -590,6 +605,7 @@ impl Brush {
                 speed_size: 0.2,
                 speed_flow: 0.15,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::FlatBrush => Brush {
                 name: "Flat brush".into(),
@@ -618,6 +634,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Gouache => Brush {
                 name: "Gouache".into(),
@@ -646,6 +663,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Watercolour => Brush {
                 name: "Watercolour".into(),
@@ -674,6 +692,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.3,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Oil => Brush {
                 name: "Oil paint".into(),
@@ -702,6 +721,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::HardAirbrush => Brush {
                 name: "Hard airbrush".into(),
@@ -730,6 +750,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Spray => Brush {
                 name: "Spray paint".into(),
@@ -758,6 +779,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Chalk => Brush {
                 name: "Chalk".into(),
@@ -786,6 +808,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Pastel => Brush {
                 name: "Soft pastel".into(),
@@ -814,6 +837,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Crayon => Brush {
                 name: "Crayon".into(),
@@ -842,6 +866,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Stipple => Brush {
                 name: "Stipple".into(),
@@ -870,6 +895,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Splatter => Brush {
                 name: "Splatter".into(),
@@ -898,6 +924,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Grass => Brush {
                 name: "Grass".into(),
@@ -926,6 +953,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::MechanicalPencil => Brush {
                 name: "Mechanical pencil".into(),
@@ -954,6 +982,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Graphite => Brush {
                 name: "Graphite stick".into(),
@@ -982,6 +1011,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::ColouredPencil => Brush {
                 name: "Coloured pencil".into(),
@@ -1010,6 +1040,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::SketchLiner => Brush {
                 name: "Sketch liner".into(),
@@ -1038,6 +1069,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::DipPen => Brush {
                 name: "Dip pen".into(),
@@ -1066,6 +1098,7 @@ impl Brush {
                 speed_size: 0.35,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Ballpoint => Brush {
                 name: "Ballpoint pen".into(),
@@ -1094,6 +1127,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::FeltTip => Brush {
                 name: "Felt tip".into(),
@@ -1122,6 +1156,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Wash => Brush {
                 name: "Wash".into(),
@@ -1150,6 +1185,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.3,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::DryBrush => Brush {
                 name: "Dry brush".into(),
@@ -1178,6 +1214,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Acrylic => Brush {
                 name: "Acrylic".into(),
@@ -1206,6 +1243,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::PaletteKnife => Brush {
                 name: "Palette knife".into(),
@@ -1234,6 +1272,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::FineAirbrush => Brush {
                 name: "Fine airbrush".into(),
@@ -1262,6 +1301,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Conte => Brush {
                 name: "Conté crayon".into(),
@@ -1290,6 +1330,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Sponge => Brush {
                 name: "Sponge".into(),
@@ -1318,6 +1359,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Leaves => Brush {
                 name: "Leaves".into(),
@@ -1346,6 +1388,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
             BrushPreset::Sparkle => Brush {
                 name: "Sparkle".into(),
@@ -1374,6 +1417,7 @@ impl Brush {
                 speed_size: 0.0,
                 speed_flow: 0.0,
                 tip: None,
+                pixel: false,
             },
         }
     }

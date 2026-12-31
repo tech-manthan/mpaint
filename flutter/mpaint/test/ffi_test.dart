@@ -456,6 +456,57 @@ void main() {
     await expectLater(MPaintPrinter.load(Uint8List.fromList([1, 2, 3])), throwsA(isA<MPaintException>()));
   });
 
+  test('warp with pins and a mesh, and a pixel-art brush', () {
+    final engine = MPaintEngine.init();
+    final canvas = engine.newCanvas(width: 120, height: 120);
+    final layer = canvas.layers.first.id;
+    final blue = Uint8List(20 * 20 * 4);
+    for (var i = 0; i < blue.length; i += 4) {
+      blue.setAll(i, [0, 0, 255, 255]);
+    }
+    canvas.pasteRgba(blue, 20, 20, at: const Offset(20, 50), layer: layer);
+    expect(canvas.liquifyBegin(layer), isTrue);
+    // One pin on the square dragged 50 to the right takes it along.
+    expect(canvas.liquifyPins([const Offset(30, 60)], [const Offset(80, 60)]), isTrue);
+    canvas.liquifyEnd(keep: true);
+    expect(canvas.pickColor(const Offset(80, 60))!.toARGB32(), 0xFF0000FF);
+    expect(canvas.pickColor(const Offset(30, 60))!.toARGB32(), 0xFFFFFFFF);
+    canvas.undo();
+    expect(canvas.pickColor(const Offset(30, 60))!.toARGB32(), 0xFF0000FF);
+    // A mesh whose points all move 30 down moves the square down.
+    expect(canvas.liquifyBegin(layer), isTrue);
+    final pts = [
+      for (var r = 0; r < 3; r++)
+        for (var c = 0; c < 3; c++) Offset(c * 60.0, r * 60.0 + 30),
+    ];
+    expect(canvas.liquifyMesh(const Rect.fromLTWH(0, 0, 120, 120), 3, 3, pts), isTrue);
+    expect(canvas.liquifyMesh(const Rect.fromLTWH(0, 0, 120, 120), 3, 3, pts.sublist(1)), isFalse);
+    canvas.liquifyEnd(keep: true);
+    expect(canvas.pickColor(const Offset(30, 90))!.toARGB32(), 0xFF0000FF);
+    canvas.undo();
+
+    // A pixel-art brush paints whole pixels with no soft edge.
+    canvas.setBrush(BrushSettings.preset(BrushPreset.technicalPen).copyWith(radius: 0.5, smoothing: 0, pixel: true));
+    canvas.beginStroke(layer: layer);
+    canvas.pushSamples(
+      Float32List.fromList([
+        for (var i = 0; i < 30; i++) ...[60.0 + i * 1.3, 10.0 + i * 0.7, 1, 0, 0, i * 4.0, 0],
+      ]),
+    );
+    canvas.endStroke();
+    final px = canvas.snapshot();
+    var grey = 0, ink = 0;
+    for (var i = 0; i < px.length; i += 4) {
+      final v = px[i + 1];
+      if (v < 10) ink++;
+      if (v >= 10 && v < 245 && px[i + 2] < 250) grey++;
+    }
+    expect(ink, greaterThan(25));
+    expect(grey, 0);
+    canvas.dispose();
+    engine.dispose();
+  });
+
   test('liquify and ruler guides', () {
     final engine = MPaintEngine.init();
     final canvas = engine.newCanvas(width: 120, height: 120);
