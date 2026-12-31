@@ -353,3 +353,18 @@ API; every change is listed here.
   `mpaint_canvas_export_vector`, Dart `MPaintCanvas.exportVector`.
 - The GPU is opened with Vulkan, Metal or DirectX 12 first, and OpenGL ES
   only when none of them works.
+- Warps (API 33): `mpaint_core::Warp` bends a layer with a mesh (Catmull-Rom
+  through the points you drag, fading out past its box) or with puppet pins
+  (a rigid moving-least-squares warp: pins left still hold their part).
+  `Liquify::set_warp`, `Canvas::liquify_warp`; C API
+  `mpaint_canvas_liquify_warp`; Dart `liquifyMesh` and `liquifyPins`.
+- Pixel brushes (API 33): `Brush::pixel` paints solid whole pixels, square
+  and snapped to the pixel grid, on the GPU and CPU alike.
+  `Canvas::set_pixel_view` shows the drawing with sharp pixels when zoomed
+  in. C API `MpBrush.pixel` and `mpaint_canvas_set_pixel_view`; Dart
+  `BrushSettings.pixel` and `MPaintCanvas.pixelView`.
+- Flutter: `MPaintCanvas.editListener` hears each brush and colour change,
+  stroke, fill, new layer, undo and redo, to send them to another device or
+  record them. `MPaintCanvasView.onFingerTap` lets an app set what two-,
+  three- and four-finger taps do, and `onButton` reports a pen touch with a
+  side button held or a mouse back or forward button (`MPaintButton`).

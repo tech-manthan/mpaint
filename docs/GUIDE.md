@@ -264,6 +264,32 @@ sharp at any size. Painted layers, stroke layers with eraser or tile-mode
 strokes, clipped layers and layers under a mask go in as pictures; adjustment
 layers are left out; brush texture becomes solid.
 
+## Warps and pixel art
+
+```rust
+canvas.liquify_begin(layer);
+canvas.liquify_warp(Warp::Pins { from: vec![[20.0, 20.0], [80.0, 80.0]], to: vec![[40.0, 20.0], [80.0, 80.0]] });
+canvas.liquify_end(true); // one undo step
+```
+
+`Warp::Mesh` takes a box and a grid of points (`cols` by `rows`, left to
+right then down) where the grid's points have been dragged to. Puppet pins
+keep the distance between the paint near each pin, so a pin you don't move
+holds its part in place.
+
+`brush.pixel = true` turns any brush into a pixel brush: each dab is a solid
+square of whole pixels (a radius of 0.5 is one pixel) with no soft edge, and
+`canvas.set_pixel_view(true)` shows the drawing with sharp pixels instead of
+smoothing them when zoomed in.
+
+## Drawing together
+
+In Flutter, `canvas.editListener = MyListener()` (a subclass of
+`MPaintEditListener`) hears every stroke with its samples, fills, new layers,
+undo and redo as they happen. Send them to another device and replay them
+there with `beginStroke`, `pushSamples` and `endStroke`, and two people can
+draw on one drawing; MPaint Studio does this over the local network.
+
 ## Platforms
 
 | Platform | How the canvas reaches the screen |

@@ -29,8 +29,9 @@ drawing app built on it.
   duplicate, clipping masks and alpha lock.
 - **Tools:** fill (it can close small gaps in line art), colour picker,
   lasso, magic wand and colour range selection (add, subtract), move,
-  turn, scale and flip a layer or a selection, unlimited undo within a
-  memory limit.
+  turn, scale and flip a layer or a selection, liquify, mesh warp and
+  puppet pins, pixel brushes with a sharp pixel view for pixel art,
+  unlimited undo within a memory limit.
 - **Drawing aids:** symmetry (mirror, four-way, radial, kaleidoscope),
   QuickShape (hold at the end of a stroke to make a line, ellipse or box),
   and guides (grid, isometric, one- and two-point perspective) that strokes
@@ -40,6 +41,9 @@ drawing app built on it.
   GIF, APNG or MP4 with sound. A timelapse recorder writes frames as
   you draw; the Flutter package turns them into a video on Android, iOS and
   macOS.
+- **Live edits:** an edit listener hears every stroke, fill, new layer,
+  undo and redo as it happens, to send to another device (two people on
+  one drawing) or record.
 - **GPU:** [wgpu](https://wgpu.rs) on Metal, Vulkan, DirectX 12 or OpenGL ES
   3.0, so older Android phones work too. A CPU renderer paints the same
   pixels and is used to check the GPU one.
