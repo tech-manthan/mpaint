@@ -483,7 +483,12 @@ class MPaintCanvas {
     }
   }
 
+  /// Told about each brush, colour, stroke and undo as it happens, to
+  /// send it elsewhere: two people drawing on one drawing, or a recording.
+  MPaintEditListener? editListener;
+
   void setBrush(BrushSettings b) {
+    editListener?.brushChanged(b);
     _check();
     final p = calloc<MpBrush>();
     try {
@@ -523,6 +528,7 @@ class MPaintCanvas {
 
   set color(Color c) {
     _check();
+    editListener?.colorChanged(c);
     _n.setColor(handle, c.toARGB32());
   }
 
@@ -867,7 +873,9 @@ class MPaintCanvas {
   /// top) and returns its id. Undoable.
   int addLayer({int index = 1 << 30}) {
     _check();
-    return _n.addLayer(handle, index.clamp(0, 1 << 30));
+    final id = _n.addLayer(handle, index.clamp(0, 1 << 30));
+    editListener?.layerAdded(index.clamp(0, 1 << 30), id);
+    return id;
   }
 
   /// Adds an adjustment layer at [index] (top by default) that changes the
@@ -1031,6 +1039,7 @@ class MPaintCanvas {
     _check();
     _stroking = true;
     final id = layer ?? _firstLayerId();
+    editListener?.strokeBegan(layer: id, erase: erase, smudge: smudge, cloneFrom: cloneFrom, wet: wet);
     if (erase) {
       _n.beginErase(handle, id);
     } else if (cloneFrom != null) {
@@ -1053,11 +1062,13 @@ class MPaintCanvas {
   void undo() {
     _check();
     _stroking = false;
+    editListener?.undone();
     _n.undo(handle);
   }
 
   void redo() {
     _check();
+    editListener?.redone();
     _stroking = false;
     _n.redo(handle);
   }
@@ -1071,6 +1082,7 @@ class MPaintCanvas {
   /// Adds samples in the flat layout (see [sampleStride]).
   void pushSamples(Float32List values) {
     _check();
+    editListener?.samplesPushed(values);
     var offset = 0;
     while (offset < values.length) {
       final n = (values.length - offset).clamp(0, _capacity * sampleStride);
@@ -1084,12 +1096,14 @@ class MPaintCanvas {
 
   void endStroke() {
     _check();
+    if (_stroking) editListener?.strokeEnded(cancelled: false);
     _stroking = false;
     _n.endStroke(handle);
   }
 
   void cancelStroke() {
     _check();
+    if (_stroking) editListener?.strokeEnded(cancelled: true);
     _stroking = false;
     _n.cancelStroke(handle);
   }
@@ -1343,6 +1357,7 @@ class MPaintCanvas {
   /// (0 to 255) of the tapped one. Undoable.
   void fill(Offset p, {int? layer, int tolerance = 32, bool allLayers = true}) {
     _check();
+    editListener?.filled(p, layer: layer ?? _firstLayerId(), tolerance: tolerance, allLayers: allLayers);
     _n.fill(handle, layer ?? _firstLayerId(), p.dx, p.dy, tolerance.clamp(0, 255), allLayers);
   }
 
@@ -1719,4 +1734,22 @@ enum SelectMode {
 
   /// The lasso is taken away from it.
   subtract,
+}
+
+/// Hears what is done to a canvas, as [MPaintCanvas.editListener]. Every
+/// method does nothing unless overridden.
+abstract class MPaintEditListener {
+  void brushChanged(BrushSettings brush) {}
+  void colorChanged(Color color) {}
+  void strokeBegan({required int layer, required bool erase, required bool smudge, Offset? cloneFrom, double? wet}) {}
+
+  /// Samples in the flat layout of [sampleStride], in canvas pixels.
+  void samplesPushed(Float32List values) {}
+  void strokeEnded({required bool cancelled}) {}
+  void undone() {}
+  void redone() {}
+  void filled(Offset at, {required int layer, required int tolerance, required bool allLayers}) {}
+
+  /// A layer was added at [index] (bottom first; past the top means on top).
+  void layerAdded(int index, int id) {}
 }

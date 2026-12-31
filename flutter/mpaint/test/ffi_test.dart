@@ -819,6 +819,27 @@ void main() {
     c.dispose();
     engine.dispose();
   }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
+
+  test('an edit listener hears strokes, fills, layers and undo', () {
+    final engine = MPaintEngine.init();
+    final c = engine.newCanvas(width: 64, height: 64);
+    addTearDown(() {
+      c.dispose();
+      engine.dispose();
+    });
+    final heard = <String>[];
+    c.editListener = _Recorder(heard);
+    c.color = const Color(0xFF112233);
+    final l = c.addLayer();
+    c.beginStroke(layer: l);
+    c.pushSamples(Float32List.fromList([10, 10, 1, 0, 0, 0, 0, 30, 30, 1, 0, 0, 8, 0]));
+    c.endStroke();
+    c.fill(const Offset(50, 50), layer: l);
+    c.undo();
+    c.redo();
+    c.cancelStroke(); // Nothing under way: not heard.
+    expect(heard, ['color', 'layer', 'begin $l', 'samples 14', 'end', 'fill', 'undo', 'redo']);
+  }, skip: lib == null ? 'set MPAINT_FFI_LIB to run' : false);
 }
 
 Future<Uint8List> _pngOf(int w, int h) async {
@@ -829,4 +850,26 @@ Future<Uint8List> _pngOf(int w, int h) async {
   final img = await rec.endRecording().toImage(w, h);
   final data = await img.toByteData(format: ui.ImageByteFormat.png);
   return data!.buffer.asUint8List();
+}
+
+class _Recorder extends MPaintEditListener {
+  _Recorder(this.heard);
+  final List<String> heard;
+  @override
+  void colorChanged(Color color) => heard.add('color');
+  @override
+  void layerAdded(int index, int id) => heard.add('layer');
+  @override
+  void strokeBegan({required int layer, required bool erase, required bool smudge, Offset? cloneFrom, double? wet}) =>
+      heard.add('begin $layer');
+  @override
+  void samplesPushed(Float32List values) => heard.add('samples ${values.length}');
+  @override
+  void strokeEnded({required bool cancelled}) => heard.add(cancelled ? 'cancel' : 'end');
+  @override
+  void filled(Offset at, {required int layer, required int tolerance, required bool allLayers}) => heard.add('fill');
+  @override
+  void undone() => heard.add('undo');
+  @override
+  void redone() => heard.add('redo');
 }
