@@ -48,6 +48,8 @@ class MPaintCanvasView extends StatefulWidget {
     this.onHoldPick,
     this.onHoldPickEnd,
     this.onFourFingerTap,
+    this.onFingerTap,
+    this.onButton,
     this.onShapeSnapped,
     this.symmetry = MPaintSymmetry.off,
     this.guides = MPaintGuides.off,
@@ -128,6 +130,16 @@ class MPaintCanvasView extends StatefulWidget {
 
   /// A tap with four fingers (when [tapGestures] is on).
   final VoidCallback? onFourFingerTap;
+
+  /// A quick tap with two, three or four fingers (when [tapGestures] is
+  /// on). When given, it takes the place of the usual undo, redo and
+  /// [onFourFingerTap], so the app can set what each tap does.
+  final ValueChanged<int>? onFingerTap;
+
+  /// A pen touches down with a side button held, or a mouse's back or
+  /// forward button is pressed. That touch then draws nothing. Without it
+  /// the pen draws whatever buttons are held.
+  final ValueChanged<MPaintButton>? onButton;
   final bool tapGestures;
   final Color deskColor;
 
@@ -725,6 +737,9 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     _gStartView = _view;
   }
 
+  /// Pointers that went down with a pen or mouse button and draw nothing.
+  final _buttonPointers = <int>{};
+
   void _onMove(PointerMoveEvent e) {
     if (e.pointer == _mousePan) {
       if (!widget.viewLocked) panBy(e.localPosition - _mousePanLast);
@@ -820,9 +835,13 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
     if (_tapOrigin.remove(e.pointer) != null && _tapOrigin.isEmpty) {
       final quick = _tapStart != null && e.timeStamp - _tapStart! < const Duration(milliseconds: 300);
       if (widget.tapGestures && !widget.transformLayer && quick && !_tapMoved && !cancelled) {
-        if (_tapFingers == 2) widget.canvas.undo();
-        if (_tapFingers == 3) widget.canvas.redo();
-        if (_tapFingers == 4) widget.onFourFingerTap?.call();
+        if (widget.onFingerTap case final tap? when _tapFingers >= 2 && _tapFingers <= 4) {
+          tap(_tapFingers);
+        } else {
+          if (_tapFingers == 2) widget.canvas.undo();
+          if (_tapFingers == 3) widget.canvas.redo();
+          if (_tapFingers == 4) widget.onFourFingerTap?.call();
+        }
       }
     }
     if (e.pointer == _xfDrag) _xfDrag = null;
@@ -891,10 +910,21 @@ class MPaintCanvasViewState extends State<MPaintCanvasView> {
         }
         return Listener(
           behavior: HitTestBehavior.opaque,
-          onPointerDown: _onDown,
-          onPointerMove: _onMove,
-          onPointerUp: (e) => _onUp(e, cancelled: false),
-          onPointerCancel: (e) => _onUp(e, cancelled: true),
+          onPointerDown: (e) {
+            final b = widget.onButton == null ? null : MPaintButton.of(e.kind, e.buttons);
+            if (b == null) return _onDown(e);
+            _buttonPointers.add(e.pointer);
+            widget.onButton!(b);
+          },
+          onPointerMove: (e) {
+            if (!_buttonPointers.contains(e.pointer)) _onMove(e);
+          },
+          onPointerUp: (e) {
+            if (!_buttonPointers.remove(e.pointer)) _onUp(e, cancelled: false);
+          },
+          onPointerCancel: (e) {
+            if (!_buttonPointers.remove(e.pointer)) _onUp(e, cancelled: true);
+          },
           onPointerSignal: _onSignal,
           onPointerHover: widget.ringRadius == null
               ? null
@@ -1116,4 +1146,23 @@ class _OutlinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_OutlinePainter old) => old.state != state;
+}
+
+/// A button besides the main one: a pen's side buttons or a mouse's back
+/// and forward buttons.
+enum MPaintButton {
+  penButton,
+  penSecondButton,
+  mouseBack,
+  mouseForward;
+
+  /// The button a pointer went down with, if it is one of these.
+  static MPaintButton? of(PointerDeviceKind kind, int buttons) => switch (kind) {
+    PointerDeviceKind.stylus || PointerDeviceKind.invertedStylus when buttons & kPrimaryStylusButton != 0 => penButton,
+    PointerDeviceKind.stylus ||
+    PointerDeviceKind.invertedStylus when buttons & kSecondaryStylusButton != 0 => penSecondButton,
+    PointerDeviceKind.mouse when buttons & kBackMouseButton != 0 => mouseBack,
+    PointerDeviceKind.mouse when buttons & kForwardMouseButton != 0 => mouseForward,
+    _ => null,
+  };
 }
